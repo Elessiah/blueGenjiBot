@@ -4,7 +4,7 @@ Texte déplacé tel quel depuis `CLAUDE.md` (allègement du fichier chargé à c
 
 ## Tests (`npm test`)
 
-`npm test` **se place dans `dist/` et laisse Node découvrir** les fichiers, plutôt que de lui passer un motif `dist/tests/**/*.test.js` : ce motif n'est développé ni par bash sans `globstar`, ni par `--test` avant Node 22 — la commande passait donc en local (Node 24) et échouait en CI (Node 20).
+`npm test` **se place dans `dist/` et laisse Node découvrir** les fichiers, plutôt que de lui passer un motif `dist/tests/**/*.test.js` : ce motif n'est développé ni par bash sans `globstar`, ni par `--test` avant Node 22 — la commande passait donc en local (Node 24) et échouait en CI, alors sous Node 20 (il tourne sous Node 24 depuis le 2026-11-29 ; la découverte par `dist/` reste, indépendante de la version).
 
 ## Stack
 
