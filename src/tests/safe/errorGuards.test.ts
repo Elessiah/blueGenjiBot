@@ -163,14 +163,54 @@ test("describeError rend le message d'une Error venue d'un autre contexte (vm)",
   const vm = await import("node:vm");
   const foreign: unknown = vm.runInNewContext("new Error('hors contexte')");
   assert.equal(foreign instanceof Error, false);
-  const description = describeError(foreign);
-  // `Error.isError` (Node 24) la reconnait ; sans lui, elle est decrite par son
-  // seul type, jamais par un message lu sur un objet quelconque.
-  if (typeof (Error as unknown as { isError?: unknown }).isError === "function") {
-    assert.equal(description, "hors contexte");
-  } else {
-    assert.match(description, /^valeur levée non standard/);
+  // `Error.isError` (Node 24, seule version prise en charge) la reconnait ;
+  // le repli sans lui est eprouve plus bas.
+  assert.equal(typeof (Error as unknown as { isError?: unknown }).isError, "function");
+  assert.equal(describeError(foreign), "hors contexte");
+});
+
+type ErrorGuards = typeof import("../../safe/errorGuards.js");
+
+/**
+ * Charge une copie neuve du module sans `Error.isError` (Node 22, retour
+ * arriere de production) : le module le lit a son chargement.
+ * @returns `describeError` de cette copie.
+ */
+async function describeErrorWithoutIsError(): Promise<ErrorGuards["describeError"]> {
+  const holder = Error as unknown as { isError?: unknown };
+  const descriptor = Object.getOwnPropertyDescriptor(Error, "isError");
+  delete holder.isError;
+  try {
+    const specifier = "../../safe/errorGuards.js?sans-isError";
+    const fallback = (await import(specifier)) as ErrorGuards;
+    return fallback.describeError;
+  } finally {
+    if (descriptor) Object.defineProperty(Error, "isError", descriptor);
   }
+}
+
+test("describeError_noErrorIsError_foreignErrorDescribedByTypeOnly", async () => {
+  const vm = await import("node:vm");
+  const describeFallback = await describeErrorWithoutIsError();
+  const foreign: unknown = vm.runInNewContext("new Error('hors contexte')");
+
+  const description = describeFallback(foreign);
+
+  assert.match(description, /^valeur levée non standard/);
+  assert.doesNotMatch(description, /hors contexte/);
+});
+
+test("describeError_noErrorIsError_localErrorKeepsMessage", async () => {
+  const describeFallback = await describeErrorWithoutIsError();
+
+  assert.equal(describeFallback(new Error("locale")), "locale");
+});
+
+test("describeError_noErrorIsError_disguisedObjectNeverByMessage", async () => {
+  const describeFallback = await describeErrorWithoutIsError();
+  const disguised = { [Symbol.toStringTag]: "Error", message: "pseudo de l'auteur" };
+
+  assert.doesNotMatch(describeFallback(disguised), /pseudo/);
 });
 
 test("describeError ne prend pas un objet deguise en Error pour une Error", () => {

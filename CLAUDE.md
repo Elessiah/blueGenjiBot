@@ -24,7 +24,7 @@ node --test "dist/tests/path/to/file.test.js"  # un seul fichier, après build
 - **Node.js + TypeScript ESM** strict ; imports **toujours suffixés `.js`**. Imports **relatifs**, aucun alias de chemin (`@/*` et `tsc-alias` retirés : chaîne `braces` sans correctif).
 - **Deux TypeScript** : `typescript-native` (7) produit `dist/`, `typescript` (5) sert ESLint et ts-node — les scripts désignent leur `tsc` **par chemin**, jamais `tsc` ni `npx tsc`.
 - discord.js 14, Express 4 (`/internal`, en-tête `x-internal-token`), SQLite via le singleton `Bdd` (`getBddInstance()` / `closeBddInstance()`), node-cron. pm2 est global sur le serveur, **pas** une dépendance.
-- **`allowScripts`** (npm 12) : `sqlite3` approuvé (sans lui le bot meurt au démarrage), `unrs-resolver` refusé ; tout nouveau paquet à script annoncé par `npm ci` se relit puis s'approuve ou se refuse.
+- **`allowScripts`** (appliqué par npm 11 grâce au `.npmrc` `strict-allow-scripts=true`, et par npm 12) : `sqlite3` approuvé (sans lui le bot meurt au démarrage), `unrs-resolver` refusé ; tout nouveau paquet à script fait échouer `npm ci` (`ESTRICTALLOWSCRIPTS`) : il se relit puis s'approuve ou se refuse.
 - Arborescence de `src/` : `dev-notes/STACK.md`.
 
 ## Conventions (à appliquer partout)
