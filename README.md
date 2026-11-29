@@ -2,6 +2,8 @@
 
 Bot Discord de l'association **Bluegenji Esport** (esport amateur Overwatch / Marvel Rivals) : relais d'annonces entre serveurs partenaires, commandes slash, et API interne consommée par le site [bluegenji-esport.fr](https://bluegenji-esport.fr) (codes de connexion, rappels de match, alertes d'arbitrage…).
 
+Prérequis : **Node.js 24+** (LTS).
+
 ```bash
 npm ci
 npm run build
