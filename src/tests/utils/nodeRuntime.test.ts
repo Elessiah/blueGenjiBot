@@ -54,7 +54,8 @@ test("workflows_everyNodeVersion_is24", () => {
   const versions = workflows.flatMap((name) => nodeVersions(readRepoFile(path.join(".github", "workflows", name))));
 
   assert.ok(versions.length > 0);
-  assert.deepEqual(versions.filter((version) => version !== "'24'"), []);
+  const unquoted = versions.map((version) => version.replace(/^["']|["']$/g, ""));
+  assert.deepEqual(unquoted.filter((version) => !/^24(\.|$)/.test(version)), []);
 });
 
 test("readme_prerequisite_saysNode24", () => {

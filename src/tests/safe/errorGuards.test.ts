@@ -178,14 +178,14 @@ type ErrorGuards = typeof import("../../safe/errorGuards.js");
  */
 async function describeErrorWithoutIsError(): Promise<ErrorGuards["describeError"]> {
   const holder = Error as unknown as { isError?: unknown };
-  const original = holder.isError;
+  const descriptor = Object.getOwnPropertyDescriptor(Error, "isError");
   delete holder.isError;
   try {
     const specifier = "../../safe/errorGuards.js?sans-isError";
     const fallback = (await import(specifier)) as ErrorGuards;
     return fallback.describeError;
   } finally {
-    holder.isError = original;
+    if (descriptor) Object.defineProperty(Error, "isError", descriptor);
   }
 }
 
