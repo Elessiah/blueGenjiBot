@@ -10,6 +10,13 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Jeton en lecture seule pour tous les jobs : aucun n'écrit dans le dépôt. Aucun
+# checkout ne le laisse dans `.git/config` (`persist-credentials: false`), où le
+# code de la PR pourrait le lire. Actions épinglées par SHA de commit (version en
+# commentaire), comme sur le site.
+permissions:
+  contents: read
+
 # `--ignore-scripts` partout : aucun script d'installation d'une dépendance ne
 # s'exécute sans avoir été nommé ici.
 jobs:
@@ -20,8 +27,10 @@ jobs:
     name: Lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: '24'
           cache: 'npm'
@@ -35,8 +44,10 @@ jobs:
     needs: lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: '24'
           cache: 'npm'
@@ -50,8 +61,10 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: '24'
           cache: 'npm'
@@ -59,8 +72,12 @@ jobs:
         run: npm ci --ignore-scripts
       # Seul script d'installation approuvé (`allowScripts`) : la liaison native
       # de sqlite3, que les tests chargent. Lint et build n'en ont pas besoin.
+      # Compilée depuis les sources du paquet (vérifiées par le verrou) par
+      # node-gyp, sans passer par `prebuild-install` : le binaire précompilé
+      # qu'il télécharge de GitHub n'est contrôlé par aucune empreinte.
       - name: Build sqlite3 native binding
-        run: npm rebuild sqlite3
+        working-directory: node_modules/sqlite3
+        run: ../.bin/node-gyp rebuild
       # `npm test` rebuild avant d'exécuter : les tests portent sur le build,
       # jamais sur les sources.
       - name: Run tests
