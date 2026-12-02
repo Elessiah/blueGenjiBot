@@ -5,6 +5,7 @@ import {
   addDays,
   MAX_ABSENCE_DAYS,
   parseAbsenceInput,
+  parseAbsenceRangeInput,
   parseFrenchDate,
   parisDateString,
   toFrenchDate,
@@ -79,4 +80,40 @@ test("parseAbsenceInput refuse un début à plus d'un an", () => {
 test("parseAbsenceInput accepte un début à moins d'un an", () => {
   const result = parseAbsenceInput("01/06/2026", 3, "2025-12-01");
   assert.equal(result.ok, true);
+});
+
+test("parseAbsenceRangeInput rend la plage, bornes incluses", () => {
+  assert.deepEqual(parseAbsenceRangeInput("10/12/2025", "12/12/2025", "2025-12-01"),
+    { ok: true, start: "2025-12-10", end: "2025-12-12" });
+});
+
+test("parseAbsenceRangeInput : fin = début donne un jour d'absence", () => {
+  assert.deepEqual(parseAbsenceRangeInput("10/12/2025", "10/12/2025", "2025-12-01"),
+    { ok: true, start: "2025-12-10", end: "2025-12-10" });
+});
+
+test("parseAbsenceRangeInput équivaut à parseAbsenceInput pour la même plage", () => {
+  assert.deepEqual(parseAbsenceRangeInput("08/12/2025", "12/12/2025", "2025-12-10"),
+    parseAbsenceInput("08/12/2025", 5, "2025-12-10"));
+});
+
+test("parseAbsenceRangeInput refuse une date illisible", () => {
+  assert.equal(parseAbsenceRangeInput("32/13/2025", "12/12/2025", "2025-12-01").ok, false);
+  assert.equal(parseAbsenceRangeInput("10/12/2025", "31/02/2026", "2025-12-01").ok, false);
+});
+
+test("parseAbsenceRangeInput refuse une fin avant le début", () => {
+  assert.equal(parseAbsenceRangeInput("10/12/2025", "09/12/2025", "2025-12-01").ok, false);
+});
+
+test("parseAbsenceRangeInput borne la durée à MAX_ABSENCE_DAYS jours", () => {
+  const maxEnd = toFrenchDate(addDays("2025-12-10", MAX_ABSENCE_DAYS - 1));
+  const tooFar = toFrenchDate(addDays("2025-12-10", MAX_ABSENCE_DAYS));
+  assert.equal(parseAbsenceRangeInput("10/12/2025", maxEnd, "2025-12-01").ok, true);
+  assert.equal(parseAbsenceRangeInput("10/12/2025", tooFar, "2025-12-01").ok, false);
+});
+
+test("parseAbsenceRangeInput refuse une absence passée ou un début à plus d'un an", () => {
+  assert.equal(parseAbsenceRangeInput("01/12/2025", "03/12/2025", "2025-12-10").ok, false);
+  assert.equal(parseAbsenceRangeInput("02/12/2027", "04/12/2027", "2025-12-01").ok, false);
 });

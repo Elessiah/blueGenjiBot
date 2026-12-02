@@ -13,7 +13,7 @@ import {setTournamentLink} from "../commandsHandlers/admin/setTournamentLink.js"
 import {MAX_TOURNAMENT_LINK_LENGTH, TOURNAMENT_LINK_KINDS, TOURNAMENT_LINK_LABELS} from "../tournament/tournamentLinks.js";
 import {messageTournoi} from "../commandsHandlers/messageTournoi.js";
 import {STAFF_MESSAGE_MAX_LENGTH} from "../tournament/siteStaffMessage.js";
-import {absence} from "../commandsHandlers/absence.js";
+import {absence, absencePeriode} from "../commandsHandlers/absence.js";
 import {absenceCancel} from "../commandsHandlers/absenceCancel.js";
 import {MAX_ABSENCE_DAYS} from "../absence/absenceDates.js";
 
@@ -258,6 +258,8 @@ async function fillBlueCommands(client: Client) {
                         description: "Premier jour d'absence (format JJ/MM/AAAA)",
                         type: ApplicationCommandOptionType.String,
                         required: true,
+                        min_length: 10,
+                        max_length: 10,
                     },
                     {
                         name: "jours",
@@ -266,6 +268,30 @@ async function fillBlueCommands(client: Client) {
                         required: true,
                         min_value: 1,
                         max_value: MAX_ABSENCE_DAYS,
+                    }
+                ]
+            }
+        },
+        "absence-periode": {
+            handler: absencePeriode,
+            parameters: {
+                description: "Comme /absence, mais avec une date de fin au lieu d'un nombre de jours (TOUS)",
+                options: [
+                    {
+                        name: "date-debut",
+                        description: "Premier jour d'absence (format JJ/MM/AAAA)",
+                        type: ApplicationCommandOptionType.String,
+                        required: true,
+                        min_length: 10,
+                        max_length: 10,
+                    },
+                    {
+                        name: "date-fin",
+                        description: `Dernier jour d'absence, inclus (format JJ/MM/AAAA, ${MAX_ABSENCE_DAYS} jours au plus)`,
+                        type: ApplicationCommandOptionType.String,
+                        required: true,
+                        min_length: 10,
+                        max_length: 10,
                     }
                 ]
             }

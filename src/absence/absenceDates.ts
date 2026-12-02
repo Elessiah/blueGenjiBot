@@ -22,6 +22,9 @@ export const MAX_ABSENCE_DAYS = 180;
  */
 export const MAX_ABSENCE_START_AHEAD_DAYS = 365;
 
+/** Refus d'une date de début illisible, commun aux deux saisies. */
+const INVALID_START_ERROR = "Date de début invalide. Utilise le format `JJ/MM/AAAA` (ex. `24/12/2025`).";
+
 /**
  * Formateur de date réutilisé (sa construction coûte, et `parisDateString` peut
  * être appelé sur chaque message porteur de mention). `en-CA` rend `AAAA-MM-JJ`.
@@ -103,7 +106,7 @@ export type AbsenceInput =
 /**
  * Valide une saisie d'absence et calcule sa plage `[début, fin]` (bornes incluses).
  *
- * `jours` est le **nombre de jours** d'absence : un jour à partir du début
+ * Saisie de `/absence`. `jours` est le **nombre de jours** d'absence : un jour à partir du début
  * donne `fin = début`. Refuse une date illisible, un nombre de jours hors
  * `[1, MAX_ABSENCE_DAYS]`, et une plage entièrement passée (fin avant aujourd'hui) :
  * déclarer une absence déjà finie n'a pas de sens et ne rappellerait jamais rien.
@@ -115,17 +118,52 @@ export type AbsenceInput =
 export function parseAbsenceInput(startRaw: string, days: number, todayIso: string): AbsenceInput {
   const start = parseFrenchDate(startRaw);
   if (start === null) {
-    return { ok: false, error: "Date de début invalide. Utilise le format `JJ/MM/AAAA` (ex. `24/12/2025`)." };
+    return { ok: false, error: INVALID_START_ERROR };
   }
   if (!Number.isInteger(days) || days < 1 || days > MAX_ABSENCE_DAYS) {
     return { ok: false, error: `Le nombre de jours doit être un entier entre 1 et ${MAX_ABSENCE_DAYS}.` };
   }
+  return checkAbsenceRange(start, addDays(start, days - 1), todayIso, "vérifie la date de début et le nombre de jours");
+}
+
+/**
+ * Valide une saisie d'absence par **date de fin** (`/absence-periode`) et rend
+ * sa plage `[début, fin]`, bornes incluses : même plage et mêmes refus que
+ * `parseAbsenceInput`, la durée étant déduite des deux dates. Refuse en plus une
+ * fin antérieure au début ; une fin égale au début fait un jour d'absence.
+ * @param startRaw Date de début saisie, `JJ/MM/AAAA`.
+ * @param endRaw Date de fin saisie (dernier jour d'absence), `JJ/MM/AAAA`.
+ * @param todayIso Jour courant `AAAA-MM-JJ` (voir `parisDateString`).
+ * @returns La plage `AAAA-MM-JJ`, ou un message d'erreur en français.
+ */
+export function parseAbsenceRangeInput(startRaw: string, endRaw: string, todayIso: string): AbsenceInput {
+  const start = parseFrenchDate(startRaw);
+  if (start === null) {
+    return { ok: false, error: INVALID_START_ERROR };
+  }
+  const end = parseFrenchDate(endRaw);
+  if (end === null) {
+    return { ok: false, error: "Date de fin invalide. Utilise le format `JJ/MM/AAAA` (ex. `26/12/2025`)." };
+  }
+  if (end < start) {
+    return { ok: false, error: "La date de fin doit être le même jour que la date de début ou après." };
+  }
+  if (end > addDays(start, MAX_ABSENCE_DAYS - 1)) {
+    return { ok: false, error: `Une absence ne peut pas dépasser ${MAX_ABSENCE_DAYS} jours (début et fin inclus).` };
+  }
+  return checkAbsenceRange(start, end, todayIso, "vérifie les dates de début et de fin");
+}
+
+/**
+ * Refus communs aux deux saisies, sur une plage déjà lue : début à plus d'un an
+ * (`MAX_ABSENCE_START_AHEAD_DAYS`) ou plage entièrement passée.
+ */
+function checkAbsenceRange(start: string, end: string, todayIso: string, hint: string): AbsenceInput {
   if (start > addDays(todayIso, MAX_ABSENCE_START_AHEAD_DAYS)) {
     return { ok: false, error: "La date de début est trop lointaine : une absence ne peut pas commencer à plus d'un an." };
   }
-  const end = addDays(start, days - 1);
   if (end < todayIso) {
-    return { ok: false, error: "Cette absence est déjà terminée : vérifie la date de début et le nombre de jours." };
+    return { ok: false, error: `Cette absence est déjà terminée : ${hint}.` };
   }
   return { ok: true, start, end };
 }
