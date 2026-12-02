@@ -383,3 +383,26 @@ export const BAN_NOTICE_WITHDRAWAL_TABLE = `CREATE TABLE IF NOT EXISTS BanNotice
             PRIMARY KEY (id_user, id_message)
           );
         `;
+
+/**
+ * Absences déclarées (`/absence`) : la plage `[start_date, end_date]` (bornes
+ * `AAAA-MM-JJ` incluses), le serveur où elle vaut (ses rôles servent au rappel
+ * automatique) et l'identifiant de la ligne publiée au salon « Absences »
+ * (`id_message`), pour la barrer à l'annulation. Seul ce qui sert au rappel :
+ * un identifiant de membre, des dates, un identifiant de message — aucun texte
+ * libre n'est collecté. La table ne garde que les
+ * absences en cours ou à venir : celles dont le dernier jour est passé sont
+ * purgées la nuit (`privacy/dataRetention.ts`), la ligne du salon restant, elle,
+ * en place (le registre est définitif).
+ */
+export const ABSENCE_TABLE = `CREATE TABLE IF NOT EXISTS Absence
+          (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id_user TEXT NOT NULL,
+            id_guild TEXT NOT NULL,
+            start_date TEXT NOT NULL,
+            end_date TEXT NOT NULL,
+            id_message TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+          );
+        `;

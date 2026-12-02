@@ -35,6 +35,8 @@ import {
   sweepVoiceChannels,
   VOICE_SWEEP_CRON,
 } from "./voice/matchVoice.js";
+import { handleAbsenceMention } from "./absence/absenceReminder.js";
+import { homeGuildIds } from "./notifications/notifications.js";
 
 /**
  * Point d'entree du bot : client Discord, listeners d'evenements et taches cron.
@@ -50,6 +52,11 @@ import {
  */
 // Aucune mention ne notifie par défaut : voir `config/clientOptions.ts`.
 const client = new Client(buildClientOptions());
+
+// Serveurs BlueGenji, calculés une seule fois : `messageCreate` les consulte à
+// chaque message, et la valeur ne change pas en cours d'exécution (`dotenv` est
+// déjà chargé à l'import). Rappel d'absence restreint à ces serveurs.
+const HOME_GUILD_IDS = new Set(homeGuildIds(process.env));
 
 installProcessGuards(client);
 
@@ -127,6 +134,18 @@ client.on("interactionCreate", async (interaction) => {
 client.on("messageCreate", async (message) => {
   try {
     if (message.author.bot || message.author.system) return;
+
+    // Rappel d'absence (serveurs BlueGenji seuls), sous sa propre garde : son
+    // échec ne doit priver ni les serveurs partenaires de la distribution, ni
+    // l'inverse. Les absences ne se déclarent que là, et les rôles mentionnés
+    // (@staff, rôle de la personne) y sont des concepts du réseau.
+    if (message.guildId && HOME_GUILD_IDS.has(message.guildId)) {
+      try {
+        await handleAbsenceMention(client, message);
+      } catch (error) {
+        await reportError(client, "messageCreate (absence)", error);
+      }
+    }
 
     const bdd = await getBddInstance();
     let services: { name: string; id_service: number }[];

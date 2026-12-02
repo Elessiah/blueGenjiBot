@@ -33,4 +33,5 @@ BACKUP_AGE_IDENTITY=            # /restore-backup : clé privée age (défaut ~/
 SITE_INTERNAL_URL=              # /message-tournoi et relais des annonces GETI : URL du site en boucle locale (http vers 127.0.0.1, localhost ou [::1]), ex. http://127.0.0.1:3000
 SITE_INTERNAL_TOKEN=            # /message-tournoi et relais des annonces GETI : jeton x-internal-token envoyé au site, égal à SITE_INTERNAL_TOKEN côté appbluegenji ; 32 caractères au moins (openssl rand -hex 32), distinct d'INTERNAL_API_TOKEN
 VOICE_CATEGORY_ID=              # catégorie des salons vocaux de match (défaut 676735851119640577, serveur BlueGenji)
+ABSENCE_CHANNEL_ID=             # salon « Absences » où /absence note les absences (défaut 1511777057896399009, serveur BlueGenji)
 ```

@@ -3,7 +3,7 @@
  * (la purge des messages relayés elle-même vit dans
  * `messages/manageMsgExpiration.ts` ; ce module ne fait que la rattraper).
  *
- * Sept ménages, joués au démarrage, chaque nuit par la tâche `cron`
+ * Huit ménages, joués au démarrage, chaque nuit par la tâche `cron`
  * existante et après une restauration de la base — aucun ordonnanceur de plus :
  *
  * - **messages relayés** : la purge à 7 jours (`manageMsgExpiration`) n'était
@@ -25,7 +25,10 @@
  * - **journal privé du staff** : au-delà de `STAFF_LOG_RETENTION_DAYS`, sauf
  *   les messages d'une exclusion en cours (`privacy/staffLogRetention.ts`) ;
  * - **copies de secours d'une restauration** : au-delà de
- *   `ROLLBACK_RETENTION_DAYS` (`backup/restoreDatabase.ts`).
+ *   `ROLLBACK_RETENTION_DAYS` (`backup/restoreDatabase.ts`) ;
+ * - **absences terminées** : les lignes `Absence` dont le dernier jour est
+ *   passé ne rappellent plus rien et sont supprimées (la ligne publiée au
+ *   salon « Absences » reste, le registre étant définitif).
  */
 
 import { DiscordAPIError, type Client, type Guild } from "discord.js";
@@ -40,6 +43,7 @@ import { purgeOldRollbacks } from "../backup/restoreDatabase.js";
 import { purgeOldFeedEvents } from "../feed/feedBus.js";
 import { purgeStaffLogs, retryBanNoticeWithdrawals } from "./staffLogRetention.js";
 import { ACTIVITY_AUTHOR_RETENTION_DAYS, FEED_EVENT_RETENTION_DAYS } from "./retentionPeriods.js";
+import { parisDateString } from "../absence/absenceDates.js";
 
 /**
  * Efface l'auteur des scrims et recherches plus vieux que la durée de
@@ -350,6 +354,12 @@ async function runDataRetentionOnce(client: Client): Promise<void> {
   } catch (error) {
     await reportError(client, "retryBanNoticeWithdrawals", error);
   }
+  let absences: string = "échec";
+  try {
+    absences = String(await (await getBddInstance()).purgeEndedAbsences(parisDateString(new Date())));
+  } catch (error) {
+    await reportError(client, "purgeEndedAbsences", error);
+  }
   // Ne lève jamais.
   const rollbacks = await purgeOldRollbacks();
   // Une ligne par passage dans les journaux du serveur (pm2) : une nuit à
@@ -357,6 +367,6 @@ async function runDataRetentionOnce(client: Client): Promise<void> {
   console.log(
     `[data-retention] purge des relais : ${relays}, textes libres ramenés aux choix : ${legacy}, auteurs anonymisés : ${anonymized ?? "échec"}, ` +
       `serveurs oubliés : ${forgotten}, salons retirés : ${channels}, évènements du fil purgés : ${feed}, ` +
-      `messages du journal du staff purgés : ${staffLogs}, avis d'exclusion retirés : ${banNotices}, copies de restauration purgées : ${rollbacks}`,
+      `messages du journal du staff purgés : ${staffLogs}, avis d'exclusion retirés : ${banNotices}, absences terminées purgées : ${absences}, copies de restauration purgées : ${rollbacks}`,
   );
 }

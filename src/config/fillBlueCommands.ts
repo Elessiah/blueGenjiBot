@@ -13,6 +13,9 @@ import {setTournamentLink} from "../commandsHandlers/admin/setTournamentLink.js"
 import {MAX_TOURNAMENT_LINK_LENGTH, TOURNAMENT_LINK_KINDS, TOURNAMENT_LINK_LABELS} from "../tournament/tournamentLinks.js";
 import {messageTournoi} from "../commandsHandlers/messageTournoi.js";
 import {STAFF_MESSAGE_MAX_LENGTH} from "../tournament/siteStaffMessage.js";
+import {absence} from "../commandsHandlers/absence.js";
+import {absenceCancel} from "../commandsHandlers/absenceCancel.js";
+import {MAX_ABSENCE_DAYS} from "../absence/absenceDates.js";
 
 /** Langues anglaises de Discord : le nom et les descriptions anglais de `/message-tournoi`. */
 const EN_LOCALES = ["en-US", "en-GB"] as const;
@@ -243,6 +246,34 @@ async function fillBlueCommands(client: Client) {
                         max_length: STAFF_MESSAGE_MAX_LENGTH,
                     }
                 ]
+            }
+        },
+        "absence": {
+            handler: absence,
+            parameters: {
+                description: "Déclare une absence : le bot la note et rappelle ton absence si on te mentionne (TOUS)",
+                options: [
+                    {
+                        name: "date-debut",
+                        description: "Premier jour d'absence (format JJ/MM/AAAA)",
+                        type: ApplicationCommandOptionType.String,
+                        required: true,
+                    },
+                    {
+                        name: "jours",
+                        description: `Nombre de jours d'absence (1 à ${MAX_ABSENCE_DAYS})`,
+                        type: ApplicationCommandOptionType.Integer,
+                        required: true,
+                        min_value: 1,
+                        max_value: MAX_ABSENCE_DAYS,
+                    }
+                ]
+            }
+        },
+        "absence-annuler": {
+            handler: absenceCancel,
+            parameters: {
+                description: "Annule ton absence en cours ou à venir (TOUS)"
             }
         },
         "adhesion-perimee": {
