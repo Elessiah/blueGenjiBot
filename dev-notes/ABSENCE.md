@@ -7,7 +7,11 @@ d'un membre mentionné pendant sa plage. Lire ce fichier avant de toucher
 
 ## Vue d'ensemble
 
-- Déclaration : `/absence date-debut:<JJ/MM/AAAA> jours:<n>`
+- Déclaration : `/absence date-debut:<JJ/MM/AAAA> jours:<n>`, ou
+  `/absence-periode date-debut:<JJ/MM/AAAA> date-fin:<JJ/MM/AAAA>` (même
+  comportement, plage donnée par sa fin incluse ; commande distincte plutôt
+  qu'une option de `/absence`, Discord ne sachant pas rendre `jours` et
+  `date-fin` mutuellement exclusifs). Les deux passent par `declareAbsence`
   (`commandsHandlers/absence.ts`). Annulation : `/absence-annuler`
   (`commandsHandlers/absenceCancel.ts`). Les deux sont enregistrées par
   `fillBlueCommands` → **serveurs BlueGenji seulement** (`SERV_GENJI`,
@@ -19,7 +23,8 @@ d'un membre mentionné pendant sa plage. Lire ce fichier avant de toucher
   l'absence terminée. Retiré à la revue sécurité. La ligne publiée ne porte que
   le membre (par `<@id>`) et les dates.
 - Saisie : **date de début + nombre de jours** (bornes incluses ; 1 jour ⇒
-  `fin = début`). Analyse et calcul dans `absence/absenceDates.ts`, module **pur**
+  `fin = début`) ; ou date de début + date de fin (`parseAbsenceRangeInput`,
+  fin ≥ début, au plus `MAX_ABSENCE_DAYS` jours). Analyse et calcul dans `absence/absenceDates.ts`, module **pur**
   (dates de calendrier en UTC, comparaison de chaînes `AAAA-MM-JJ`). Le seul
   ancrage au fuseau est `parisDateString` : « le jour qu'il est » à Paris, qui
   décide si une absence est en cours. Le début est borné à **un an dans le futur**

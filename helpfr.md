@@ -78,6 +78,7 @@ Publiques :
 - `/stats-site` : affiche la fréquentation du site BlueGenji (visites totales, et visiteurs uniques des 25 derniers mois).
 - `/tournoi` : publie dans le salon les liens du tournoi BlueGenji : règlement en français et en anglais, et formulaire pour candidater comme caster.
 - `/absence date-debut:<JJ/MM/AAAA> jours:<nombre>` (**serveurs BlueGenji uniquement**) : déclare une absence sur une plage de jours. Le bot la note définitivement dans le salon « Absences » (membre et dates, sans texte libre) et, si on vous mentionne pendant cette période — directement ou via un rôle que vous portez (ex. `@staff`) —, il répond pour rappeler votre absence et votre date de retour. Les `@everyone` et `@here` ne déclenchent jamais de rappel. Une seule absence à la fois ; début au plus tard dans un an.
+- `/absence-periode date-debut:<JJ/MM/AAAA> date-fin:<JJ/MM/AAAA>` (**serveurs BlueGenji uniquement**) : comme `/absence`, mais avec le dernier jour d'absence (inclus) au lieu d'un nombre de jours ; 180 jours au plus.
 - `/absence-annuler` (**serveurs BlueGenji uniquement**) : annule votre absence en cours ou à venir ; la ligne du salon « Absences » est barrée et annotée « annulée ».
 
 Pour lier votre compte Discord au site, connectez-vous au site avec Discord, ou utilisez « Applications connectées » sur votre profil.

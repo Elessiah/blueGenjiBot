@@ -3,7 +3,13 @@ import { ChatInputCommandInteraction, Client } from "discord.js";
 import { getBddInstance } from "../bdd/Bdd.js";
 import { safeReply } from "../safe/safeReply.js";
 import { sendLog } from "../safe/sendLog.js";
-import { parisDateString, parseAbsenceInput, toFrenchDate } from "../absence/absenceDates.js";
+import {
+  AbsenceInput,
+  parisDateString,
+  parseAbsenceInput,
+  parseAbsenceRangeInput,
+  toFrenchDate,
+} from "../absence/absenceDates.js";
 import { postAbsenceNote } from "../absence/absenceNote.js";
 
 /**
@@ -18,16 +24,43 @@ import { postAbsenceNote } from "../absence/absenceNote.js";
  * @param interaction Interaction de la commande.
  */
 async function absence(client: Client, interaction: ChatInputCommandInteraction): Promise<void> {
+  const startRaw = interaction.options.getString("date-debut", true);
+  const days = interaction.options.getInteger("jours", true);
+  await declareAbsence(client, interaction, (today) => parseAbsenceInput(startRaw, days, today));
+}
+
+/**
+ * `/absence-periode` : comme `/absence`, mais la plage se donne par sa date de
+ * fin (dernier jour d'absence, inclus) au lieu d'un nombre de jours. Même
+ * enregistrement, même note, mêmes refus.
+ * @param client Client Discord.
+ * @param interaction Interaction de la commande.
+ */
+async function absencePeriode(client: Client, interaction: ChatInputCommandInteraction): Promise<void> {
+  const startRaw = interaction.options.getString("date-debut", true);
+  const endRaw = interaction.options.getString("date-fin", true);
+  await declareAbsence(client, interaction, (today) => parseAbsenceRangeInput(startRaw, endRaw, today));
+}
+
+/**
+ * Tronc commun des deux déclarations : valide la saisie, refuse une seconde
+ * absence, publie la note puis enregistre la plage.
+ * @param client Client Discord.
+ * @param interaction Interaction de la commande.
+ * @param parse Analyse de la saisie, pour le jour courant à Paris.
+ */
+async function declareAbsence(
+  client: Client,
+  interaction: ChatInputCommandInteraction,
+  parse: (todayIso: string) => AbsenceInput,
+): Promise<void> {
   if (!interaction.guild) {
     await safeReply(interaction, "Cette commande est utilisable uniquement sur un serveur.");
     return;
   }
 
-  const startRaw = interaction.options.getString("date-debut", true);
-  const days = interaction.options.getInteger("jours", true);
-
   const today = parisDateString(new Date());
-  const parsed = parseAbsenceInput(startRaw, days, today);
+  const parsed = parse(today);
   if (!parsed.ok) {
     await safeReply(interaction, parsed.error);
     return;
@@ -48,7 +81,7 @@ async function absence(client: Client, interaction: ChatInputCommandInteraction)
   const result = await bdd.setAbsence(interaction.user.id, interaction.guild.id, parsed.start, parsed.end, note.messageId);
   if (!result.success) {
     await safeReply(interaction, "Échec de l'enregistrement de ton absence. Réessaie dans un instant.");
-    await sendLog(client, `/absence enregistrement échoué (${interaction.user.id}) : ${result.message}`);
+    await sendLog(client, `/${interaction.commandName} enregistrement échoué (${interaction.user.id}) : ${result.message}`);
     return;
   }
 
@@ -58,4 +91,4 @@ async function absence(client: Client, interaction: ChatInputCommandInteraction)
   await safeReply(interaction, note.posted ? confirmation : `${confirmation}\n⚠️ La note au salon « Absences » n'a pas pu être publiée.`);
 }
 
-export { absence };
+export { absence, absencePeriode };
