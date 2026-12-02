@@ -77,6 +77,8 @@ Publiques :
 - `/stats` : affiche **votre propre** activité récente (réponse visible de vous seul) : messages partenaires des 7 derniers jours, scrims et recherches des 30 derniers jours. On ne consulte pas l'activité d'un autre joueur.
 - `/stats-site` : affiche la fréquentation du site BlueGenji (visites totales, et visiteurs uniques des 25 derniers mois).
 - `/tournoi` : publie dans le salon les liens du tournoi BlueGenji : règlement en français et en anglais, et formulaire pour candidater comme caster.
+- `/absence date-debut:<JJ/MM/AAAA> jours:<nombre>` (**serveurs BlueGenji uniquement**) : déclare une absence sur une plage de jours. Le bot la note définitivement dans le salon « Absences » (membre et dates, sans texte libre) et, si on vous mentionne pendant cette période — directement ou via un rôle que vous portez (ex. `@staff`) —, il répond pour rappeler votre absence et votre date de retour. Les `@everyone` et `@here` ne déclenchent jamais de rappel. Une seule absence à la fois ; début au plus tard dans un an.
+- `/absence-annuler` (**serveurs BlueGenji uniquement**) : annule votre absence en cours ou à venir ; la ligne du salon « Absences » est barrée et annotée « annulée ».
 
 Pour lier votre compte Discord au site, connectez-vous au site avec Discord, ou utilisez « Applications connectées » sur votre profil.
 
@@ -94,6 +96,7 @@ Staff des tournois du site (serveurs BlueGenji uniquement, droit vérifié par l
 - Suivi des messages relayés (identifiants, date) : 7 jours, effacé au plus tard dans la nuit qui suit. Les copies publiées dans les salons partenaires restent ensuite sur Discord (voir « Effacer un message retransmis »).
 - Scrims et recherches (`/scrim`, `/recrute`) : 30 jours avec leur auteur. Dans la nuit qui suit, ils sont repliés en simples nombres par jour, serveur et niveau (ou rôle) : ni auteur, ni heure, ni ordre ne restent.
 - Fil d'activité public (heure, serveur, niveau ou rôle de chaque annonce) : 30 jours, supprimé dans la nuit qui suit.
+- Absences (`/absence`) : la plage déclarée (identifiant du membre, dates) est gardée tant que l'absence n'est pas terminée, puis supprimée dans la nuit qui suit sa fin. La ligne publiée au salon « Absences » reste, elle, en place (registre lisible par les membres).
 - Exclusions du réseau : jusqu'à leur levée. Leur avis et leur motif (salon de journal privé du staff ; le motif aussi en message privé au titulaire du bot et dans l'avis remis à l'exclu) sont supprimés à la levée (pour une exclusion prononcée avant cette règle, seul le motif publié au salon, le reste au bout d'un an ; le dernier avis remis à l'exclu est supprimé pour toute exclusion, sauf les avis remis avant que le bot n'en garde l'identifiant, qu'il ne peut pas retrouver pour les supprimer, un avis que Discord refuse d'effacer pour de bon ou encore après 30 jours d'essais, et, rarement, un avis dont l'envoi a été interrompu — bot arrêté, réponse de Discord perdue — ou remis après la dernière sauvegarde quand la base du bot est restaurée).
 - Avis d'exclusion à effacer : les identifiants de l'exclu et du message, 30 jours au plus (selon l'horloge du serveur).
 - Autres messages du salon de journal privé du staff : 1 an.

@@ -71,6 +71,19 @@ export type RefereeRole = {
     updated_at: Date,
 };
 
+export type Absence = {
+    id: number,
+    id_user: string,
+    id_guild: string,
+    /** Premier jour d'absence, `AAAA-MM-JJ`. */
+    start_date: string,
+    /** Dernier jour d'absence inclus, `AAAA-MM-JJ`. */
+    end_date: string,
+    /** Message publié au salon « Absences » ; `null` si la publication a échoué. */
+    id_message: string | null,
+    created_at: Date,
+};
+
 export type joinOptions = Record<string, string>;
 export type whereConditions = {
     query: string,

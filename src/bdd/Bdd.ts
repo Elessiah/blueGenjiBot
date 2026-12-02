@@ -10,6 +10,7 @@ import {toSQLiteDate} from '../utils/toSQLiteDatetime.js';
 import {RECRUIT_ROLE_CHOICES, SCRIM_LEVEL_CHOICES, normalizeLegacyChoice} from '../config/searchChoices.js';
 import {ADHESION_EXPIRED_REMINDER_DM, LEGACY_ADHESION_EXPIRED_REMINDER_FR} from '../notifications/dmLanguage.js';
 import {
+    ABSENCE_TABLE,
     ACTIVITY_DAILY_TABLE,
     ADHESION_INTERVAL_TABLE,
     BAN_NOTICE_WITHDRAWAL_TABLE,
@@ -50,7 +51,8 @@ import type {
     whereConditions,
     ChannelPartnerRank,
     ServerInvite,
-    RefereeRole
+    RefereeRole,
+    Absence
 } from "./types.js";
 
 let bdd: Bdd;
@@ -326,6 +328,7 @@ class Bdd {
       ["TournamentLink error: ", TOURNAMENT_LINK_TABLE],
       ["MatchVoiceChannel error: ", MATCH_VOICE_CHANNEL_TABLE],
       ["BanNoticeWithdrawal error: ", BAN_NOTICE_WITHDRAWAL_TABLE],
+      ["Absence error: ", ABSENCE_TABLE],
     ];
   }
 
@@ -840,6 +843,87 @@ class Bdd {
     }
     await this.rm("RefereeRole", {}, {query: "id_guild = ?", values: [guildId]});
     return true;
+  }
+
+  /**
+   * Absence en cours ou à venir d'un membre sur un serveur, s'il en a une :
+   * celle dont le dernier jour n'est pas encore passé. Au plus une à la fois
+   * (`/absence` refuse d'en ajouter une seconde) ; la plus lointaine est rendue
+   * par prudence si plusieurs coexistaient.
+   * @param guildId Serveur concerné.
+   * @param userId Membre concerné.
+   * @param todayIso Jour courant `AAAA-MM-JJ`.
+   * @returns La ligne d'absence, ou `null`.
+   */
+  async getUserAbsence(guildId: string, userId: string, todayIso: string): Promise<Absence | null> {
+    const rows = await this.get(
+      "Absence",
+      ["id", "id_user", "id_guild", "start_date", "end_date", "id_message", "created_at"],
+      {},
+      { query: "id_guild = ? AND id_user = ? AND end_date >= ?", values: [guildId, userId, todayIso] },
+      false,
+      "end_date",
+    ) as Absence[];
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Absences **actives** d'un serveur un jour donné (le jour est entre le
+   * premier et le dernier jour, inclus) : ce que lit le rappel automatique.
+   * @param guildId Serveur concerné.
+   * @param todayIso Jour courant `AAAA-MM-JJ`.
+   * @returns Un identifiant de membre et son dernier jour d'absence, par absence.
+   */
+  async getActiveAbsences(guildId: string, todayIso: string): Promise<{ id_user: string; end_date: string }[]> {
+    return await this.get(
+      "Absence",
+      ["id_user", "end_date"],
+      {},
+      { query: "id_guild = ? AND start_date <= ? AND end_date >= ?", values: [guildId, todayIso, todayIso] },
+    ) as { id_user: string; end_date: string }[];
+  }
+
+  /**
+   * Enregistre une absence.
+   * @param userId Membre déclarant.
+   * @param guildId Serveur où l'absence vaut.
+   * @param startIso Premier jour `AAAA-MM-JJ`.
+   * @param endIso Dernier jour inclus `AAAA-MM-JJ`.
+   * @param messageId Ligne publiée au salon « Absences », ou `null` si elle a échoué.
+   * @returns Objet `status`.
+   */
+  async setAbsence(userId: string, guildId: string, startIso: string, endIso: string, messageId: string | null): Promise<status> {
+    return this.set(
+      "Absence",
+      ["id_user", "id_guild", "start_date", "end_date", "id_message"],
+      [userId, guildId, startIso, endIso, messageId],
+    );
+  }
+
+  /**
+   * Retire l'absence en cours ou à venir d'un membre et la rend, pour en barrer
+   * la ligne au salon « Absences ». `null` s'il n'en avait aucune.
+   * @param guildId Serveur concerné.
+   * @param userId Membre concerné.
+   * @param todayIso Jour courant `AAAA-MM-JJ`.
+   * @returns L'absence retirée, ou `null`.
+   */
+  async cancelAbsence(guildId: string, userId: string, todayIso: string): Promise<Absence | null> {
+    const absence = await this.getUserAbsence(guildId, userId, todayIso);
+    if (!absence) { return null; }
+    await this.rm("Absence", {}, { query: "id = ?", values: [absence.id] });
+    return absence;
+  }
+
+  /**
+   * Supprime les absences dont le dernier jour est passé : elles ne rappellent
+   * plus rien. La ligne publiée au salon « Absences » n'est pas touchée (le
+   * registre est définitif). Jouée dans le ménage de nuit (`dataRetention`).
+   * @param todayIso Jour courant `AAAA-MM-JJ`.
+   * @returns Nombre de lignes supprimées.
+   */
+  async purgeEndedAbsences(todayIso: string): Promise<number> {
+    return this.write("DELETE FROM Absence WHERE end_date < ?", [todayIso]);
   }
 
   /**
