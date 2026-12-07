@@ -660,17 +660,25 @@ async function withChannelLock<T>(channelId: string, task: (row: TrackedRow | nu
 }
 
 /**
- * Ligne suivie d'un identifiant, alias de recréation compris : celle du salon neuf, sinon
- * celle de l'identifiant reçu (une recréation en cours a déjà posé l'alias mais pas encore
- * déplacé la ligne — elle tient le verrou de la clé, que l'appelant attend alors).
+ * Ligne suivie d'un identifiant, alias de recréation compris : celle de l'identifiant reçu
+ * (une recréation en cours a déjà posé l'alias mais pas encore déplacé la ligne — elle tient
+ * le verrou de la clé, que l'appelant attend alors), sinon celle du salon neuf.
+ *
+ * Lue hors verrou : une recréation peut poser l'alias et déplacer la ligne **pendant** la
+ * lecture. L'ancien identifiant est donc lu avant le neuf (une ligne ne va que de l'ancien
+ * vers le neuf), et un alias apparu pendant la lecture la fait reprendre — sans quoi un
+ * appel par l'ancien identifiant concluait « salon non suivi » au milieu d'une recréation.
  * @param channelId Identifiant reçu.
  * @returns La ligne, ou `null`.
  */
 async function trackedOrReplaced(channelId: string): Promise<TrackedRow | null> {
-  const current = currentChannelId(channelId);
-  const row = await trackedById(current);
-  if (row || current === channelId) { return row; }
-  return trackedById(channelId);
+  let current = currentChannelId(channelId);
+  for (;;) {
+    const row = (current === channelId ? null : await trackedById(channelId)) ?? await trackedById(current);
+    const latest = currentChannelId(channelId);
+    if (row || latest === current) { return row; }
+    current = latest;
+  }
 }
 
 /**

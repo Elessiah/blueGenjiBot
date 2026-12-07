@@ -30,6 +30,8 @@ export function isLoopbackHost(host: string = DEFAULT_INTERNAL_HOST): boolean {
   return LOOPBACK_HOSTS.has(address) || ipv4 === "127.0.0.1";
 }
 
+let expectedMemo: { token: string; digest: Buffer } | null = null;
+
 /**
  * Compare le jeton recu au jeton attendu sans laisser fuiter leur ressemblance.
  *
@@ -48,7 +50,11 @@ export function matchesToken(provided: string | undefined, expected: string): bo
     return false;
   }
   const providedDigest = createHash("sha256").update(provided).digest();
-  const expectedDigest = createHash("sha256").update(expected).digest();
+  // Condensat attendu : le même pour tout le processus, calculé une fois par jeton.
+  if (expectedMemo?.token !== expected) {
+    expectedMemo = { token: expected, digest: createHash("sha256").update(expected).digest() };
+  }
+  const expectedDigest = expectedMemo.digest;
   return timingSafeEqual(providedDigest, expectedDigest);
 }
 
@@ -567,4 +573,38 @@ export function wrapUnwrappedRoutes(app: Express): string[] {
   const found: string[] = [];
   scanRoutes(stack, "", true, found);
   return found;
+}
+
+/**
+ * Routes déclarées de l'application, en `MÉTHODE chemin` tel qu'écrit
+ * (`POST /internal/voice/channels/:channelId/release`), routeurs montés
+ * compris. Sert à réserver leur quota propre (`registerRouteKeys`) : une
+ * route réelle ne doit jamais tomber dans le quota commun des routes
+ * inventées. Les chemins non textuels (expressions, tableaux) sont ignorés.
+ *
+ * @param app Application Express, routes montées.
+ * @returns Les routes, une entrée par méthode ; vide si la pile est introuvable.
+ */
+export function appRouteKeys(app: Express): string[] {
+  const stack = appStack(app);
+  if (!stack) { return []; }
+  const keys: string[] = [];
+  collectRouteKeys(stack, "", keys);
+  return keys;
+}
+
+function collectRouteKeys(stack: RouterLayer[], prefix: string, keys: string[]): void {
+  for (const layer of stack) {
+    if (layer.route) {
+      const path = layer.route.path;
+      if (typeof path !== "string") { continue; }
+      for (const method of Object.keys(layer.route.methods ?? {})) {
+        if (method === "_all") { continue; }
+        keys.push(`${method.toUpperCase()} ${prefix}${path}`);
+      }
+      continue;
+    }
+    const nested = routerStack(layer.handle);
+    if (nested) { collectRouteKeys(nested, prefix + mountPrefix(layer), keys); }
+  }
 }

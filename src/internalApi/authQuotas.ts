@@ -107,25 +107,78 @@ let gatewayHomeLimiter: RateLimiter = createRateLimiter(GATEWAY_HOME_SEARCHES_PE
  * `count` places d'un coup, ou aucune. Une demande plus grosse que la capacité
  * passe quand la fenêtre est vide (et l'occupe alors entière).
  */
-interface BulkWindowBudget { take(count: number, now: number): boolean }
+export interface BulkWindowBudget {
+  take(count: number, now: number): boolean;
+  /** Impute `count` places sans condition (usage constaté après coup) ; la fenêtre peut alors déborder. */
+  charge(count: number, now: number): void;
+  /** Rend `count` places prises à `takenAt` (un envoi dont rien n'est parti). */
+  refund(count: number, takenAt: number): void;
+  /** Délai (ms) avant que `count` places tiennent dans la fenêtre ; 0 si elles tiennent déjà. */
+  retryAfterMs(count: number, now: number): number;
+}
 
 /**
  * @param capacity Places par fenêtre.
  * @param windowMs Durée de la fenêtre glissante (ms).
  * @returns Un budget vide.
  */
-function createBulkWindowBudget(capacity: number, windowMs: number): BulkWindowBudget {
-  // Une date par place prise : au plus `max(capacity, count)`. Filtrées une à
-  // une, sans supposer l'ordre ; une date « à venir » (horloge reculée depuis)
-  // est oubliée, sans quoi la fenêtre resterait pleine aussi longtemps que le recul.
-  let stamps: number[] = [];
+export function createBulkWindowBudget(capacity: number, windowMs: number): BulkWindowBudget {
+  // Un seau `(date, places)` par appel : au plus un par appel de la fenêtre,
+  // jamais une date par place. Dates croissantes ; un seau « à venir » (horloge
+  // reculée depuis) est oublié, sans quoi la fenêtre resterait pleine aussi
+  // longtemps que le recul.
+  let buckets: { at: number; n: number }[] = [];
+  let used = 0;
+  const prune = (now: number) => {
+    if (buckets.length === 0) { return; }
+    if (buckets[0].at > now - windowMs && buckets[buckets.length - 1].at <= now) { return; }
+    const live = buckets.filter((b) => b.at > now - windowMs && b.at <= now);
+    if (live.length === buckets.length) { return; }
+    buckets = live;
+    used = live.reduce((sum, b) => sum + b.n, 0);
+  };
   return {
     take(count, now) {
       if (count <= 0) { return true; }
-      stamps = stamps.filter((at) => at > now - windowMs && at <= now);
-      if (stamps.length > 0 && stamps.length + count > capacity) { return false; }
-      for (let i = 0; i < count; i++) { stamps.push(now); }
+      prune(now);
+      if (used > 0 && used + count > capacity) { return false; }
+      const last = buckets[buckets.length - 1];
+      if (last && last.at === now) { last.n += count; } else { buckets.push({ at: now, n: count }); }
+      used += count;
       return true;
+    },
+    charge(count, now) {
+      if (count <= 0) { return; }
+      prune(now);
+      const last = buckets[buckets.length - 1];
+      if (last && last.at === now) { last.n += count; } else { buckets.push({ at: now, n: count }); }
+      used += count;
+    },
+    refund(count, takenAt) {
+      let left = count;
+      for (let i = buckets.length - 1; i >= 0 && left > 0; i--) {
+        if (buckets[i].at !== takenAt) { continue; }
+        const give = Math.min(left, buckets[i].n);
+        buckets[i].n -= give;
+        used -= give;
+        left -= give;
+        if (buckets[i].n === 0) { buckets.splice(i, 1); }
+      }
+    },
+    retryAfterMs(count, now) {
+      prune(now);
+      if (used === 0 || used + count <= capacity) { return 0; }
+      // Places à libérer : les plus anciennes d'abord ; au-delà de la capacité,
+      // il faut une fenêtre vide (la dernière place prise doit expirer).
+      const mustFree = count > capacity ? used : used + count - capacity;
+      let freed = 0;
+      let last = now;
+      for (const b of buckets) {
+        freed += b.n;
+        last = b.at;
+        if (freed >= mustFree) { break; }
+      }
+      return Math.max(1, last + windowMs - now);
     },
   };
 }

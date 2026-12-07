@@ -36,6 +36,7 @@ import {
   internalErrorHandler,
   asyncRoute,
   wrapUnwrappedRoutes,
+  appRouteKeys,
   type RelayStatus,
 } from "./internalApi/helpers.js";
 import { parseSiteVisitStats, saveSiteVisitStats } from "./siteVisits/siteVisits.js";
@@ -47,6 +48,17 @@ import { MESSAGE_RETENTION_DAYS } from "./privacy/retentionPeriods.js";
 import { formatNotify, parseNotify, sendOwnerDm } from "./internalApi/sancturai.js";
 import { registerVoiceRoutes } from "./voice/voiceRoutes.js";
 import { GATEWAY_SEARCH_BUDGET, MAX_HANDLE_LENGTH, takeResolveSlot, takeSendCodeSlot } from "./internalApi/authQuotas.js";
+import { createResponseCache, type ResponseCache } from "./internalApi/responseCache.js";
+import {
+  acquireFeedStream,
+  chargeStaffAlertDms,
+  checkStaffAlertDms,
+  limitInternalRoutes,
+  refuseRateLimited,
+  registerRouteKeys,
+  takeDmRecipients,
+  takeFailedAuthSlot,
+} from "./internalApi/routeQuotas.js";
 import {
   announceLive,
   isLiveIssueFinal,
@@ -72,8 +84,113 @@ import {
 const MESSAGE_WINDOW_DAYS = MESSAGE_RETENTION_DAYS;
 const MESSAGE_WINDOW_SQL = `date >= datetime('now', '-${MESSAGE_WINDOW_DAYS} day')`;
 
-/** État d'`INTERNAL_API_TOKEN` : absent, défini mais vide (espaces seulement), ou sa valeur. */
-export type InternalApiTokenState = { state: "absent" } | { state: "blank" } | { state: "set"; value: string };
+/** Longueur minimale d'un `INTERNAL_API_TOKEN` hexadécimal (256 bits, `openssl rand -hex 32`). */
+export const INTERNAL_API_TOKEN_MIN_LENGTH = 64;
+
+/**
+ * Longueur minimale d'un `INTERNAL_API_TOKEN` qui n'est pas que de
+ * l'hexadécimal (256 bits en base64 / base64url, `openssl rand -base64 32`) :
+ * un secret de 256 bits ainsi écrit ne doit pas être refusé pour sa forme.
+ */
+export const INTERNAL_API_TOKEN_MIN_LENGTH_BASE64 = 43;
+
+/** Force exigée d'`INTERNAL_API_TOKEN`, en bits ({@link internalApiTokenBits}). */
+export const INTERNAL_API_TOKEN_MIN_BITS = 256;
+
+/**
+ * Caractères distincts en deçà desquels la force d'un jeton est bornée par
+ * leur nombre (`log2(distincts)` bits par caractère) : 64 chiffres
+ * hexadécimaux tirés au hasard en comptent 16 (moins de 10 : une chance sur
+ * mille milliards), `aaaa…` ou `deadbeef…` un à six.
+ */
+const TOKEN_MIN_DISTINCT_CHARS = 10;
+
+/**
+ * Longueur de reprise (bord) à partir de laquelle un jeton est tenu pour un
+ * motif répété : un jeton aléatoire hexadécimal n'en a une de 8 qu'une fois
+ * sur quatre milliards.
+ */
+const TOKEN_MIN_REPEATED_CHARS = 8;
+
+/** Bits comptés par caractère d'un jeton fait de lettres seules (texte, phrase de passe). */
+const TOKEN_TEXT_BITS_PER_CHAR = 2;
+
+/**
+ * Plus petite période d'une chaîne (`s[i] === s[i + p]` partout) : sa
+ * longueur si elle ne se répète pas.
+ */
+function smallestPeriod(text: string): number {
+  // Fonction d'échec de Knuth-Morris-Pratt : la période est n - bord.
+  const failure = new Array<number>(text.length).fill(0);
+  for (let i = 1, k = 0; i < text.length; i++) {
+    while (k > 0 && text[i] !== text[k]) { k = failure[k - 1]; }
+    if (text[i] === text[k]) { k += 1; }
+    failure[i] = k;
+  }
+  return text.length - failure[text.length - 1];
+}
+
+/**
+ * Force **au mieux** d'un jeton, d'après le plus petit alphabet qui l'écrit —
+ * une borne haute : un jeton qui ne l'atteint pas ne peut pas être un secret
+ * de 256 bits. Les formes visiblement faibles sont comptées pour ce qu'elles
+ * valent.
+ *
+ * - Le remplissage `=` final ne compte pas ; des séparateurs seuls, rien.
+ * - Un motif répété (`abab…`, `Ab1!Ab1!…`) ne vaut que son motif.
+ * - Séparateurs (`-`, `_`, `.`, `:`) retirés, que de l'hexadécimal : 4 bits
+ *   par chiffre (`openssl rand -hex 32` ; des groupes tirets n'ajoutent rien).
+ * - Séparateurs retirés, que des lettres (une phrase, `Mon_Secret_…`,
+ *   `MonSecret…`) : {@link TOKEN_TEXT_BITS_PER_CHAR} bits par lettre.
+ * - Séparateurs retirés, lettres d'une seule casse et chiffres (base32,
+ *   base36) : 5 bits par caractère.
+ * - Sinon base64 / base64url (`openssl rand -base64 32`) : 6 bits par caractère,
+ *   séparateurs compris (ils en font partie).
+ * - Tout autre alphabet : 4 bits par caractère (64 caractères exigés).
+ * - Moins de {@link TOKEN_MIN_DISTINCT_CHARS} caractères distincts : au plus
+ *   `log2(distincts)` bits par caractère.
+ * @param value Jeton lu, sans espaces autour.
+ * @returns Le nombre de bits que la forme du jeton permet au plus.
+ */
+export function internalApiTokenBits(value: string): number {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === "=") { end -= 1; }
+  const core = value.slice(0, end);
+  const compact = core.replace(/[-_.:]/g, "");
+  if (compact === "") { return 0; }
+  // Répétition : un début repris à la fin sur au moins
+  // {@link TOKEN_MIN_REPEATED_CHARS} caractères. Plus court, ce n'en est pas
+  // une — un premier caractère égal au dernier, qu'un jeton aléatoire sur
+  // seize a, fait déjà une « période » de n - 1.
+  const period = smallestPeriod(compact);
+  if (compact.length - period >= TOKEN_MIN_REPEATED_CHARS) { return internalApiTokenBits(compact.slice(0, period)); }
+  const bits = alphabetBits(core, compact);
+  const distinct = new Set(compact).size;
+  if (distinct >= TOKEN_MIN_DISTINCT_CHARS) { return bits; }
+  return Math.min(bits, Math.floor(compact.length * Math.log2(distinct)));
+}
+
+/** Bits d'un jeton d'après son alphabet ({@link internalApiTokenBits}). */
+function alphabetBits(core: string, compact: string): number {
+  if (/^[0-9a-f]+$/i.test(compact)) { return compact.length * 4; }
+  if (/^[A-Za-z]+$/.test(compact)) { return compact.length * TOKEN_TEXT_BITS_PER_CHAR; }
+  if (/^[0-9a-z]+$/.test(compact) || /^[0-9A-Z]+$/.test(compact)) { return compact.length * 5; }
+  if (/^[A-Za-z0-9+/_-]+$/.test(core)) { return core.length * 6; }
+  return core.length * 4;
+}
+
+/**
+ * État d'`INTERNAL_API_TOKEN` : absent, défini mais vide (espaces seulement),
+ * trop faible (`short` : moins de {@link INTERNAL_API_TOKEN_MIN_BITS} bits selon {@link internalApiTokenBits} ;
+ * `shared` : égal à `SITE_INTERNAL_TOKEN`, le jeton de l'autre
+ * sens), ou sa valeur.
+ */
+export type InternalApiTokenState =
+  | { state: "absent" }
+  | { state: "blank" }
+  | { state: "weak"; reason: "short"; length: number; bits: number }
+  | { state: "weak"; reason: "shared"; length: number }
+  | { state: "set"; value: string };
 
 /**
  * Lit `INTERNAL_API_TOKEN` **une seule façon** pour toutes les routes, sans
@@ -81,25 +198,62 @@ export type InternalApiTokenState = { state: "absent" } | { state: "blank" } | {
  * retour à la ligne collé dans le `.env` ne doit pas tout refuser. Une valeur
  * faite d'espaces seulement n'est **pas** une absence : c'est une
  * configuration ratée, refusée partout (503) — prise pour une absence, elle
- * ouvrait l'API sans jeton sur la boucle locale.
+ * ouvrait l'API sans jeton sur la boucle locale. Un jeton trop court se
+ * devine par essais en masse (le bot ne verrouille rien après des essais
+ * ratés), un jeton égal à `SITE_INTERNAL_TOKEN` ferait d'une fuite d'un sens
+ * une fuite des deux : refusés partout aussi (503).
+ * @param env Environnement lu (tests).
  * @returns L'état de la variable.
  */
-export function internalApiToken(): InternalApiTokenState {
-  const raw = process.env.INTERNAL_API_TOKEN;
+export function internalApiToken(env: NodeJS.ProcessEnv = process.env): InternalApiTokenState {
+  const raw = env.INTERNAL_API_TOKEN;
+  const site = env.SITE_INTERNAL_TOKEN;
+  // Évalué une fois par couple de valeurs lues : le coût (expressions
+  // régulières sur 64 caractères) ne se paie pas à chaque requête, et un
+  // changement d'environnement se voit tout de suite.
+  if (tokenMemo && tokenMemo.raw === raw && tokenMemo.site === site) { return tokenMemo.state; }
+  const state = evaluateInternalApiToken(raw, site);
+  tokenMemo = { raw, site, state };
+  return state;
+}
+
+let tokenMemo: { raw: string | undefined; site: string | undefined; state: InternalApiTokenState } | null = null;
+
+function evaluateInternalApiToken(raw: string | undefined, siteRaw: string | undefined): InternalApiTokenState {
   if (raw === undefined || raw === "") { return { state: "absent" }; }
   const value = raw.trim();
-  return value === "" ? { state: "blank" } : { state: "set", value };
+  if (value === "") { return { state: "blank" }; }
+  const bits = internalApiTokenBits(value);
+  if (bits < INTERNAL_API_TOKEN_MIN_BITS) { return { state: "weak", reason: "short", length: value.length, bits }; }
+  if (value === siteRaw?.trim()) { return { state: "weak", reason: "shared", length: value.length }; }
+  return { state: "set", value };
+}
+
+/**
+ * `true` quand l'absence d'`INTERNAL_API_TOKEN` est **explicitement** permise :
+ * `INTERNAL_API_ALLOW_NO_TOKEN=1` **et** `NODE_ENV=development`, sur la boucle
+ * locale seulement. Le développement se déclare : la production du bot ne
+ * définit pas `NODE_ENV` (`node dist/main.js`), un test « hors production »
+ * n'y garderait donc rien. Sans ce choix, une absence refuse tout (503) : l'oubli
+ * d'une variable ne doit jamais ouvrir l'API — même en boucle locale, où un
+ * autre processus de la machine ou une requête forgée par le site
+ * (SSRF) suffirait à faire écrire le bot à n'importe qui.
+ * @param host Interface d'écoute (`INTERNAL_API_HOST`).
+ * @param env Environnement lu (tests).
+ */
+export function internalApiNoTokenAllowed(host: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.INTERNAL_API_ALLOW_NO_TOKEN?.trim() === "1"
+    && env.NODE_ENV?.trim() === "development"
+    && isLoopbackHost(host);
 }
 
 /**
  * Verifie le header `x-internal-token` avant de laisser passer une requete `/internal/*`.
  *
- * Sans `INTERNAL_API_TOKEN`, la verification reste desactivee tant que le
- * serveur n'ecoute que la boucle locale : c'est le confort du dev local, ou
- * seule la machine elle-meme peut ouvrir la connexion. Des que
- * `INTERNAL_API_HOST` designe une autre interface, la meme tolerance devient
- * une API ouverte sur le reseau — l'oubli d'une variable d'environnement ne
- * doit pas suffire a la publier, donc tout est refuse.
+ * **Échoue fermé** : jeton absent, vide ou trop faible ({@link internalApiToken}),
+ * toutes les routes répondent 503 `INTERNAL_API_TOKEN_NOT_CONFIGURED`. Seule
+ * exception, le développement local qui l'a demandé
+ * ({@link internalApiNoTokenAllowed}) : jeton absent, la boucle locale passe.
  *
  * @param req Requete Express entrante.
  * @param res Reponse Express.
@@ -107,28 +261,65 @@ export function internalApiToken(): InternalApiTokenState {
  */
 function authorize(req: Request, res: Response, next: NextFunction): void {
   const token = internalApiToken();
-  if (token.state === "blank") {
-    res.status(503).json({ error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
+  if (token.state === "absent" && internalApiNoTokenAllowed(process.env.INTERNAL_API_HOST)) {
+    next();
     return;
   }
-  if (token.state === "absent") {
-    if (!isLoopbackHost(process.env.INTERNAL_API_HOST)) {
-      res.status(503).json({ error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
-      return;
-    }
-    next();
+  if (token.state !== "set") {
+    res.status(503).json({ error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
     return;
   }
 
   if (!matchesToken(req.header("x-internal-token"), token.value)) {
-    res.status(401).json({ error: "UNAUTHORIZED" });
+    refuseUnauthorized(res);
     return;
   }
 
   next();
 }
 
+/**
+ * Refus d'un jeton faux : 401 `UNAUTHORIZED`, ou 429 `RATE_LIMITED` une fois
+ * le compteur des refus plein (`FAILED_AUTH_PER_MINUTE`, toutes routes
+ * confondues) — rien n'est journalisé, ni le jeton reçu.
+ * @param res Réponse Express.
+ */
+function refuseUnauthorized(res: Response): void {
+  const verdict = takeFailedAuthSlot();
+  if (!verdict.allowed) {
+    refuseRateLimited(res, verdict.retryAfterMs);
+    return;
+  }
+  res.status(401).json({ error: "UNAUTHORIZED" });
+}
+
 const STARTUP_TS = Date.now();
+
+/** Réponse de `GET /internal/stats`. */
+interface BotStatsPayload {
+  affiliatedServers: number;
+  affiliatedChannels: number;
+  messagesLast7Days: number;
+  relayedMessagesLast7Days: number;
+  uniqueUsersLast7Days: number;
+  windowDays: number;
+}
+
+/**
+ * Durée de vie des chiffres de `GET /internal/stats` (ms) : au plus un calcul
+ * (cinq lectures SQLite) par période, quel que soit le nombre de visiteurs.
+ */
+export const STATS_CACHE_MS = 30 * 1000;
+
+/** Durée pendant laquelle un échec de calcul est rendu tel quel (ms) : une base verrouillée n'est pas réinterrogée à chaque visite. */
+export const STATS_FAILURE_CACHE_MS = 5 * 1000;
+
+const statsCache: ResponseCache<BotStatsPayload> = createResponseCache(STATS_CACHE_MS, STATS_FAILURE_CACHE_MS);
+
+/** Vide le cache de `GET /internal/stats` (tests). */
+export function clearStatsCache(): void {
+  statsCache.clear();
+}
 
 /**
  * Lit `package.json` pour donner a `/internal/status` une version et un hash de build.
@@ -147,7 +338,7 @@ function readPackageInfo(): { version: string; buildHash: string; buildDate: str
     const pkg = JSON.parse(pkgRaw) as { version?: string };
     const stat = fs.statSync(pkgPath);
     const version = pkg.version ?? "0.0.0";
-    const buildHash = createHash("sha1").update(pkgRaw + stat.mtimeMs.toString()).digest("hex").slice(0, 7);
+    const buildHash = createHash("sha256").update(pkgRaw + stat.mtimeMs.toString()).digest("hex").slice(0, 7);
     return { version, buildHash, buildDate: new Date(stat.mtimeMs).toISOString() };
   } catch {
     return { version: "0.0.0", buildHash: "unknown", buildDate: new Date(0).toISOString() };
@@ -227,44 +418,51 @@ export function isDiscordScope(scope: unknown): boolean {
   return typeof first === "string" && first.trim().toLowerCase() === "discord";
 }
 
-/** Longueur minimale attendue d'`INTERNAL_API_TOKEN`, celle que le site exige de sa copie. */
-export const INTERNAL_API_TOKEN_MIN_LENGTH = 64;
-
 /**
- * Avertissement de démarrage sur la force d'`INTERNAL_API_TOKEN` (jamais sa
- * valeur) : un jeton court se devine, et le bot n'a pas de verrouillage après
- * des essais ratés. Ne bloque rien — le site audite déjà sa copie
- * (`BOT_INTERNAL_TOKEN`) — mais se lit dans pm2.
- * @param token Valeur brute de la variable.
- * @param host Interface d'écoute (`INTERNAL_API_HOST`) : sans jeton, la boucle
- *   locale laisse tout passer, une autre interface refuse tout.
- * @returns La ligne à journaliser, ou `null` si le jeton est assez long. Une
- *   absence est signalée (l'API est alors ouverte sur la boucle locale), une
- *   valeur faite d'espaces seulement aussi : `authorize` la refuse partout.
+ * Ligne de démarrage sur `INTERNAL_API_TOKEN` (jamais sa valeur), pour pm2.
+ * @param state État du jeton ({@link internalApiToken}).
+ * @param host Interface d'écoute (`INTERNAL_API_HOST`).
+ * @param env Environnement lu (tests).
+ * @returns La ligne à journaliser, ou `null` si le jeton est utilisable.
  */
-export function internalApiTokenWarning(token: string | undefined, host: string | undefined = undefined): string | null {
-  if (token !== undefined && token !== "" && token.trim() === "") {
-    return "INTERNAL_API_TOKEN : défini mais vide (espaces seulement), toutes les routes internes sont refusées (503).";
+export function internalApiTokenWarning(
+  state: InternalApiTokenState,
+  host: string | undefined = undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  switch (state.state) {
+    case "set":
+      return null;
+    case "blank":
+      return "INTERNAL_API_TOKEN : défini mais vide (espaces seulement), toutes les routes internes sont refusées (503).";
+    case "weak":
+      return state.reason === "short"
+        ? `INTERNAL_API_TOKEN : ${state.length} caractères, ${state.bits} bits au plus selon sa forme, moins de ${INTERNAL_API_TOKEN_MIN_BITS} (${INTERNAL_API_TOKEN_MIN_LENGTH} au moins en hexadécimal, openssl rand -hex 32 ; ${INTERNAL_API_TOKEN_MIN_LENGTH_BASE64} en base64 aléatoire) : toutes les routes internes sont refusées (503).`
+        : "INTERNAL_API_TOKEN : égal à SITE_INTERNAL_TOKEN, chaque sens doit avoir son jeton : toutes les routes internes sont refusées (503).";
+    case "absent":
+      if (internalApiNoTokenAllowed(host, env)) {
+        return "INTERNAL_API_TOKEN absent : API interne ouverte sans jeton sur la boucle locale (INTERNAL_API_ALLOW_NO_TOKEN=1, NODE_ENV=development).";
+      }
+      return env.INTERNAL_API_ALLOW_NO_TOKEN?.trim() === "1"
+        ? "INTERNAL_API_TOKEN absent : toutes les routes internes sont refusées (503) ; INTERNAL_API_ALLOW_NO_TOKEN=1 est ignoré sans NODE_ENV=development et une écoute en boucle locale."
+        : "INTERNAL_API_TOKEN absent : toutes les routes internes sont refusées (503).";
   }
-  if (token === undefined || token === "") {
-    return isLoopbackHost(host)
-      ? "INTERNAL_API_TOKEN absent : API interne ouverte sans jeton sur la boucle locale (développement seulement ; en production, le définir)."
-      : "INTERNAL_API_TOKEN absent : interface non locale, toutes les routes internes sont refusées (503).";
-  }
-  const value = token.trim();
-  if (value.length >= INTERNAL_API_TOKEN_MIN_LENGTH) { return null; }
-  return `INTERNAL_API_TOKEN : ${value.length} caractères, ${INTERNAL_API_TOKEN_MIN_LENGTH} au moins attendus (openssl rand -hex 32).`;
 }
 
 /**
- * `true` quand l'état du jeton refuse toutes les routes internes : valeur
- * faite d'espaces seulement, ou absence sur une interface autre que la boucle
- * locale. Le démarrage en fait une alerte au salon de logs.
- * @param state État d'`INTERNAL_API_TOKEN` (`internalApiToken`).
+ * `true` quand l'état du jeton refuse toutes les routes internes : le
+ * démarrage en fait une alerte au salon de logs (pm2 seul ne se lit pas à temps).
+ * @param state État d'`INTERNAL_API_TOKEN` ({@link internalApiToken}).
  * @param host Interface d'écoute (`INTERNAL_API_HOST`).
+ * @param env Environnement lu (tests).
  */
-export function internalApiTokenCutsSite(state: InternalApiTokenState["state"], host: string | undefined): boolean {
-  return state === "blank" || (state === "absent" && !isLoopbackHost(host));
+export function internalApiTokenCutsSite(
+  state: InternalApiTokenState["state"],
+  host: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (state === "set") { return false; }
+  return !(state === "absent" && internalApiNoTokenAllowed(host, env));
 }
 
 /** Ligne pm2 d'un code à 6 chiffres reçu, au plus une par heure. */
@@ -381,9 +579,25 @@ export function startInternalApi(client: Client) {
   // Garde avant la lecture du corps, et corps lu sous `/internal` seulement : un corps
   // envoyé sans jeton, ou hors de l'API, n'est jamais analysé. Toute route qui lit
   // `req.body` doit donc vivre sous `/internal` (ailleurs, `req.body` reste vide).
-  app.use("/internal", authorize, express.json());
+  // Quota par route entre les deux (`internalApi/routeQuotas.ts`) : une requête
+  // refusée (429 `RATE_LIMITED`) n'est pas analysée non plus.
+  app.use("/internal", authorize, limitInternalRoutes, express.json());
 
   app.get("/internal/feed/stream", asyncRoute(async (req: Request, res: Response) => {
+    // Flux ouverts en même temps, bornés : chacun tient une socket et un abonné.
+    const releaseStream = acquireFeedStream();
+    if (!releaseStream) {
+      refuseRateLimited(res, 1000);
+      return;
+    }
+    // Rendue à la fermeture de la connexion, quelle qu'en soit la cause (y
+    // compris un échec avant l'abonnement).
+    res.on("close", releaseStream);
+    // Fermeture vue avant l'abonnement (pendant la lecture de l'historique) :
+    // rien ne doit alors s'abonner ni armer de minuterie.
+    let closed = false;
+    let cleanup: () => void = () => {};
+    req.on("close", () => { closed = true; cleanup(); });
     try {
       res.setHeader("Content-Type", "text/event-stream");
       res.setHeader("Cache-Control", "no-cache, no-transform");
@@ -400,6 +614,7 @@ export function startInternalApi(client: Client) {
         res.write(`data: ${JSON.stringify(ev)}\n\n`);
       }
 
+      if (closed || res.destroyed) { return; }
       const unsubscribe = subscribe((ev) => {
         try {
           res.write(`id: ${ev.id}\n`);
@@ -413,11 +628,11 @@ export function startInternalApi(client: Client) {
         catch { clearInterval(heartbeat); }
       }, 30000);
 
-      req.on("close", () => {
+      cleanup = () => {
         clearInterval(heartbeat);
         unsubscribe();
         try { res.end(); } catch { /* noop */ }
-      });
+      };
     } catch (error) {
       await reportRouteFailure(client, "/internal/feed/stream error", safeErrorDetail(error));
       // `flushHeaders()` a deja repondu : `res.status().json()` leverait ici
@@ -508,58 +723,65 @@ export function startInternalApi(client: Client) {
     }
   }));
 
+  // En cache (`STATS_CACHE_MS`), hors quota de requêtes (`CACHED_ROUTES`) :
+  // la page publique `/bot` du site la suit, plafonnée par IP seulement.
   app.get("/internal/stats", asyncRoute(async (_req: Request, res: Response) => {
     try {
-      const bdd = await getBddInstance();
-
-      const affiliatedServers = (await bdd.get(
-        "ChannelPartner",
-        ["COUNT(DISTINCT id_guild) AS total"],
-        {},
-        { query: "1 = 1", values: [] },
-      )) as { total: number }[];
-
-      const affiliatedChannels = (await bdd.get(
-        "ChannelPartner",
-        ["COUNT(*) AS total"],
-        {},
-        { query: "1 = 1", values: [] },
-      )) as { total: number }[];
-
-      const messagesLast7Days = (await bdd.get(
-        "OGMsg",
-        ["COUNT(*) AS total"],
-        {},
-        { query: MESSAGE_WINDOW_SQL, values: [] },
-      )) as { total: number }[];
-
-      const relayedMessagesLast7Days = (await bdd.get(
-        "DPMsg",
-        ["COUNT(*) AS total"],
-        {},
-        { query: MESSAGE_WINDOW_SQL, values: [] },
-      )) as { total: number }[];
-
-      const uniqueUsersLast7Days = (await bdd.get(
-        "OGMsg",
-        ["COUNT(DISTINCT id_author) AS total"],
-        {},
-        { query: MESSAGE_WINDOW_SQL, values: [] },
-      )) as { total: number }[];
-
-      res.json({
-        affiliatedServers: Number(affiliatedServers[0]?.total ?? 0),
-        affiliatedChannels: Number(affiliatedChannels[0]?.total ?? 0),
-        messagesLast7Days: Number(messagesLast7Days[0]?.total ?? 0),
-        relayedMessagesLast7Days: Number(relayedMessagesLast7Days[0]?.total ?? 0),
-        uniqueUsersLast7Days: Number(uniqueUsersLast7Days[0]?.total ?? 0),
-        windowDays: MESSAGE_WINDOW_DAYS,
-      });
+      res.json(await statsCache.get(computeStats));
     } catch (error) {
       await reportRouteFailure(client, "/internal/stats error", safeErrorDetail(error));
       res.status(500).json({ error: "INTERNAL_STATS_ERROR" });
     }
   }));
+
+  /** Chiffres de `/internal/stats`, cinq lectures SQLite. */
+  async function computeStats(): Promise<BotStatsPayload> {
+    const bdd = await getBddInstance();
+
+    const affiliatedServers = (await bdd.get(
+      "ChannelPartner",
+      ["COUNT(DISTINCT id_guild) AS total"],
+      {},
+      { query: "1 = 1", values: [] },
+    )) as { total: number }[];
+
+    const affiliatedChannels = (await bdd.get(
+      "ChannelPartner",
+      ["COUNT(*) AS total"],
+      {},
+      { query: "1 = 1", values: [] },
+    )) as { total: number }[];
+
+    const messagesLast7Days = (await bdd.get(
+      "OGMsg",
+      ["COUNT(*) AS total"],
+      {},
+      { query: MESSAGE_WINDOW_SQL, values: [] },
+    )) as { total: number }[];
+
+    const relayedMessagesLast7Days = (await bdd.get(
+      "DPMsg",
+      ["COUNT(*) AS total"],
+      {},
+      { query: MESSAGE_WINDOW_SQL, values: [] },
+    )) as { total: number }[];
+
+    const uniqueUsersLast7Days = (await bdd.get(
+      "OGMsg",
+      ["COUNT(DISTINCT id_author) AS total"],
+      {},
+      { query: MESSAGE_WINDOW_SQL, values: [] },
+    )) as { total: number }[];
+
+    return {
+      affiliatedServers: Number(affiliatedServers[0]?.total ?? 0),
+      affiliatedChannels: Number(affiliatedChannels[0]?.total ?? 0),
+      messagesLast7Days: Number(messagesLast7Days[0]?.total ?? 0),
+      relayedMessagesLast7Days: Number(relayedMessagesLast7Days[0]?.total ?? 0),
+      uniqueUsersLast7Days: Number(uniqueUsersLast7Days[0]?.total ?? 0),
+      windowDays: MESSAGE_WINDOW_DAYS,
+    };
+  }
 
   app.post("/internal/auth/resolve", asyncRoute(async (req: Request, res: Response) => {
     const handle = String(req.body?.handle || "").trim();
@@ -719,7 +941,7 @@ export function startInternalApi(client: Client) {
       return;
     }
     if (!matchesToken(req.header("x-internal-token"), expected.value)) {
-      res.status(401).json({ error: "UNAUTHORIZED" });
+      refuseUnauthorized(res);
       return;
     }
     const notify = parseNotify(req.body);
@@ -764,20 +986,27 @@ export function startInternalApi(client: Client) {
       res.status(400).json({ error: "INVALID_NOTIFICATION_PAYLOAD" });
       return;
     }
+    // Destinataires bornés par fenêtre, tous appels confondus : un lot entier
+    // ou rien (aucun message n'est parti, le site peut réessayer).
+    // Rendus si rien n'est parti (serveur BlueGenji injoignable, échec levé) :
+    // le site réessaie, et ses essais ne doivent pas user le budget pour rien.
+    const recipientsSlot = takeDmRecipients(request.recipients.length);
+    if (!recipientsSlot.allowed) {
+      refuseRateLimited(res, recipientsSlot.retryAfterMs);
+      return;
+    }
 
+    let report: Awaited<ReturnType<typeof deliverDirectMessages>>;
     try {
-      const report = await deliverDirectMessages(client, request.message, request.recipients);
-      if (report.unresolved.length > 0 || report.failed.length > 0) {
-        await sendLog(
-          client,
-          `[AppBlueGenji] ${request.context}: ${report.sent} envoye(s), ` +
-          `${report.unresolved.length} introuvable(s), ${report.failed.length} injoignable(s).`,
-        );
-      }
-      res.json(report);
+      // Seule la distribution est gardée : elle ne lève qu'avant le premier
+      // envoi (serveurs BlueGenji introuvables), chaque destinataire raté
+      // étant compté dans le bilan. Une erreur levée après (journal) ne doit
+      // pas rendre le budget de messages déjà partis.
+      report = await deliverDirectMessages(client, request.message, request.recipients);
     } catch (error) {
-      // Configuration absente : rien n'est parti, et le dire autrement qu'en
-      // bilan est ce qui permet au site de réessayer (voir l'erreur).
+      // Rien n'est parti, et le dire autrement qu'en bilan est ce qui permet
+      // au site de réessayer (voir l'erreur).
+      recipientsSlot.refund();
       if (error instanceof HomeGuildUnavailableError) {
         res.status(503).json({ error: "HOME_GUILD_UNAVAILABLE" });
         return;
@@ -785,7 +1014,24 @@ export function startInternalApi(client: Client) {
       // Aucun message n'est parti : l'échec notifie.
       await reportRouteFailure(client, "notify/dm error", safeErrorDetail(error), { context: request.context, alert: true });
       res.status(500).json({ error: "NOTIFICATION_DELIVERY_FAILED" });
+      return;
     }
+    // Aucun message parti (tous introuvables ou injoignables, Discord en
+    // panne) : le budget est rendu, les essais du site ne l'usent pas.
+    if (report.sent === 0) { recipientsSlot.refund(); }
+    if (report.unresolved.length > 0 || report.failed.length > 0) {
+      try {
+        await sendLog(
+          client,
+          `[AppBlueGenji] ${request.context}: ${report.sent} envoye(s), ` +
+          `${report.unresolved.length} introuvable(s), ${report.failed.length} injoignable(s).`,
+        );
+      } catch {
+        // Journal de supervision en panne : le bilan part quand même, les
+        // messages sont déjà envoyés (un 500 ferait réessayer le site).
+      }
+    }
+    res.json(report);
   }));
 
   /**
@@ -799,8 +1045,16 @@ export function startInternalApi(client: Client) {
       return;
     }
 
+    // Messages privés des alertes bornés par fenêtre (budget à part des rappels).
+    const staffBudget = checkStaffAlertDms();
+    if (!staffBudget.allowed) {
+      refuseRateLimited(res, staffBudget.retryAfterMs);
+      return;
+    }
+
     try {
       const report = await alertReferees(client, `[AppBlueGenji] ${request.message}`, dmCopy(request));
+      chargeStaffAlertDms(report.sent);
       res.json(report);
     } catch (error) {
       // L'alerte n'est pas partie : l'échec notifie, lui.
@@ -821,8 +1075,16 @@ export function startInternalApi(client: Client) {
       return;
     }
 
+    // Messages privés des alertes bornés par fenêtre (budget à part des rappels).
+    const staffBudget = checkStaffAlertDms();
+    if (!staffBudget.allowed) {
+      refuseRateLimited(res, staffBudget.retryAfterMs);
+      return;
+    }
+
     try {
       const report = await alertLeadership(client, `[AppBlueGenji] ${request.message}`, dmCopy(request));
+      chargeStaffAlertDms(report.sent);
       res.json(report);
     } catch (error) {
       // L'alerte n'est pas partie : l'échec notifie, lui.
@@ -1177,16 +1439,20 @@ export function startInternalApi(client: Client) {
   // Une route ajoutée sans `asyncRoute` laisserait la requête sans réponse sur un rejet :
   // elle est enveloppée d'office, et signalée pour être corrigée (les tests l'exigent).
   const unwrapped = wrapUnwrappedRoutes(app);
+  // Quota propre réservé à chaque route réelle : un chemin inventé ne peut ni
+  // ouvrir une clé ni verser une vraie route dans le quota commun.
+  registerRouteKeys(appRouteKeys(app));
   startupUnwrappedRoutes = unwrapped;
   if (unwrapped.length > 0) { console.error(`[internalApi] routes sans asyncRoute, enveloppées au démarrage : ${unwrapped.join(" ; ")}`); }
 
   const port = Number(process.env.INTERNAL_API_PORT || 4400);
   const host = process.env.INTERNAL_API_HOST || "127.0.0.1";
-  const tokenWarning = internalApiTokenWarning(process.env.INTERNAL_API_TOKEN, host);
+  const tokenState = internalApiToken();
+  const tokenWarning = internalApiTokenWarning(tokenState, host);
   if (tokenWarning) { console.warn(`[internalApi] ${tokenWarning}`); }
-  // Un jeton vide, ou absent hors boucle locale, coupe le site du bot (503
+  // Un jeton absent, vide ou trop faible coupe le site du bot (503
   // partout) : une alerte qui notifie, pm2 seul ne se lit pas à temps.
-  if (internalApiTokenCutsSite(internalApiToken().state, host)) { void sendAlert(client, `Internal API : ${tokenWarning}`); }
+  if (internalApiTokenCutsSite(tokenState.state, host)) { void sendAlert(client, `Internal API : ${tokenWarning}`); }
 
   const server = app.listen(port, host, () => {
     console.log(`Internal API listening on http://${host}:${port}`);

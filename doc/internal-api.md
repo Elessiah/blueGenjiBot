@@ -6,13 +6,15 @@ Le bot expose maintenant une API interne (Express) pour l'application Next.js.
 
 - `INTERNAL_API_HOST` (défaut: `127.0.0.1`)
 - `INTERNAL_API_PORT` (défaut: `4400`)
-- `INTERNAL_API_TOKEN` (optionnel mais recommandé)
+- `INTERNAL_API_TOKEN` (obligatoire : un secret de 256 bits, `openssl rand -hex 32`)
 
-Si `INTERNAL_API_TOKEN` est défini, chaque requête doit envoyer l'en-tête:
+Chaque requête doit envoyer l'en-tête:
 
 - `x-internal-token: <INTERNAL_API_TOKEN>`
 
-La valeur est lue sans espaces autour, de la même façon par toutes les routes. Une valeur faite d'espaces seulement n'est pas une absence : toutes les routes internes répondent alors **503** `INTERNAL_API_TOKEN_NOT_CONFIGURED`, et le démarrage l'écrit dans pm2 et l'envoie en alerte au salon de logs. Une absence (variable non définie ou `INTERNAL_API_TOKEN=` sans valeur) ouvre l'API sans jeton sur la boucle locale (développement) : le démarrage l'écrit aussi dans pm2. Sur une autre interface (`INTERNAL_API_HOST`), une absence refuse toutes les routes internes (**503**) : le démarrage l'écrit dans pm2 et l'envoie aussi en alerte au salon de logs.
+L'API **échoue fermée** : sans jeton valable côté bot, toutes les routes internes répondent **503** `INTERNAL_API_TOKEN_NOT_CONFIGURED`.
+
+Le bot borne aussi ses propres routes (défense en profondeur, au-dessus de ce que le site demande en temps normal) : au-delà, **429** `RATE_LIMITED` avec un en-tête `Retry-After` (secondes). Le site traite tout refus comme un bot occupé.
 
 ## Appels du bot vers le site (deux exceptions)
 
