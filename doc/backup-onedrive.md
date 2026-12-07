@@ -204,9 +204,10 @@ VNUM=$(curl -fsSL https://downloads.rclone.org/version.txt | sed 's/^rclone //')
 curl -fsSLO "https://downloads.rclone.org/$VNUM/rclone-$VNUM-linux-arm64.zip"
 curl -fsSLO "https://downloads.rclone.org/$VNUM/SHA256SUMS"
 gpg --keyserver hkps://keys.openpgp.org --recv-keys FBF737ECE9F8AB18604BD2AC93935E02FF3B54FA
-# Signature valide ET faite par cette clé-là, sinon on s'arrête :
+# Signature valide ET faite par cette clé-là (ou l'une de ses sous-clés : la
+# clé principale est le dernier champ de VALIDSIG), sinon on s'arrête :
 gpg --status-fd 1 --verify SHA256SUMS 2>/dev/null \
-  | grep -q '^\[GNUPG:\] VALIDSIG FBF737ECE9F8AB18604BD2AC93935E02FF3B54FA ' \
+  | awk '$1 == "[GNUPG:]" && $2 == "VALIDSIG" && ($3 == "FBF737ECE9F8AB18604BD2AC93935E02FF3B54FA" || $NF == "FBF737ECE9F8AB18604BD2AC93935E02FF3B54FA") { ok = 1 } END { exit !ok }' \
   && echo SIGNATURE-OK
 # Puis la somme, lue dans le texte signé seulement :
 gpg --decrypt SHA256SUMS 2>/dev/null | grep " rclone-$VNUM-linux-arm64.zip\$" | sha256sum -c -
@@ -245,6 +246,7 @@ EOF
 tar -xzf "$AGE_TGZ"
 sudo install -m 755 age/age age/age-keygen /usr/local/bin/
 sudo apt remove -y age          # l'ancien paquet, s'il est là
+sudo apt remove -y golang-go golang-1.23-go 2>/dev/null; sudo apt autoremove -y   # Go ne sert qu'à la vérification
 hash -r
 command -v age age-keygen       # /usr/local/bin/age et /usr/local/bin/age-keygen
 age --version                   # v1.4.0
@@ -253,6 +255,14 @@ age --version                   # v1.4.0
 Sur une machine x86 (`amd64`), prendre `age-v1.4.0-linux-amd64.tar.gz`, de
 somme `63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd`.
 Sans `OK` à `sha256sum -c` ou sans `PREUVE-OK`, **ne rien installer**.
+La chaîne Go (plusieurs centaines de Mo) ne sert qu'à construire
+`sigsum-verify` : la commande `apt remove … golang-go` la retire une fois `age` installé
+(le binaire `sigsum-verify` reste dans `~/.local/bin`).
+
+`age` 1.4.0 **avertit** à chaque emploi d'une clé classique (X25519) : pendant
+les 31 jours de la transition, chaque ouverture d'une ancienne archive
+(`/restore-backup`, `/backup-check`, journaux de `pm2`) écrit un tel
+avertissement sur la sortie d'erreur. C'est attendu et sans gravité.
 
 Passer à une version plus récente d'`age` : reprendre ces commandes avec la
 nouvelle version et **sa** somme (lue sur la page de la publication GitHub),
@@ -488,6 +498,12 @@ s'efface : les fichiers classiques sont gardés à côté, pour le retour arriè
      && grep -c '^AGE-SECRET-KEY-' ~/.bluegenji-backup.key   # 2
    ```
 
+   Si le bot tourne sous un autre compte que celui qui joue ces commandes,
+   garder le propriétaire et le groupe du fichier d'origine : ajouter
+   `&& sudo chown --reference=$HOME/.bluegenji-backup.key ~/.bluegenji-backup.key.new`
+   avant le `mv`, puis vérifier que `/backup-check` rend toujours « ✅ » pour
+   la clé de déchiffrement.
+
    Chaque commande ne part que si la précédente a réussi : le fichier du bot
    n'est remplacé (`mv`, d'un seul geste) qu'une fois le nouveau écrit en
    entier avec ses deux clés, et la copie classique identique à l'original
@@ -552,10 +568,17 @@ s'efface : les fichiers classiques sont gardés à côté, pour le retour arriè
    dernier passage (purge de `RETENTION_DAYS`), que le dossier local
    `BACKUP_ARCHIVE_DIR` n'en garde plus, et que la corbeille et les versions du
    stockage soient vides (section « Suppression définitive » ; chez Hetzner /
-   Nextcloud, depuis son interface). Alors seulement :
+   Nextcloud, depuis son interface). Alors seulement (le bloc ci-dessous refuse de s'exécuter avant 31 jours ou
+tant que le stockage liste encore une archive de cette date ou d'avant ;
+`distant:BlueGenji/backups` désigne `RCLONE_REMOTE:REMOTE_DIR`) :
 
    ```bash
-   install -m 600 ~/.bluegenji-backup-pq.key ~/.bluegenji-backup.key.new \
+   DERNIERE_CLASSIQUE=AAAA-MM-JJ   # date de la dernière sauvegarde chiffrée pour l'ancienne clé
+   LISTE=$(rclone lsf distant:BlueGenji/backups --include 'bluegenji-*.tar.age') \
+     && test "$(date +%s)" -ge "$(date -d "$DERNIERE_CLASSIQUE + 31 days" +%s)" \
+     && ! printf '%s\n' "$LISTE" \
+          | awk -v d="bluegenji-$DERNIERE_CLASSIQUE.tar.age" '$0 <= d' | grep -q . \
+     && install -m 600 ~/.bluegenji-backup-pq.key ~/.bluegenji-backup.key.new \
      && cmp ~/.bluegenji-backup-pq.key ~/.bluegenji-backup.key.new \
      && mv ~/.bluegenji-backup.key.new ~/.bluegenji-backup.key \
      && rm ~/.bluegenji-backup-classique.key ~/.bluegenji-backup-pq.key scripts/backup-recipients-classique.txt

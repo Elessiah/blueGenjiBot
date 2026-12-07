@@ -71,6 +71,7 @@ function runPqSection(version: string, recipients: string | null): { status: num
     const script = [
       "set -euo pipefail",
       `AGE_RECIPIENTS_FILE='${bashPath(file)}'`,
+      `WORK_DIR='${bashPath(dir)}'`,
       `age() { printf '%s\\n' '${version}'; }`,
       statusTextFunction(),
       `fail() { echo "STATUT : $(status_text "$1")"; echo "ÉCHEC : $1" >&2; exit 1; }`,
@@ -303,6 +304,15 @@ test("backupScript_pqChecks_precedeSnapshotAndEncryption", () => {
   assert.ok(versionCheck > 0 && versionCheck < snapshot);
   assert.ok(recipientsCheck > 0 && recipientsCheck < snapshot);
   assert.ok(snapshot < encrypt);
+});
+
+test("backupScript_encryption_usesTheValidatedCopyOfTheRecipients", () => {
+  // Le fichier est lu une fois (copié puis validé) : `age` ne relit jamais l'original.
+  const encrypt = SCRIPT.slice(SCRIPT.indexOf("age --encrypt"));
+
+  assert.match(SCRIPT, /^cp "\$AGE_RECIPIENTS_FILE" "\$PQ_RECIPIENTS_COPY"/m);
+  assert.match(encrypt, /^age --encrypt --recipients-file "\$PQ_RECIPIENTS_COPY"/);
+  assert.doesNotMatch(pqSection().replace(/^cp "\$AGE_RECIPIENTS_FILE".*$/m, ""), /< "\$AGE_RECIPIENTS_FILE"/);
 });
 
 test("backupScript_pqChecks_noSettingToBypass", () => {

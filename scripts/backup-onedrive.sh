@@ -290,6 +290,10 @@ age_version_supports_pq() {
 # (alphabet bech32) ; commentaires (`#`) et lignes vides sont ignorés, comme par
 # age. Le refus cite le numéro de la ligne, jamais son contenu (le chemin du
 # fichier ne va qu'au journal : voir status_text).
+# Le fichier est lu **une seule fois** : copié dans le dossier de travail, la
+# copie est validée puis c'est elle que `age` reçoit — une modification du
+# fichier d'origine entre le contrôle et le chiffrement (minutes plus tard)
+# ne peut donc pas faire chiffrer pour des clés que le contrôle n'a pas vues.
 check_pq_recipients() {
   local line number=0 count=0
   while IFS= read -r line || [[ -n "$line" ]]; do
@@ -299,7 +303,7 @@ check_pq_recipients() {
     [[ "$line" =~ ^age1pq1[02-9ac-hj-np-z]+$ ]] \
       || fail "destinataire non post-quantique ($AGE_RECIPIENTS_FILE, ligne $number) : seules les clés age1pq1 sont acceptées — voir doc/backup-onedrive.md"
     count=$((count + 1))
-  done < "$AGE_RECIPIENTS_FILE"
+  done < "$PQ_RECIPIENTS_COPY"
   (( count > 0 )) || fail "aucune clé de chiffrement dans $AGE_RECIPIENTS_FILE"
 }
 
@@ -307,6 +311,8 @@ AGE_VERSION="$(age --version 2>/dev/null | head -n 1 | tr -d '\r' | cut -c 1-40)
 age_version_supports_pq "$AGE_VERSION" \
   || fail "age ${AGE_VERSION:-de version illisible} refusé : $AGE_PQ_MIN_VERSION au moins pour les clés post-quantiques — voir doc/backup-onedrive.md"
 [[ -f "$AGE_RECIPIENTS_FILE" ]] || fail "clé de chiffrement absente ($AGE_RECIPIENTS_FILE)"
+PQ_RECIPIENTS_COPY="$WORK_DIR/recipients.txt"
+cp "$AGE_RECIPIENTS_FILE" "$PQ_RECIPIENTS_COPY" || fail "clé de chiffrement illisible ($AGE_RECIPIENTS_FILE)"
 check_pq_recipients
 
 # --- 1. Snapshot SQLite -------------------------------------------------------
@@ -337,7 +343,7 @@ tar -cf "$ARCHIVE" -C "$WORK_DIR" "${CONTENTS[@]}" \
   || fail "création de l'archive impossible"
 
 # Destinataires post-quantiques et version d'age déjà vérifiés (0 bis).
-age --encrypt --recipients-file "$AGE_RECIPIENTS_FILE" \
+age --encrypt --recipients-file "$PQ_RECIPIENTS_COPY" \
   --output "$ARCHIVE.age" "$ARCHIVE" \
   || fail "chiffrement age impossible"
 rm -f "$ARCHIVE"

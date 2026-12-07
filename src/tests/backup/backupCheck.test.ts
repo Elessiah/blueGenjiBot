@@ -13,6 +13,7 @@ import {
   backupChecksPassed,
   checkLatestArchive,
   checkRecipientKey,
+  countNonPostQuantumRecipients,
   checkUploadsMirror,
   formatBackupChecks,
   formatPublicKeyLine,
@@ -29,7 +30,7 @@ import {
 import { answerBackupCheck } from "../../commandsHandlers/admin/backupCheck.js";
 import { MissingCommandError, type CommandRunner } from "../../backup/archiveSource.js";
 
-const KEY = "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq";
+const KEY = "age1pq1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq";
 
 /**
  * Faux binaires : chaque commande devient un petit script Node qui lit stdin
@@ -315,6 +316,29 @@ test("checkRecipientKey compare la clé dérivée au fichier des destinataires",
   });
   assert.equal(unreadable.publicKey, null);
   assert.doesNotMatch(unreadable.result.detail, /\/k\//);
+});
+
+test("checkRecipientKey échoue si le fichier garde un destinataire non post-quantique", async () => {
+  const run = fakeRun({ "age-keygen -y": `${KEY}\n` });
+  const classic = "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq";
+
+  const mixed = await checkRecipientKey(config(), { run, readFile: () => `${KEY}\n${classic}\n` });
+  assert.equal(mixed.result.ok, false);
+  assert.match(mixed.result.detail, /non post-quantique/);
+  assert.doesNotMatch(mixed.result.detail, new RegExp(classic));
+  assert.equal(mixed.publicKey, KEY);
+
+  const garbage = await checkRecipientKey(config(), { run, readFile: () => `${KEY}\nn'importe quoi\n` });
+  assert.equal(garbage.result.ok, false);
+
+  const commented = await checkRecipientKey(config(), { run, readFile: () => `# ${classic}\n\r\n${KEY}\r\n` });
+  assert.equal(commented.result.ok, true);
+});
+
+test("countNonPostQuantumRecipients ignore commentaires et lignes vides", () => {
+  assert.equal(countNonPostQuantumRecipients(`# note\n\n${KEY}\n`), 0);
+  assert.equal(countNonPostQuantumRecipients(`${KEY}\nage1abc\nage1pq1ABC\n`), 2);
+  assert.equal(countNonPostQuantumRecipients(""), 0);
 });
 
 test("parseRecipients et parseEnvFile ignorent commentaires et lignes vides", () => {

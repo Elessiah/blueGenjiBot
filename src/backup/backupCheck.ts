@@ -565,6 +565,20 @@ export function parseRecipients(content: string): string[] {
 }
 
 /**
+ * Nombre de lignes utiles (ni vides, ni commentaire) du fichier des
+ * destinataires qui ne sont pas une clé post-quantique `age1pq1…` : le script
+ * de sauvegarde refuse la moindre d'entre elles (`backup-onedrive.sh`, 0 bis).
+ * @param content Contenu du fichier.
+ * @returns Le nombre de lignes refusées.
+ */
+export function countNonPostQuantumRecipients(content: string): number {
+  return content
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !line.startsWith("#") && !/^age1pq1[02-9ac-hj-np-z]+$/.test(line)).length;
+}
+
+/**
  * Contrôle 3 : la clé privée du bot correspond à une clé de chiffrement.
  * @param config Configuration.
  * @param deps Dépendances.
@@ -616,6 +630,18 @@ export async function checkRecipientKey(
     };
   }
   publicKey = matching;
+  // Le script de sauvegarde refuse tout destinataire classique : trois « ✅ »
+  // ne doivent pas cacher une sauvegarde de la nuit qui échouera.
+  if (countNonPostQuantumRecipients(content) > 0) {
+    return {
+      result: {
+        label,
+        ok: false,
+        detail: "backup-recipients.txt contient une clé non post-quantique (age1pq1 seulement) : la sauvegarde de la nuit sera refusée — voir doc/backup-onedrive.md",
+      },
+      publicKey,
+    };
+  }
   return { result: { label, ok: true, detail: "correspond à backup-recipients.txt" }, publicKey };
 }
 
