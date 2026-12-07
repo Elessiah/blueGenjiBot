@@ -67,6 +67,9 @@ let bdd: Bdd;
  */
 let restoring = false;
 
+/** Ouverture du singleton en cours, partagée par tous les appelants. */
+let opening: Promise<Bdd> | null = null;
+
 /** Message de l'erreur levée par `getBddInstance()` pendant une restauration. */
 const BDD_RESTORING_ERROR = 'database restore in progress';
 
@@ -120,12 +123,31 @@ function resolveBddPath(): string {
  * @throws Pendant qu'une restauration remplace le fichier (`setBddRestoring`).
  */
 async function getBddInstance(): Promise<Bdd> {
-  if (!bdd) {
-    if (restoring) {
-      // L'appelant traite l'erreur comme une base indisponible : mieux vaut
-      // « réessaie » qu'une réponse vide lue sur une base à moitié copiée.
-      throw new Error(BDD_RESTORING_ERROR);
-    }
+  if (bdd) {
+    return bdd;
+  }
+  if (restoring) {
+    // L'appelant traite l'erreur comme une base indisponible : mieux vaut
+    // « réessaie » qu'une réponse vide lue sur une base à moitié copiée.
+    throw new Error(BDD_RESTORING_ERROR);
+  }
+  return openBddInstance();
+}
+
+/**
+ * Ouvre le singleton, ou rejoint l'ouverture déjà en cours.
+ *
+ * `Bdd.create` attend la mise à niveau du schéma : deux appels arrivés pendant
+ * ce temps ouvraient chacun leur connexion, et la première, écrasée sans être
+ * fermée, pouvait plus tard écrire son WAL par-dessus une base restaurée. Une
+ * seule promesse d'ouverture est donc partagée.
+ * @returns Instance Bdd prête à être utilisée.
+ */
+function openBddInstance(): Promise<Bdd> {
+  if (bdd) {
+    return Promise.resolve(bdd);
+  }
+  if (!opening) {
     const configured = process.env.BDD_PATH?.trim();
     const absolute = resolveBddPath();
     if (!fs.existsSync(absolute)) {
@@ -134,9 +156,30 @@ async function getBddInstance(): Promise<Bdd> {
       console.warn(`[bdd] Aucun fichier à ${absolute} — création d'une base vide.`);
     }
     console.log(`[bdd] Base ouverte : ${absolute}${configured ? '' : ' (BDD_PATH non défini)'}`);
-    bdd = await Bdd.create(absolute);
+    opening = Bdd.create(absolute)
+      .then((created) => {
+        bdd = created;
+        return created;
+      })
+      .finally(() => {
+        opening = null;
+      });
   }
-  return bdd;
+  return opening;
+}
+
+/**
+ * Rouvre la base à la fin d'une restauration, verrou encore posé : les autres
+ * appelants restent refusés tant que la remise à niveau du schéma n'est pas
+ * finie, puis le verrou est levé (même si l'ouverture échoue).
+ * @returns Instance Bdd rouverte.
+ */
+async function reopenBddAfterRestore(): Promise<Bdd> {
+  try {
+    return await openBddInstance();
+  } finally {
+    restoring = false;
+  }
 }
 
 /**
@@ -165,6 +208,11 @@ async function closeBddInstance(): Promise<boolean> {
  * @returns `true` si une instance était ouverte, sinon `false`.
  */
 async function resetBddInstance(): Promise<boolean> {
+  if (opening) {
+    // Une ouverture lancée avant le verrou finirait après la copie et
+    // remplacerait le singleton : on l'attend pour la fermer ici.
+    await opening.catch(() => undefined);
+  }
   if (!bdd) {
     return false;
   }
@@ -1268,6 +1316,6 @@ class Bdd {
   }
 }
 
-export { Bdd, getBddInstance, closeBddInstance, resetBddInstance, resolveBddPath, setBddRestoring, BDD_RESTORING_ERROR };
+export { Bdd, getBddInstance, closeBddInstance, resetBddInstance, resolveBddPath, setBddRestoring, reopenBddAfterRestore, BDD_RESTORING_ERROR };
 
 

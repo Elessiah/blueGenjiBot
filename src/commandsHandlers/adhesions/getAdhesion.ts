@@ -8,8 +8,32 @@ import {nextTransmissionAfter} from "../../adhesion/nextTransmission.js";
 import {collectRecipients, isEveryoneRole, MAX_ADHESION_DMS, readAdhesionRoleMembers} from "../../adhesion/adhesionRecipients.js";
 import {logAdhesionError} from "../../adhesion/adhesionLog.js";
 import {EVERYONE_REFUSED_NOTICE, recipientCapNotice, roleUnreadableNotice} from "../../adhesion/adhesionNotices.js";
-import {reserveStaffDm} from "../../check/staffDmQuota.js";
-import {langOf} from "../../tournament/staffMessageView.js";
+import {reserveStaffDm, type StaffDmReservation} from "../../check/staffDmQuota.js";
+import {langOf, type Lang} from "../../tournament/staffMessageView.js";
+
+/** Réponses de la commande, dans les deux langues du bot. */
+export const GET_ADHESION_TEXTS: Record<Lang, {
+    notOnGuild: string;
+    sending: string;
+    noIntervalPermission: string;
+    sent: string;
+    failed: string;
+}> = {
+    fr: {
+        notOnGuild: "Impossible d'envoyer des adhésions si vous n'êtes pas sur un serveur ! Réessayer sur un serveur",
+        sending: "Envoi des adhésions en cours...",
+        noIntervalPermission: "Vous n'avez pas les permissions pour définir un intervalle",
+        sent: "Envoi réussi !",
+        failed: "Échec de l'envoi !",
+    },
+    en: {
+        notOnGuild: "Membership papers can only be sent from a server! Try again on a server",
+        sending: "Sending the membership papers...",
+        noIntervalPermission: "You do not have the permissions to set an interval",
+        sent: "Sent successfully!",
+        failed: "Sending failed!",
+    },
+};
 
 /** Ajouté à un refus prononcé à la création d'un rappel. */
 const REMINDER_NOT_SAVED = " Aucun rappel n'a été enregistré.";
@@ -29,13 +53,12 @@ const CHANNEL_NOT_SERVED = " Rien n'est parti, pas même dans le salon demandé 
  */
 async function getAdhesion(client: Client,
                            interaction: ChatInputCommandInteraction): Promise<void> {
+    const texts = GET_ADHESION_TEXTS[langOf(interaction.locale)];
     if (!interaction.guild) {
-        await safeReply(
-            interaction,
-            "Impossible d'envoyer des adhésions si vous n'êtes pas sur un serveur ! Réessayer sur un serveur");
+        await safeReply(interaction, texts.notOnGuild);
         return;
     }
-    await safeReply(interaction, "Envoie des adhésions en cours...", true);
+    await safeReply(interaction, texts.sending, true);
     const message: string | null = interaction.options.getString("message");
     const channel: TextChannel | null = interaction.options.getChannel("channel");
     const member: GuildMember | null = interaction.options.getMember("membre") as GuildMember | null;
@@ -49,7 +72,7 @@ async function getAdhesion(client: Client,
     if (memberPermMissing && intInterval > 0) {
         await safeFollowUp(
             interaction,
-            "Vous n'avez pas les permissions pour définir une intervalle",
+            texts.noIntervalPermission,
             true,
             []
         );
@@ -71,12 +94,10 @@ async function getAdhesion(client: Client,
         return;
     }
     const refusals: string[] = [];
-    if (await sendAdhesion(client, message, {channel, member, role}, memberPermMissing, interaction.user, {refusals, roleMembers}))
-        await safeFollowUp(interaction, "Envoi réussi !", true, []);
-    else {
-        quota?.release();
-        await safeFollowUp(interaction, ["Echec de l'envoi !", ...refusals].join("\n"), true, []);
-    }
+    const delivered = await sendCountingQuota(
+        () => sendAdhesion(client, message, {channel, member, role}, memberPermMissing, interaction.user, {refusals, roleMembers}),
+        quota, role !== null);
+    await safeFollowUp(interaction, delivered ? texts.sent : [texts.failed, ...refusals].join("\n"), true, []);
     if (intInterval > 0) {
         const nextTransmission: Date = nextTransmissionAfter(new Date(), intInterval);
         await setupIntervalAdhesion(
@@ -86,6 +107,28 @@ async function getAdhesion(client: Client,
             { intInterval, nextTransmission }
         );
     }
+}
+
+/**
+ * Lance l'envoi et rend l'usage du quota si personne n'a pu recevoir le texte.
+ * Un envoi à un rôle qui échoue chez un seul membre (messages privés fermés)
+ * est parti chez tous les autres : le rendre ouvrait le quota à 20 envois de
+ * 50 messages par heure. Il reste donc compté.
+ * @param send Envoi à lancer.
+ * @param quota Réservation du quota, ou `null` sans quota.
+ * @param toRole L'envoi vise un rôle.
+ * @returns `true` si tout a été remis.
+ */
+async function sendCountingQuota(send: () => Promise<boolean>,
+                                 quota: StaffDmReservation | null,
+                                 toRole: boolean): Promise<boolean> {
+    let delivered = false;
+    try {
+        delivered = await send();
+    } finally {
+        if (!delivered && !toRole && quota?.allowed) quota.release();
+    }
+    return delivered;
 }
 
 /** Rendu par {@link checkRole} quand la commande est refusée. */

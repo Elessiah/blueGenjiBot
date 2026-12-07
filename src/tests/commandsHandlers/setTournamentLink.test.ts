@@ -48,3 +48,19 @@ test("setTournamentLink_success_discordLogHasNoStaffId", async () => {
   assert.ok(logs.some((log) => log.includes("par un membre du staff")), JSON.stringify(logs));
   assert.ok(logs.every((log) => !log.includes("owner-1")), JSON.stringify(logs));
 });
+
+test("setTournamentLink_englishLocalePartnerGuild_refusalInEnglish", async () => {
+  const replies: string[] = [];
+  const interaction = {
+    guildId: "guild-partner",
+    user: { id: "owner-1" },
+    member: { id: "owner-1" },
+    locale: "en-GB",
+    reply: async (p: { content?: string }) => { replies.push(p.content ?? ""); return {}; },
+    options: { getString: () => null },
+  } as unknown as ChatInputCommandInteraction;
+
+  await setTournamentLink(fakeClient([]), interaction);
+
+  assert.deepEqual(replies, ["❌ Command reserved for BlueGenji admins."]);
+});

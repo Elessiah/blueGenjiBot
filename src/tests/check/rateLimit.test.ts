@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { createRateLimiter } from "../../check/rateLimit.js";
 
@@ -90,4 +90,37 @@ test("refund_unknownTimeOrKey_keepsUsage", () => {
   limiter.refund("b", 1_000);
 
   assert.equal(limiter.take("a", 2_000).allowed, false);
+});
+
+test("take_keyUnusedForWindow_forgottenWithoutAnotherTake", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const limiter = createRateLimiter(2, WINDOW);
+    limiter.take("a", 0);
+
+    mock.timers.tick(WINDOW);
+
+    assert.equal(limiter.size(), 0);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("take_keyUsedAgain_expiryPushedBack", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const limiter = createRateLimiter(2, WINDOW);
+    limiter.take("a", 0);
+    mock.timers.tick(30_000);
+    limiter.take("a", 30_000);
+
+    mock.timers.tick(WINDOW - 30_000);
+    const sizeAfterFirstWindow = limiter.size();
+    mock.timers.tick(30_000);
+
+    assert.equal(sizeAfterFirstWindow, 1);
+    assert.equal(limiter.size(), 0);
+  } finally {
+    mock.timers.reset();
+  }
 });

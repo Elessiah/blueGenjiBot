@@ -20,7 +20,7 @@ import { safeUser } from "../../safe/safeUser.js";
 import { safeReply } from "../../safe/safeReply.js";
 import { ADHESION_EXPIRED_DM } from "../../notifications/dmLanguage.js";
 import { requireStaff } from "../../check/requireStaff.js";
-import { reserveStaffDm, STAFF_DM_LIMIT, STAFF_DM_QUOTA_TEXTS } from "../../check/staffDmQuota.js";
+import { reserveStaffDm, STAFF_DM_LIMIT } from "../../check/staffDmQuota.js";
 import { langOf, type Lang } from "../../tournament/staffMessageView.js";
 import type { ChatInputCommandInteraction, Client } from "discord.js";
 
@@ -32,19 +32,16 @@ export const ADHESION_PERIMEE_TEXTS: Record<Lang, {
     noUser: string;
     sent: (mention: string) => string;
     failed: string;
-    quota: (minutes: number) => string;
 }> = {
     fr: {
         noUser: "Utilisateur non trouvé dans les options !",
         sent: (mention) => `Message d'adhésion périmée envoyé à ${mention} !`,
         failed: "Erreur lors de l'envoi du message à l'utilisateur.",
-        quota: STAFF_DM_QUOTA_TEXTS.fr.sent,
     },
     en: {
         noUser: "User not found in the options!",
         sent: (mention) => `Expired membership message sent to ${mention}!`,
         failed: "Error while sending the message to the user.",
-        quota: STAFF_DM_QUOTA_TEXTS.en.sent,
     },
 };
 

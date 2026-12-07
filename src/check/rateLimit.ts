@@ -11,8 +11,10 @@
  * deux sur le dernier essai.
  *
  * En mémoire seulement : un redémarrage remet les compteurs à zéro, ce qui
- * reste acceptable pour une limite de confort (les compteurs n'ont rien de
- * personnel à garder, et rien n'est écrit en base).
+ * reste acceptable pour une limite de confort (rien n'est écrit en base).
+ * La clé (identifiant Discord de l'auteur) est oubliée dès que son dernier
+ * usage sort de la fenêtre, par une minuterie posée à chaque usage : elle
+ * n'est pas gardée au-delà de `windowMs`, même si l'auteur ne revient pas.
  */
 
 /** Verdict d'une demande de quota. */
@@ -41,7 +43,7 @@ export interface RateLimiter {
     size(): number;
 }
 
-/** Nombre de clés au-delà duquel les fenêtres échues sont purgées. */
+/** Nombre de clés au-delà duquel les fenêtres échues sont purgées d'un coup. */
 const SWEEP_THRESHOLD = 1000;
 
 /**
@@ -58,12 +60,41 @@ export function createRateLimiter(limit: number, windowMs: number): RateLimiter 
         throw new RangeError("windowMs must be a positive number");
     }
     const usages = new Map<string, number[]>();
+    const expiries = new Map<string, ReturnType<typeof setTimeout>>();
+
+    /** Oublie la clé et sa minuterie. */
+    function forget(key: string): void {
+        usages.delete(key);
+        const timer = expiries.get(key);
+        if (timer !== undefined) {
+            clearTimeout(timer);
+            expiries.delete(key);
+        }
+    }
+
+    /**
+     * Pose (ou repose) la minuterie qui oublie la clé quand son dernier usage
+     * sort de la fenêtre. `unref` : elle ne retient pas l'arrêt du processus.
+     */
+    function scheduleExpiry(key: string, times: number[], now: number): void {
+        const previous = expiries.get(key);
+        if (previous !== undefined) {
+            clearTimeout(previous);
+        }
+        const delay = Math.max(0, times[times.length - 1] + windowMs - now);
+        const timer = setTimeout(() => {
+            expiries.delete(key);
+            usages.delete(key);
+        }, delay);
+        timer.unref?.();
+        expiries.set(key, timer);
+    }
 
     /** Retire les clés dont tous les usages sont sortis de la fenêtre. */
     function sweep(now: number): void {
         for (const [key, times] of usages) {
             if (times.length === 0 || times[times.length - 1] <= now - windowMs) {
-                usages.delete(key);
+                forget(key);
             }
         }
     }
@@ -76,10 +107,12 @@ export function createRateLimiter(limit: number, windowMs: number): RateLimiter 
             const recent = (usages.get(key) ?? []).filter((time) => time > now - windowMs);
             if (recent.length >= limit) {
                 usages.set(key, recent);
+                scheduleExpiry(key, recent, now);
                 return { allowed: false, retryAfterMs: recent[0] + windowMs - now };
             }
             recent.push(now);
             usages.set(key, recent);
+            scheduleExpiry(key, recent, now);
             return { allowed: true };
         },
         refund(key: string, at: number): void {
@@ -92,7 +125,7 @@ export function createRateLimiter(limit: number, windowMs: number): RateLimiter 
                 times.splice(index, 1);
             }
             if (times.length === 0) {
-                usages.delete(key);
+                forget(key);
             }
         },
         size(): number {

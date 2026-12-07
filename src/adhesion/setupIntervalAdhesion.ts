@@ -5,6 +5,37 @@ import { Bdd, getBddInstance } from "../bdd/Bdd.js";
 import type { status } from "../types.js";
 import { toSQLiteDate } from "../utils/toSQLiteDatetime.js";
 import { ITERATION_UNLIMITED, initialIteration } from "./iteration.js";
+import { langOf, type Lang } from "../tournament/staffMessageView.js";
+
+/**
+ * Rappels **récurrents** à texte personnalisé envoyés en message privé (à un
+ * membre ou à un rôle) qu'un même auteur peut garder actifs sur un serveur.
+ *
+ * Le quota des messages privés du staff (`check/staffDmQuota.ts`) ne compte
+ * que l'envoi immédiat : sans borne ici, un compte du staff détourné posait
+ * dix rappels par heure, chacun relancé sans fin et sans quota, et faisait
+ * partir des milliers de messages privés par jour à son texte.
+ */
+export const MAX_CUSTOM_DM_REMINDERS = 5;
+
+/** Refus d'un rappel au-delà de {@link MAX_CUSTOM_DM_REMINDERS}, par langue. */
+export const CUSTOM_DM_REMINDER_CAP_TEXTS: Record<Lang, string> = {
+    fr: `Limite de ${MAX_CUSTOM_DM_REMINDERS} rappels récurrents à texte personnalisé en message privé atteinte sur ce serveur : aucun rappel n'a été enregistré. Supprime-en un avec /delete-rappel-adhesion.`,
+    en: `Limit of ${MAX_CUSTOM_DM_REMINDERS} recurring custom-text DM reminders reached on this server: no reminder was saved. Delete one with /delete-rappel-adhesion.`,
+};
+
+/**
+ * Insère le rappel, en une instruction, seulement si l'auteur a moins de
+ * {@link MAX_CUSTOM_DM_REMINDERS} rappels récurrents à texte personnalisé en
+ * message privé sur ce serveur (compte et écriture sans attente entre eux).
+ * Un texte vide est le texte par défaut ; `iteration = 1` est un envoi unique.
+ */
+const CAPPED_REMINDER_INSERT = `INSERT INTO AdhesionInterval
+        (message, guild_id, channel_id, member_id, role_id, author_id, interval_days, nextTransmission, iteration)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+    WHERE (SELECT COUNT(*) FROM AdhesionInterval
+           WHERE author_id = ? AND guild_id = ? AND message <> ''
+             AND (member_id IS NOT NULL OR role_id IS NOT NULL) AND iteration <> 1) < ?`;
 
 /** Destinataires d'un rappel : au moins l'un des trois, ou un message seul. */
 export interface ReminderTarget {
@@ -92,32 +123,29 @@ export async function setupIntervalAdhesion(
         return;
     }
 
-    const bdd: Bdd = await getBddInstance();
-    const result: status = await bdd.set(
-        "AdhesionInterval",
-        [
-            "message",
-            "guild_id",
-            "channel_id",
-            "member_id",
-            "role_id",
-            "author_id",
-            "interval_days",
-            "nextTransmission",
-            "iteration",
-        ],
-        [
-            message,
-            interaction.guild.id,
-            channel ? channel.id : null,
-            member ? member.id : null,
-            role ? role.id : null,
-            interaction.user.id,
-            intInterval,
-            toSQLiteDate(nextTransmission),
-            storedIteration,
-        ]
-    );
+    // La colonne `message` refuse `NULL` : sans texte, le rappel garde une
+    // chaîne vide, que l'envoi remplace par le texte par défaut (`||`). Un
+    // `NULL` faisait échouer l'écriture de tout rappel sans message.
+    const storedMessage: string = message ?? "";
+    const values: unknown[] = [
+        storedMessage,
+        interaction.guild.id,
+        channel?.id ?? null,
+        member?.id ?? null,
+        role?.id ?? null,
+        interaction.user.id,
+        intInterval,
+        toSQLiteDate(nextTransmission),
+        storedIteration,
+    ];
+    const capped = storedMessage !== "" && (member !== null || role !== null) && storedIteration !== 1;
+    const result: status = capped
+        ? await insertCapped(values, interaction.user.id, interaction.guild.id)
+        : await insertUncapped(values);
+    if (result.success && result.message === CAP_REACHED) {
+        await safeFollowUp(interaction, CUSTOM_DM_REMINDER_CAP_TEXTS[langOf(interaction.locale)], true, []);
+        return;
+    }
 
     if (!result.success) {
         await sendLog(client, "Erreur lors de la programmation d'un rappel : " + result.message);
@@ -146,4 +174,41 @@ export async function setupIntervalAdhesion(
         false,
         []
     );
+}
+
+/**
+ * Écrit un rappel non soumis à {@link MAX_CUSTOM_DM_REMINDERS}.
+ * @param values Valeurs de l'insertion, dans l'ordre des colonnes.
+ * @returns Résultat de l'écriture.
+ */
+async function insertUncapped(values: unknown[]): Promise<status> {
+    const bdd: Bdd = await getBddInstance();
+    return bdd.set(
+        "AdhesionInterval",
+        ["message", "guild_id", "channel_id", "member_id", "role_id", "author_id", "interval_days", "nextTransmission", "iteration"],
+        values,
+    );
+}
+
+/** Marque d'un rappel refusé par {@link MAX_CUSTOM_DM_REMINDERS}. */
+const CAP_REACHED = "cap reached";
+
+/**
+ * Écrit un rappel soumis à {@link MAX_CUSTOM_DM_REMINDERS}.
+ * @param values Valeurs de l'insertion, dans l'ordre des colonnes.
+ * @param authorId Auteur du rappel.
+ * @param guildId Serveur du rappel.
+ * @returns Succès (message {@link CAP_REACHED} si rien n'a été écrit faute de
+ *   place), ou l'échec de l'écriture.
+ */
+async function insertCapped(values: unknown[], authorId: string, guildId: string): Promise<status> {
+    try {
+        const bdd: Bdd = await getBddInstance();
+        const written = await bdd.write(CAPPED_REMINDER_INSERT, [...values, authorId, guildId, MAX_CUSTOM_DM_REMINDERS]);
+        return written > 0
+            ? { success: true, message: "Successfully added " }
+            : { success: true, message: CAP_REACHED };
+    } catch (error) {
+        return { success: false, message: `Error while adding "AdhesionInterval": ${(error as Error).message}` };
+    }
 }

@@ -20,7 +20,7 @@ import type { ChatInputCommandInteraction, Client } from "discord.js";
 const EVERYONE_NOTICE = "Envoi refusé : le rôle @​everyone ne peut pas être visé, " +
   "il enverrait les adhésions en message privé à tout le serveur. " +
   "Visez un rôle plus restreint, ou envoyez-les dans un salon !";
-const PENDING = "reply Envoie des adhésions en cours...";
+const PENDING = "reply Envoi des adhésions en cours...";
 
 type Setup = {
   /** Le rôle visé est `@everyone` (même identifiant que le serveur). */
@@ -41,6 +41,10 @@ type Setup = {
   channel?: boolean;
   /** Valeur de l'option `message`, ou absente. */
   message?: string;
+  /** Le premier membre du rôle a fermé ses messages privés. */
+  firstMemberClosed?: boolean;
+  /** Langue du client Discord de l'auteur. */
+  locale?: string;
 };
 
 /**
@@ -55,7 +59,10 @@ function fakeInteraction(trace: string[], setup: Setup): ChatInputCommandInterac
     trace.push(kind + " " + (typeof payload === "string" ? payload : payload.content ?? ""));
     return { id: "m-" + trace.length };
   };
-  const users = Array.from({ length: setup.members ?? 0 }, (_, i) => ({ user: { id: "u" + i, bot: false, send: record("dm:u" + i) } }));
+  const closed = async () => { throw new Error("Cannot send messages to this user"); };
+  const users = Array.from({ length: setup.members ?? 0 }, (_, i) => ({
+    user: { id: "u" + i, bot: false, send: setup.firstMemberClosed && i === 0 ? closed : record("dm:u" + i) },
+  }));
   const cache = new Map(users.map((m) => [m.user.id, m]));
   const fetch = async () => {
     setup.fetches = (setup.fetches ?? 0) + 1;
@@ -75,6 +82,7 @@ function fakeInteraction(trace: string[], setup: Setup): ChatInputCommandInterac
     user: author,
     member: author,
     channel: null,
+    locale: setup.locale,
     client: {} as Client,
     reply: record("reply"),
     followUp: record("followUp"),
@@ -139,7 +147,7 @@ test("intervalle illisible : aucun rappel, l'envoi immédiat suit son cours sans
   assert.equal(trace.some((t) => t.startsWith("dm:u")), false);
   assert.ok(trace.some((t) => t.startsWith("dm:author Envoi en message privé refusé")));
   // La réponse à la commande répète le refus : l'auteur aux MP fermés le voit.
-  assert.ok((trace.at(-1) ?? "").startsWith("followUp Echec de l'envoi !\nEnvoi en message privé refusé : Le rôle « Membres » compte 51 membres"));
+  assert.ok((trace.at(-1) ?? "").startsWith("followUp Échec de l'envoi !\nEnvoi en message privé refusé : Le rôle « Membres » compte 51 membres"));
 });
 
 test("rappel vers un rôle illisible : refusé, rien n'est enregistré ni envoyé", async () => {
@@ -196,4 +204,26 @@ test("getAdhesion_staffWithoutMessage_notSubjectToQuota", async () => {
 
   assert.equal(trace.filter((t) => t.startsWith("dm:u")).length, 2);
   resetStaffDmQuotaForTests();
+});
+
+test("getAdhesion_roleSendPartlyFailed_quotaNotReleased", async () => {
+  resetStaffDmQuotaForTests();
+  for (let i = 0; i < STAFF_DM_LIMIT - 1; i++) reserveStaffDm("owner-1");
+  await getAdhesion(quietClient, fakeInteraction([], { members: 3, message: "Texte libre", firstMemberClosed: true }));
+  const trace: string[] = [];
+
+  await getAdhesion(quietClient, fakeInteraction(trace, { members: 3, message: "Texte libre" }));
+
+  assert.match(trace[1], /^followUp Limite de 10 messages par heure atteinte/);
+  resetStaffDmQuotaForTests();
+});
+
+test("getAdhesion_englishLocale_repliesInEnglish", async () => {
+  resetStaffDmQuotaForTests();
+  const trace: string[] = [];
+
+  await getAdhesion(quietClient, fakeInteraction(trace, { members: 2, locale: "en-US" }));
+
+  assert.equal(trace[0], "reply Sending the membership papers...");
+  assert.ok(trace.includes("followUp Sent successfully!"));
 });

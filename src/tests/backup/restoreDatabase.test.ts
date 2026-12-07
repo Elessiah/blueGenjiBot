@@ -11,7 +11,7 @@ process.env.BDD_PATH = path.join(WORK_DIR, "database.sqlite");
 
 const sqlite3 = (await import("sqlite3")).default;
 const { open } = await import("sqlite");
-const { getBddInstance, resetBddInstance, setBddRestoring, BDD_RESTORING_ERROR } = await import("../../bdd/Bdd.js");
+const { getBddInstance, reopenBddAfterRestore, resetBddInstance, setBddRestoring, BDD_RESTORING_ERROR } = await import("../../bdd/Bdd.js");
 const { purgeOldRollbacks, restoreDatabase, rollbackTimestamp, selectExpiredRollbacks, validateSqliteFile } =
   await import("../../backup/restoreDatabase.js");
 
@@ -228,4 +228,42 @@ test("restoreDatabase_failedCopy_lockCleared", async () => {
   await resetBddInstance();
 
   assert.ok(await getBddInstance(), "le verrou doit être levé après un échec");
+});
+
+test("getBddInstance_concurrentFirstCalls_shareOneInstance", async () => {
+  await resetBddInstance();
+
+  const [first, second] = await Promise.all([getBddInstance(), getBddInstance()]);
+
+  assert.equal(first, second);
+});
+
+test("reopenBddAfterRestore_whileLocked_reopensThenClearsLock", async () => {
+  await resetBddInstance();
+  setBddRestoring(true);
+
+  const reopened = await reopenBddAfterRestore();
+
+  assert.equal(await getBddInstance(), reopened);
+});
+
+test("reopenBddAfterRestore_inProgress_otherCallersStillRejected", async () => {
+  await resetBddInstance();
+  setBddRestoring(true);
+
+  const reopening = reopenBddAfterRestore();
+  const during = getBddInstance().then(() => "ouverte", (e: Error) => e.message);
+  await reopening;
+
+  assert.equal(await during, BDD_RESTORING_ERROR);
+});
+
+test("resetBddInstance_openInFlight_closesItBeforeNextOpen", async () => {
+  await resetBddInstance();
+  const inFlight = getBddInstance();
+
+  await resetBddInstance();
+  const next = await getBddInstance();
+
+  assert.notEqual(next, await inFlight);
 });

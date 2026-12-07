@@ -25,7 +25,7 @@ import { loadAdhesionFiles } from "../../commandsHandlers/adhesions/loadAdhesion
 import { banlist, BANLIST_REFUSAL, BANLIST_UNAVAILABLE, canReadBanList } from "../../commandsHandlers/ban/banlist.js";
 import { resetStaffGateLogForTests, STAFF_ONLY_REFUSAL } from "../../check/requireStaff.js";
 import { ADHESION_PERIMEE_MESSAGE_MAX, fillBlueCommands } from "../../config/fillBlueCommands.js";
-import { reserveStaffDm, STAFF_DM_LIMIT } from "../../check/staffDmQuota.js";
+import { reserveStaffDm, resetStaffDmQuotaForTests, STAFF_DM_LIMIT } from "../../check/staffDmQuota.js";
 
 /** Épuise le quota des messages privés du staff de `authorId`. */
 function exhaustStaffDmQuota(authorId: string): void {
@@ -56,6 +56,10 @@ type Options = {
   embeds?: string[];
   /** Valeurs des options texte, par nom. */
   strings?: Record<string, string>;
+  /** `deferReply` lève (interaction expirée). */
+  deferFails?: boolean;
+  /** La cible désignée n'est pas membre du serveur. */
+  noMember?: boolean;
 };
 
 /**
@@ -94,10 +98,13 @@ function fakeInteraction(replies: string[], dms: string[], opts: Options = {}): 
     reply: record,
     editReply: record,
     followUp: record,
-    deferReply: async () => ({}),
+    deferReply: async () => {
+      if (opts.deferFails) { throw new Error("Unknown interaction"); }
+      return {};
+    },
     options: {
       getUser: () => target,
-      getMember: () => ({ user: target }),
+      getMember: () => (opts.noMember ? null : { user: target }),
       getString: (name: string) => opts.strings?.[name] ?? null,
       getInteger: () => opts.integer ?? null,
       getAttachment: () => null,
@@ -399,4 +406,28 @@ test("adhesionValide_defaultText_notSubjectToQuota", async () => {
   }));
 
   assert.equal(dms.length, 1);
+});
+
+test("adhesionValide_deferReplyThrows_quotaReleased", async () => {
+  resetStaffDmQuotaForTests();
+  for (let i = 0; i < STAFF_DM_LIMIT - 1; i++) reserveStaffDm("owner-1");
+
+  await assert.rejects(adhesionValide(fakeClient([]), fakeInteraction([], [], {
+    authorId: "owner-1", deferFails: true,
+    strings: { "date-peremption": "31/12/2027", "message-valide": "Texte libre" },
+  })));
+
+  assert.equal(reserveStaffDm("owner-1").allowed, true);
+  resetStaffDmQuotaForTests();
+});
+
+test("adhesionValide_englishLocaleNoMember_repliesInEnglish", async () => {
+  const replies: string[] = [];
+
+  await adhesionValide(fakeClient([]), fakeInteraction(replies, [], {
+    authorId: "owner-1", locale: "en-US", noMember: true,
+    strings: { "date-peremption": "31/12/2027" },
+  }));
+
+  assert.deepEqual(replies, ["Member not found"]);
 });

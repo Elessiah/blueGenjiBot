@@ -17,7 +17,8 @@ import { getBddInstance, resetBddInstance } from "../../bdd/Bdd.js";
 import { setupIntervalAdhesion } from "../../adhesion/setupIntervalAdhesion.js";
 import { ITERATION_UNLIMITED } from "../../adhesion/iteration.js";
 import { nextTransmissionAfter } from "../../adhesion/nextTransmission.js";
-import type { ChatInputCommandInteraction, Client } from "discord.js";
+import { CUSTOM_DM_REMINDER_CAP_TEXTS, MAX_CUSTOM_DM_REMINDERS } from "../../adhesion/setupIntervalAdhesion.js";
+import type { ChatInputCommandInteraction, Client, GuildMember } from "discord.js";
 
 /**
  * Ce que la pose d'un rappel **ecrit**, et ce qu'elle refuse d'ecrire.
@@ -145,6 +146,72 @@ test("un rappel sans terme annonce sa cadence", async () => {
   const trace = await poser(new Date("2026-09-30T08:00:00Z"));
 
   assert.ok(trace.followUps.some((m) => m.includes("tous les **14 jours**")));
+});
+
+/** Rappel vers un membre, pour un auteur et un serveur donnés. */
+type Cible = { author: string; guild: string; message: string | null; iteration?: number; locale?: string };
+
+async function poserVersMembre(cible: Cible): Promise<Trace> {
+  const trace: Trace = { followUps: [] };
+  const interaction = {
+    ...fakeInteraction(trace),
+    guild: { id: cible.guild },
+    user: { id: cible.author },
+    locale: cible.locale,
+  } as unknown as ChatInputCommandInteraction;
+  await setupIntervalAdhesion(
+    fakeClient(),
+    interaction,
+    { message: cible.message, channel: null, member: { id: "membre-1" } as unknown as GuildMember, role: null },
+    { intInterval: 7, nextTransmission: new Date("2026-10-01T08:00:00Z"), iteration: cible.iteration },
+  );
+  return trace;
+}
+
+async function rappelsDe(author: string, guild: string): Promise<{ message: string }[]> {
+  const bdd = await getBddInstance();
+  return bdd.raw<{ message: string }>("SELECT message FROM AdhesionInterval WHERE author_id = ? AND guild_id = ?", [author, guild]);
+}
+
+test("setupIntervalAdhesion_nullMessage_savedAsEmptyString", async () => {
+  await poserVersMembre({ author: "auteur-vide", guild: "guild-1", message: null });
+
+  assert.deepEqual(await rappelsDe("auteur-vide", "guild-1"), [{ message: "" }]);
+});
+
+test("setupIntervalAdhesion_sixthRecurringCustomDmReminder_refusedFrNotSaved", async () => {
+  for (let i = 0; i < MAX_CUSTOM_DM_REMINDERS; i++) {
+    await poserVersMembre({ author: "auteur-cap", guild: "guild-1", message: "Texte libre" });
+  }
+
+  const trace = await poserVersMembre({ author: "auteur-cap", guild: "guild-1", message: "Texte libre" });
+
+  assert.equal((await rappelsDe("auteur-cap", "guild-1")).length, MAX_CUSTOM_DM_REMINDERS);
+  assert.deepEqual(trace.followUps, [CUSTOM_DM_REMINDER_CAP_TEXTS.fr]);
+});
+
+test("setupIntervalAdhesion_capReachedEnglishLocale_refusalInEnglish", async () => {
+  const trace = await poserVersMembre({ author: "auteur-cap", guild: "guild-1", message: "Texte libre", locale: "en-US" });
+
+  assert.deepEqual(trace.followUps, [CUSTOM_DM_REMINDER_CAP_TEXTS.en]);
+});
+
+test("setupIntervalAdhesion_capReachedOtherGuild_saved", async () => {
+  await poserVersMembre({ author: "auteur-cap", guild: "guild-2", message: "Texte libre" });
+
+  assert.equal((await rappelsDe("auteur-cap", "guild-2")).length, 1);
+});
+
+test("setupIntervalAdhesion_capReachedOneShotReminder_saved", async () => {
+  await poserVersMembre({ author: "auteur-cap", guild: "guild-1", message: "Texte libre", iteration: 1 });
+
+  assert.equal((await rappelsDe("auteur-cap", "guild-1")).length, MAX_CUSTOM_DM_REMINDERS + 1);
+});
+
+test("setupIntervalAdhesion_capReachedDefaultText_saved", async () => {
+  await poserVersMembre({ author: "auteur-cap", guild: "guild-1", message: null });
+
+  assert.equal((await rappelsDe("auteur-cap", "guild-1")).length, MAX_CUSTOM_DM_REMINDERS + 2);
 });
 
 test("ferme la base a la fin de la suite", async () => {

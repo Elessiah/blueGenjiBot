@@ -19,7 +19,25 @@ import { ADHESION_EXPIRED_REMINDER_DM, ADHESION_VALID_DM } from "../../notificat
 import { setupIntervalAdhesion } from "../../adhesion/setupIntervalAdhesion.js";
 import { requireStaff } from "../../check/requireStaff.js";
 import { reserveStaffDm } from "../../check/staffDmQuota.js";
-import { langOf } from "../../tournament/staffMessageView.js";
+import { langOf, type Lang } from "../../tournament/staffMessageView.js";
+
+/** Réponses de la commande, dans les deux langues du bot. */
+export const ADHESION_VALIDE_TEXTS: Record<Lang, {
+    noMember: string;
+    sent: (name: string) => string;
+    failed: (name: string) => string;
+}> = {
+    fr: {
+        noMember: "Membre non trouvé",
+        sent: (name) => `${name} a été prévenu avec succès !`,
+        failed: (name) => `Erreur lors de l'envoi du message à ${name} ! Essaie de nouveau s'il te plait.`,
+    },
+    en: {
+        noMember: "Member not found",
+        sent: (name) => `${name} has been notified!`,
+        failed: (name) => `Error while sending the message to ${name}! Please try again.`,
+    },
+};
 
 /**
  * @param client Client Discord.
@@ -31,8 +49,9 @@ async function adhesionValide(client: Client, interaction: ChatInputCommandInter
     // afficher « L'application ne répond plus » au membre refusé.
     if (!(await requireStaff(client, interaction, "adhesion-valide")))
         return;
+    const texts = ADHESION_VALIDE_TEXTS[langOf(interaction.locale)];
     if (!user) {
-        await safeReply(interaction, "Membre non trouvé");
+        await safeReply(interaction, texts.noMember);
         return;
     }
     const strDatePeremption: string = interaction.options.getString("date-peremption", true);
@@ -53,12 +72,19 @@ async function adhesionValide(client: Client, interaction: ChatInputCommandInter
         messagePerimee = ADHESION_EXPIRED_REMINDER_DM;
     }
 
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    if (await safeUser(client, user.user, undefined, adhesion ? [new AttachmentBuilder(adhesion.url)] : undefined, messageValide)) {
-        await interaction.followUp({ content: user.user.globalName + " a été prévenu avec succès !", flags: MessageFlags.Ephemeral });
+    let delivered = false;
+    try {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        delivered = Boolean(await safeUser(client, user.user, undefined, adhesion ? [new AttachmentBuilder(adhesion.url)] : undefined, messageValide));
+    } finally {
+        // Rien n'est parti (message privé fermé, interaction expirée, erreur) :
+        // l'usage du quota est rendu, l'essai reste compté.
+        if (!delivered) quota?.release();
+    }
+    if (delivered) {
+        await interaction.followUp({ content: texts.sent(user.user.globalName ?? user.user.username), flags: MessageFlags.Ephemeral });
     } else {
-        quota?.release();
-        await interaction.followUp({ content: "Erreur lors de l'envoi du message à " + user.user.globalName + " ! Essaie de nouveau s'il te plait.", flags: MessageFlags.Ephemeral });
+        await interaction.followUp({ content: texts.failed(user.user.globalName ?? user.user.username), flags: MessageFlags.Ephemeral });
         return;
     }
 

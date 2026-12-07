@@ -4,7 +4,7 @@ import { forgetBanVerdict } from "../check/checkBan.js";
 import sqlite3 from "sqlite3";
 import { open } from "sqlite";
 
-import { getBddInstance, resetBddInstance, resolveBddPath, setBddRestoring } from "../bdd/Bdd.js";
+import { getBddInstance, reopenBddAfterRestore, resetBddInstance, resolveBddPath, setBddRestoring } from "../bdd/Bdd.js";
 import { ROLLBACK_RETENTION_DAYS } from "../privacy/retentionPeriods.js";
 
 /** En-tête que tout fichier SQLite valide porte sur ses seize premiers octets. */
@@ -236,11 +236,11 @@ export async function restoreDatabase(
         fs.promises.unlink(sidecar).catch(() => {}),
       ),
     );
-    setBddRestoring(false);
-
-    // Rouvre immédiatement : le schéma est remis à niveau au passage, et une
-    // base inutilisable est détectée ici plutôt qu'à la première commande.
-    await getBddInstance();
+    // Rouvre immédiatement, verrou encore posé (levé par la réouverture) : le
+    // schéma est remis à niveau au passage sans qu'une commande ouvre une
+    // seconde connexion, et une base inutilisable est détectée ici plutôt
+    // qu'à la première commande.
+    await reopenBddAfterRestore();
     // Les exclusions ont pu changer : le relais oublie les verdicts gardés.
     forgetBanVerdict();
 
@@ -266,10 +266,8 @@ export async function restoreDatabase(
             .then(() => true)
             .catch(() => false)
         : false;
-    setBddRestoring(false);
-
     // On rouvre dans tous les cas : le bot doit continuer de répondre.
-    await getBddInstance().catch(() => {});
+    await reopenBddAfterRestore().catch(() => {});
     forgetBanVerdict();
 
     const state = recovered
