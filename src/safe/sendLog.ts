@@ -36,6 +36,26 @@ function logPayload(content: string, kind: LogKind): { content: string; allowedM
 /** Code Discord d'une ressource d'API surchargée : passager. */
 const API_OVERLOADED = 130_000;
 
+/**
+ * Une copie privée au titulaire qui a échoué peut-elle être rejouée ?
+ * Non pour un refus codé de Discord (messages privés fermés, accès refusé :
+ * durable), sauf l'API surchargée, ni pour un délai dépassé (le message a pu
+ * arriver) ; oui pour une panne sans code (coupure avant l'envoi).
+ * @param error Erreur levée par l'envoi.
+ * @returns `true` si un nouvel essai peut réussir sans doublon.
+ */
+function ownerCopyRetryable(error: unknown): boolean {
+    const code = discordJsonCode(error);
+    if (code !== null) return code === API_OVERLOADED;
+    let name: unknown;
+    try {
+        name = (error as { name?: unknown } | null)?.name;
+    } catch {
+        name = undefined;
+    }
+    return name !== "AbortError" && name !== "TimeoutError";
+}
+
 /** Délai entre deux avis « Missing Access » au titulaire venus de {@link sendLogConfirmed}. */
 const OWNER_NOTICE_COOLDOWN_MS = 60 * 60 * 1000;
 
@@ -49,7 +69,7 @@ let lastOwnerNoticeAt = Number.NEGATIVE_INFINITY;
  * @param copyToOwner Envoyer aussi le message en privé au titulaire (`OWNER_ID`) ; par défaut, seulement quand `idMsg` est fourni (comportement d'origine).
  * @param kind `log` (défaut) : envoyé en `@silent`, sans notification ; `alert` : notifie (salon et copie privée).
  * @returns `true` dès qu'un envoi de log aboutit ou compte comme fait ; `false` si le canal admin est absent.
- *   La copie au titulaire est rejouée jusqu'à trois fois, puis abandonnée : le salon est servi quand même.
+ *   La copie au titulaire est rejouée jusqu'à trois fois pour une panne passagère (jamais après un refus codé ni un délai dépassé), puis abandonnée : le salon est servi quand même.
  */
 async function sendLog(client: Client,
                        message: string = "Error",
@@ -58,10 +78,13 @@ async function sendLog(client: Client,
                        kind: LogKind = "log") : Promise<boolean> {
     let owner: User | null = null;
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+        let sending = false;
         try {
             owner ??= await client.users.fetch(process.env.OWNER_ID as string);
             if (copyToOwner) {
+                sending = true;
                 const sent = await owner.send(logPayload(message, kind));
+                sending = false;
                 if (idMsg) {
                     idMsg.owner = sent.id;
                 }
@@ -71,6 +94,10 @@ async function sendLog(client: Client,
             // `describeError` ne lève pas : une valeur rejetée étrange (null…) ne
             // fait pas lever `sendLog`, dont les appelants comptent qu'il ne lève jamais.
             console.error("Erreur while sending to the owner : ", describeError(error));
+            // Copie privée refusée pour de bon (messages privés fermés…) ou
+            // peut-être partie (délai dépassé) : la rejouer n'ajouterait que des
+            // refus ou un doublon que `/unban` ne saurait pas effacer.
+            if (sending && !ownerCopyRetryable(error)) break;
         }
     }
     // Titulaire illisible ou messages privés fermés à chaque essai : le salon

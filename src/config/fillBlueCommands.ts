@@ -1,7 +1,8 @@
+import type {CommandTable} from "./commandHandler.js";
 import {getAdhesion} from "../commandsHandlers/adhesions/getAdhesion.js";
 import {broadcast} from "../commandsHandlers/broadcast.js";
 import {buildServerChoices} from "../utils/buildServerChoices.js";
-import {contactAdminServer} from "../commandsHandlers/contactAdminServer.js";
+import {contactAdminServerCommand} from "../commandsHandlers/contactAdminServer.js";
 import {remoteServerReset} from "../commandsHandlers/services/remoteServerReset.js";
 import {ApplicationCommandOptionType, Client} from "discord.js";
 import {displaySetupAdhesion} from "../commandsHandlers/adhesions/displaySetupAdhesion.js";
@@ -100,7 +101,7 @@ async function fillBlueCommands(client: Client) {
             }
         },
         "contact-admin-server": {
-            handler: contactAdminServer,
+            handler: contactAdminServerCommand,
             parameters: {
                 description: "Send a message to the admins of a specific server using the bot (Admin only)",
                 description_localizations: {
@@ -353,7 +354,7 @@ async function fillBlueCommands(client: Client) {
                 ]
             }
         }
-    };
+    } satisfies CommandTable;
     return blueCommands;
 }
 export { fillBlueCommands };

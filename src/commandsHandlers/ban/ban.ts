@@ -1,7 +1,9 @@
 import type {ChatInputCommandInteraction, Client, Guild, User} from "discord.js";
 import { MessageFlags } from "discord.js";
 
-import {getBddInstance} from "../../bdd/Bdd.js";
+import {getBddInstance, type Bdd} from "../../bdd/Bdd.js";
+import {isBddRestoringError} from "../../bdd/restoringError.js";
+import {safeErrorDetail} from "../../safe/errorGuards.js";
 import {deleteDPMsgs} from "../../bdd/deleteDPMsgs.js";
 import {checkBan} from "../../check/checkBan.js";
 import {checkPermissions} from "../../check/checkPermissions.js";
@@ -16,6 +18,7 @@ import {langOf, type Lang} from "../../tournament/staffMessageView.js";
 export const BAN_TEXTS: Record<Lang, {
     noGuild: string;
     missingParameter: string;
+    missingUsernameParameter: string;
     userNotFound: string;
     tooSmall: string;
     noPermission: string;
@@ -28,6 +31,7 @@ export const BAN_TEXTS: Record<Lang, {
     fr: {
         noGuild: "Erreur lors de la vérification de ton droit d'exclure : le serveur est absent de l'interaction. Réessaie !",
         missingParameter: "Un ou plusieurs paramètres manquent (membre introuvable sur ce serveur ?). Réessaie !",
+        missingUsernameParameter: "Le pseudo ou le motif manque. Réessaie !",
         userNotFound: "Utilisateur introuvable ! Réessaie !",
         tooSmall: "Ton serveur n'a pas assez de membres pour exclure un utilisateur.\n" +
             "Il en faut au moins 50.\n" +
@@ -43,6 +47,7 @@ export const BAN_TEXTS: Record<Lang, {
     en: {
         noGuild: "Error occured while checking your right to ban... Guild was not into the interaction. Please try again !",
         missingParameter: "Missing one or more parameter (member not on this server?). Please try again.",
+        missingUsernameParameter: "The username or the reason is missing. Please try again.",
         userNotFound: "User was not found! Please try again!",
         tooSmall: "Your server doesn't have enough members to ban users.\n" +
             "A minimum of 50 members is required.\n" +
@@ -84,9 +89,16 @@ async function ban(client: Client,
         await safeReply(interaction, texts.noPermission, true, true);
         return false;
     }
-    const bdd = await getBddInstance();
-    if (!bdd) {
-        await sendLog(client, "Bdd failed in ban !");
+    // La réponse est déjà différée : une base qui ne s'ouvre pas laissait le
+    // modérateur sur « réfléchit… » sans fin. Restauration en cours : `main.ts`
+    // répond « revient sous peu ».
+    let bdd: Bdd;
+    try {
+        bdd = await getBddInstance();
+    } catch (error) {
+        if (isBddRestoringError(error)) throw error;
+        await sendLog(client, `Bdd failed in ban: ${safeErrorDetail(error)}`);
+        await safeReply(interaction, texts.unavailable, true, true);
         return false;
     }
     const banVerdict = await checkBan(client, user.id, false);

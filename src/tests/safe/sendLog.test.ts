@@ -19,6 +19,8 @@ type Setup = {
   ownerFetchFailures?: number;
   /** Copies privées au titulaire qui échouent avant la première réussite. */
   ownerSendFailures?: number;
+  /** Erreur de ces copies privées : sans code (défaut), code Discord, ou délai dépassé. */
+  ownerSendError?: number | "abort";
   /** Le salon de supervision : absent, illisible, ou qui refuse l'envoi. */
   channel?: "ok" | "null" | "fetch-throws" | "missing-access" | "send-throws" | "send-denied" | "send-timeout" | "send-overloaded" | "not-text";
   /** L'avis « Missing Access » au titulaire échoue lui aussi. */
@@ -48,6 +50,8 @@ function fakeClient(trace: string[], setup: Setup): Client {
       ownerSends++;
       if (ownerSends <= (setup.ownerSendFailures ?? 0)) {
         trace.push("owner.send échoue");
+        if (setup.ownerSendError === "abort") throw Object.assign(new Error("This operation was aborted"), { name: "AbortError", code: 20 });
+        if (typeof setup.ownerSendError === "number") throw Object.assign(new Error("DM fermés"), { code: setup.ownerSendError });
         throw new Error("DM fermés");
       }
       if (text === "Missing Access to admin channel" && setup.ownerNoticeFails) {
@@ -200,6 +204,28 @@ test("copie au titulaire refusée trois fois : le salon est servi quand même, u
     "channels.fetch admin-channel-1", "admin.send X",
   ]);
   assert.deepEqual(idMsg, { owner: "", admin: "admin-msg" });
+});
+
+test("messages privés fermés (50007) : copie non rejouée, salon servi", async () => {
+  const idMsg: idSendLogMsg = { owner: "", admin: "" };
+  const r = await run({ ownerSendFailures: Infinity, ownerSendError: 50007 }, { message: "X", idMsg });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.trace, ["users.fetch owner-1", "owner.send échoue", "channels.fetch admin-channel-1", "admin.send X"]);
+  assert.equal(r.errors.length, 1);
+  assert.deepEqual(idMsg, { owner: "", admin: "admin-msg" });
+});
+
+test("copie au délai dépassé : non rejouée (elle a pu partir), salon servi", async () => {
+  const r = await run({ ownerSendFailures: Infinity, ownerSendError: "abort" }, { message: "X", copyToOwner: true });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.trace, ["users.fetch owner-1", "owner.send échoue", "channels.fetch admin-channel-1", "admin.send X"]);
+});
+
+test("API surchargée (130000) : la copie est rejouée", async () => {
+  const idMsg: idSendLogMsg = { owner: "", admin: "" };
+  const r = await run({ ownerSendFailures: 1, ownerSendError: 130000 }, { message: "X", idMsg });
+  assert.deepEqual(r.trace, ["users.fetch owner-1", "owner.send échoue", "owner.send X", "channels.fetch admin-channel-1", "admin.send X"]);
+  assert.deepEqual(idMsg, { owner: "owner-msg-2", admin: "admin-msg" });
 });
 
 test("titulaire illisible, salon d'accès refusé : aucun avis au titulaire, sans lever", async () => {

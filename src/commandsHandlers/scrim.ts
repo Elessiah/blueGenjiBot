@@ -23,12 +23,29 @@ import { isModuleEnabled } from "../modules/moduleGuard.js";
 import { choiceLabel, SCRIM_LEVEL_CHOICES } from "../config/searchChoices.js";
 import { postSearchWithCooldown } from "../check/searchCooldown.js";
 import { searchCooldownRefusal } from "./searchCooldownText.js";
-import { langOf } from "../tournament/staffMessageView.js";
+import { langOf, type Lang } from "../tournament/staffMessageView.js";
+import { isBddRestoringError } from "../bdd/restoringError.js";
 
 /** Seul jeu accepte par `/scrim`, tel que stocke dans `Scrim.game`. */
 export const SCRIM_GAME = "marvel_rivals";
 /** Nom affiche du jeu, dans la reponse et le flux d'activite. */
 export const SCRIM_GAME_LABEL = "Marvel Rivals";
+
+/** Réponses de `/scrim`, dans les deux langues du bot. */
+export const SCRIM_TEXTS: Record<Lang, {unknownLevel: string; moduleDisabled: string; failed: string; posted: (level: string) => string}> = {
+  fr: {
+    unknownLevel: "Niveau inconnu : choisis-le dans la liste proposée par la commande.",
+    moduleDisabled: "Le module Scrims est désactivé sur ce serveur.",
+    failed: "Erreur lors de l'enregistrement du scrim.",
+    posted: (level) => `Recherche de scrim publiée : **${SCRIM_GAME_LABEL}** (${level}).`,
+  },
+  en: {
+    unknownLevel: "Unknown level: pick it from the list offered by the command.",
+    moduleDisabled: "The Scrims module is disabled on this server.",
+    failed: "Error while saving the scrim.",
+    posted: (level) => `Scrim search posted: **${SCRIM_GAME_LABEL}** (${level}).`,
+  },
+};
 
 /**
  * @param client Client Discord, utilise pour le feed d'evenements et les logs.
@@ -41,11 +58,11 @@ export async function scrim(client: Client, interaction: ChatInputCommandInterac
     const label = choiceLabel(SCRIM_LEVEL_CHOICES, niveau);
     if (label === null) {
       // Client resté sur l'ancienne définition (texte libre) : rien n'est écrit.
-      await safeReply(interaction, "Niveau inconnu : choisis-le dans la liste proposee par la commande.", true, false);
+      await safeReply(interaction, SCRIM_TEXTS[langOf(interaction.locale)].unknownLevel, true, false);
       return;
     }
     if (guildId && !(await isModuleEnabled(guildId, "scrims"))) {
-      await safeReply(interaction, "Le module Scrims est desactive sur ce serveur.", true, false);
+      await safeReply(interaction, SCRIM_TEXTS[langOf(interaction.locale)].moduleDisabled, true, false);
       return;
     }
     const bdd = await getBddInstance();
@@ -53,8 +70,9 @@ export async function scrim(client: Client, interaction: ChatInputCommandInterac
     try {
       verdict = await postSearchWithCooldown(bdd, { kind: "scrim", authorId: interaction.user.id, game: SCRIM_GAME, level: niveau, guildId });
     } catch (err) {
+      if (isBddRestoringError(err)) throw err;
       await sendLog(client, `scrim insert error: ${(err as Error).message}`);
-      await safeReply(interaction, "Erreur lors de l'enregistrement du scrim.", true, false);
+      await safeReply(interaction, SCRIM_TEXTS[langOf(interaction.locale)].failed, true, false);
       return;
     }
     if (!verdict.posted) {
@@ -62,8 +80,11 @@ export async function scrim(client: Client, interaction: ChatInputCommandInterac
       return;
     }
     await recordEvent(client, "scrim", `Scrim ${SCRIM_GAME_LABEL} niveau ${label}`, interaction.guild?.name ?? null, null);
-    await safeReply(interaction, `Recherche de scrim publiee : **${SCRIM_GAME_LABEL}** (${label}).`, false, false);
+    await safeReply(interaction, SCRIM_TEXTS[langOf(interaction.locale)].posted(label), false, false);
   } catch (err) {
+    // Restauration en cours : `main.ts` répond « revient sous peu » (avalée
+    // ici, la commande restait sans réponse).
+    if (isBddRestoringError(err)) throw err;
     await sendLog(client, `scrim handler error: ${(err as Error).message}`);
   }
 }

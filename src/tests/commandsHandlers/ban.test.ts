@@ -15,7 +15,8 @@ process.env.SERV_GENJI = "700000000000000001";
 process.env.SERV_RIVALS = "700000000000000002";
 
 import { ban } from "../../commandsHandlers/ban/ban.js";
-import { closeBddInstance, getBddInstance } from "../../bdd/Bdd.js";
+import { closeBddInstance, getBddInstance, resetBddInstance, setBddRestoring } from "../../bdd/Bdd.js";
+import { isBddRestoringError } from "../../bdd/restoringError.js";
 import { bindGetiRelay } from "../../geti/getiRelay.js";
 
 /**
@@ -218,6 +219,39 @@ test("ban_reasonLogFails_refusedAndNoticeRemoved", async () => {
   assert.deepEqual(await sql("SELECT * FROM Ban"), []);
   assert.ok(world.trace.includes("admin-delete admin-msg-1"), "l'avis déjà publié est retiré");
   assert.deepEqual(world.replies, ["The reason could not be written to the moderation log: nothing was recorded, please try again in a moment."]);
+});
+
+test("ban_bddOpenFails_repliesUnavailableWithoutBan", async () => {
+  const { world, call } = run();
+  await resetBddInstance();
+  const previous = process.env.BDD_PATH;
+  // Un dossier à la place du fichier : SQLite refuse de l'ouvrir.
+  process.env.BDD_PATH = TMP_DIR;
+  let actual: boolean;
+  try {
+    actual = await call();
+  } finally {
+    process.env.BDD_PATH = previous;
+  }
+
+  assert.equal(actual, false);
+  assert.deepEqual(world.replies, ["Ban database unreachable, please try again in a moment."]);
+  assert.ok(world.logs.every((line) => !line.includes("exclu")));
+  assert.deepEqual(await sql("SELECT * FROM Ban"), []);
+});
+
+test("ban_bddRestoring_rethrownForMain", async () => {
+  const { world, call } = run();
+  await resetBddInstance();
+  setBddRestoring(true);
+  try {
+    await assert.rejects(call(), (error: unknown) => isBddRestoringError(error));
+  } finally {
+    setBddRestoring(false);
+  }
+
+  assert.deepEqual(world.replies, []);
+  assert.deepEqual(await sql("SELECT * FROM Ban"), []);
 });
 
 test("ban_ownerDmsClosed_reasonStillLoggedAndBanRecorded", async () => {

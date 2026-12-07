@@ -9,6 +9,8 @@ import {getAdminRole} from "../utils/getAdminRole.js";
 import {fetchRoleMembers} from "../utils/fetchRoleMembers.js";
 import {reserveStaffDm} from "../check/staffDmQuota.js";
 import {langOf, type Lang} from "../tournament/staffMessageView.js";
+import {isBddRestoringError} from "../bdd/restoringError.js";
+import {safeErrorDetail} from "../safe/errorGuards.js";
 
 /** Réponses de `/contact-admin-server`, dans les deux langues du bot (les journaux restent en anglais). */
 export const CONTACT_ADMIN_TEXTS: Record<Lang, {
@@ -124,7 +126,7 @@ type AdminSend = AdminTargets & { delivered: number };
  * compte détourné passait d'une commande à l'autre. Un envoi compte pour un,
  * rendu si personne ne l'a reçu. L'appel interne (sans interaction) n'y est
  * pas soumis.
- * @returns Les destinataires et le nombre de messages remis, ou `null` si le quota refuse (l'auteur en est avisé).
+ * @returns Les destinataires et le nombre de messages remis, ou `null` si le quota refuse ou si l'envoi échoue (l'auteur en est avisé).
  */
 async function sendCountingQuota(client: Client, server: Guild, content: string,
                                  interaction: ChatInputCommandInteraction | undefined): Promise<AdminSend | null> {
@@ -140,6 +142,15 @@ async function sendCountingQuota(client: Client, server: Guild, content: string,
         const admins = await collectAdmins(client, server);
         delivered = await sendToAdmins(client, admins.targets, content);
         return {...admins, delivered};
+    } catch (error) {
+        // Restauration en cours : `main.ts` répond « revient sous peu ». Toute
+        // autre erreur laissait la réponse différée sur « réfléchit… » : l'auteur
+        // lit « non remis » (son quota lui est rendu ci-dessous).
+        if (isBddRestoringError(error)) throw error;
+        await sendLog(client, `contact-admin-server failed on guild '${server.id}': ${safeErrorDetail(error)}`);
+        if (interaction)
+            await safeReply(interaction, CONTACT_ADMIN_TEXTS[langOf(interaction.locale)].notDelivered, true, true);
+        return null;
     } finally {
         if (delivered === 0 && quota?.allowed) quota.release();
     }
@@ -320,4 +331,16 @@ async function sendToAdmins(client: Client, targets: User[], content: string): P
     return delivered;
 }
 
-export {contactAdminServer};
+/**
+ * Gestionnaire de la commande `/contact-admin-server` : `main.ts` passe
+ * l'identifiant du serveur **d'où** la commande est lancée en troisième
+ * argument ; il ne doit pas devenir le serveur visé (lu dans l'option `server`).
+ * @param client Client Discord utilisé pour les appels API.
+ * @param interaction Interaction utilisateur en cours.
+ * @returns Comme {@link contactAdminServer}.
+ */
+async function contactAdminServerCommand(client: Client, interaction: ChatInputCommandInteraction): Promise<boolean> {
+    return contactAdminServer(client, interaction);
+}
+
+export {contactAdminServer, contactAdminServerCommand};

@@ -46,7 +46,16 @@ test("banUsername_parameterMissingFrench_refusedInFrench", async () => {
   const actual = await ban_username(client, interaction(replies, "fr", { username: "someone" }));
 
   assert.equal(actual, false);
-  assert.deepEqual(replies, [BAN_TEXTS.fr.missingParameter]);
+  assert.deepEqual(replies, [BAN_TEXTS.fr.missingUsernameParameter]);
+});
+
+test("banUsername_usernameMissingEnglish_noServerMemberHint", async () => {
+  const replies: string[] = [];
+
+  await ban_username(client, interaction(replies, "en-US", { reason: "triche" }));
+
+  assert.deepEqual(replies, [BAN_TEXTS.en.missingUsernameParameter]);
+  assert.doesNotMatch(replies[0], /server/);
 });
 
 test("banUsername_unknownUserEnglish_notFoundInEnglish", async () => {
@@ -61,4 +70,6 @@ test("banUsername_unknownUserEnglish_notFoundInEnglish", async () => {
 test("banTexts_newKeys_differBetweenLanguages", () => {
   assert.notEqual(BAN_TEXTS.fr.missingParameter, BAN_TEXTS.en.missingParameter);
   assert.notEqual(BAN_TEXTS.fr.userNotFound, BAN_TEXTS.en.userNotFound);
+  assert.notEqual(BAN_TEXTS.fr.missingUsernameParameter, BAN_TEXTS.en.missingUsernameParameter);
+  assert.doesNotMatch(BAN_TEXTS.fr.missingUsernameParameter, /serveur/);
 });

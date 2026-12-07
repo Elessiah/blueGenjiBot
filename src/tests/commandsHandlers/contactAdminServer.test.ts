@@ -13,7 +13,8 @@ process.env.OWNER_ID = "owner-1";
 process.env.INFO_SERV = "admin-channel-1";
 
 import { getBddInstance, resetBddInstance } from "../../bdd/Bdd.js";
-import { contactAdminServer } from "../../commandsHandlers/contactAdminServer.js";
+import { CONTACT_ADMIN_TEXTS, contactAdminServer, contactAdminServerCommand } from "../../commandsHandlers/contactAdminServer.js";
+import type { CommandHandler } from "../../config/commandHandler.js";
 import { reserveStaffDm, resetStaffDmQuotaForTests, STAFF_DM_LIMIT } from "../../check/staffDmQuota.js";
 import { PermissionsBitField } from "discord.js";
 import type { ChatInputCommandInteraction, Client } from "discord.js";
@@ -41,6 +42,8 @@ type ServerSetup = {
    * récupération échoue.
    */
   memberFetch?: "ok" | "throw";
+  /** La lecture des rôles du serveur lève une erreur imprévue. */
+  rolesThrow?: boolean;
 };
 
 function fakeClient(trace: string[], setup: ServerSetup): Client {
@@ -97,7 +100,10 @@ function fakeClient(trace: string[], setup: ServerSetup): Client {
             },
           },
           roles: {
-            cache: { filter: (fn: (r: ReturnType<typeof asRole>) => boolean) => ({ values: () => roles.filter(fn).values() }) },
+            cache: { filter: (fn: (r: ReturnType<typeof asRole>) => boolean) => {
+              if (setup.rolesThrow) throw new Error("roles cache unavailable");
+              return { values: () => roles.filter(fn).values() };
+            } },
             fetch: async (roleId: string) => {
               trace.push("roles.fetch " + roleId);
               const c = setup.configured;
@@ -486,6 +492,34 @@ test("contactAdminServer_englishAllAdminsClosedDms_repliesNotDelivered", async (
   await contactAdminServer(client, fakeInteraction(trace, client, { server: "g1", message: "Salut" }));
 
   assert.match(trace.at(-1) ?? "", /^editReply Message not delivered: no admin received it/);
+});
+
+test("contactAdminServer_unexpectedErrorAfterDefer_repliesNotDeliveredAndQuotaReleased", async () => {
+  const trace: string[] = [];
+  const client = fakeClient(trace, { rolesThrow: true });
+
+  const actual = await contactAdminServer(client, fakeInteraction(trace, client, { server: "g1", message: "Bonjour", locale: "fr" }));
+
+  assert.equal(actual, false);
+  assert.equal(trace[0], DEFER);
+  assert.equal(trace.at(-1), "editReply " + CONTACT_ADMIN_TEXTS.fr.notDelivered);
+  assert.ok(trace.some((line) => line.startsWith("log contact-admin-server failed on guild 'g1'")));
+  // Rien de remis : l'envoi ne compte pas, le quota entier reste disponible.
+  for (let i = 0; i < STAFF_DM_LIMIT; i++) assert.equal(reserveStaffDm("caller").allowed, true);
+});
+
+test("contactAdminServerCommand_mainSignature_originGuildIdIgnored", async () => {
+  await setAdminRole("g1", null);
+  const trace: string[] = [];
+  const client = fakeClient(trace, { roles: [{ id: "admin", admin: true, members: ["a1"] }] });
+  const handler: CommandHandler = contactAdminServerCommand;
+
+  // Comme `main.ts` : le serveur d'origine en troisième argument.
+  const actual = await handler(client, fakeInteraction(trace, client, { server: "g1", message: "Bonjour" }), "g-origin");
+
+  assert.equal(actual, true);
+  assert.ok(trace.includes("guilds.fetch g1"));
+  assert.ok(!trace.some((line) => line.includes("g-origin")));
 });
 
 test("ferme la base à la fin de la suite", async () => {

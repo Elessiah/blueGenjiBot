@@ -1,4 +1,5 @@
 ﻿import {ApplicationCommandOptionType, ApplicationIntegrationType, InteractionContextType} from "discord.js";
+import type {CommandTable} from "./commandHandler.js";
 
 import {ban_id} from "../commandsHandlers/ban/ban_id.js";
 import {ban_username} from "../commandsHandlers/ban/ban_username.js";
@@ -523,7 +524,7 @@ const commands = {
             ]
         }
     }
-}
+} satisfies CommandTable
 
 /**
  * Registre des commandes slash **globales**, enregistrées une seule fois au
@@ -547,6 +548,6 @@ const globalCommands = {
             ]
         }
     },
-};
+} satisfies CommandTable;
 
 export {commands, globalCommands};

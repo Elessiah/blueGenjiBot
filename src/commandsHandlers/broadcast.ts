@@ -54,9 +54,11 @@ async function broadcast(client: Client,
         return false;
     }
     let delivered = 0;
+    let deferred = false;
     try {
         const bdd: Bdd = await getBddInstance();
         await interaction.deferReply({flags: MessageFlags.Ephemeral});
+        deferred = true;
         const targets: {id_channel: string}[] = await bdd.get("ChannelPartner", ["id_channel"]) as {id_channel: string}[];
         const msg = `${BROADCAST_HEADER}\n> ${interaction.options.getString("message")}`;
         for (const target of targets) {
@@ -72,16 +74,18 @@ async function broadcast(client: Client,
         }
     } catch (error) {
         // Restauration en cours : `main.ts` répond « revient sous peu ». Toute
-        // autre erreur (lecture des salons…) laissait la réponse différée sans
-        // suite : l'auteur lit « non effectuée » ci-dessous.
+        // autre erreur (ouverture de la base, lecture des salons…) laissait la
+        // réponse sans suite : l'auteur lit « non effectuée » ci-dessous.
         if (isBddRestoringError(error)) throw error;
         await sendLog(client, "Broadcast failed: " + safeErrorDetail(error));
     } finally {
         if (delivered === 0) quota.release();
     }
     // Rien de remis : l'auteur ne lit pas « effectuée » (et son quota lui est rendu).
+    // Réponse non différée (base qui ne s'ouvre pas, différé refusé) : une
+    // réponse directe, l'édition d'une réponse jamais différée échouerait.
     const texts = BROADCAST_TEXTS[langOf(interaction.locale)];
-    await safeReply(interaction, delivered === 0 ? texts.notDelivered : texts.done(delivered), true, true);
+    await safeReply(interaction, delivered === 0 ? texts.notDelivered : texts.done(delivered), true, deferred);
     return true;
 }
 

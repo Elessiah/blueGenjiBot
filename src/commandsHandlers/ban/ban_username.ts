@@ -16,7 +16,7 @@ async function ban_username(client: Client,
     const username: string | null = interaction.options.getString("username");
     const reason: string | null = interaction.options.getString("reason");
     if (!username || !reason) {
-        await safeReply(interaction, BAN_TEXTS[langOf(interaction.locale)].missingParameter);
+        await safeReply(interaction, BAN_TEXTS[langOf(interaction.locale)].missingUsernameParameter);
         return false;
     }
     const user: User | undefined = client.users.cache.find(u => u.tag === username);

@@ -14,7 +14,7 @@ process.env.INFO_SERV = "log-channel";
 
 import type { ChatInputCommandInteraction, Client } from "discord.js";
 import { closeBddInstance, getBddInstance, resetBddInstance, setBddRestoring } from "../../bdd/Bdd.js";
-import { isBddRestoringError } from "../../bdd/restoringError.js";
+import { BDD_RESTORING_ERROR, isBddRestoringError } from "../../bdd/restoringError.js";
 import { broadcast, BROADCAST_HEADER } from "../../commandsHandlers/broadcast.js";
 import { reserveStaffDm, resetStaffDmQuotaForTests, STAFF_DM_LIMIT } from "../../check/staffDmQuota.js";
 
@@ -153,7 +153,7 @@ test("broadcast_errorAfterDefer_repliesNotDeliveredAndQuotaReleased", async () =
   assert.equal(reserveStaffDm("owner-1").allowed, true);
 });
 
-test("broadcast_bddRestoringAfterDefer_rethrownForMain", async () => {
+test("broadcast_bddRestoringBeforeDefer_rethrownForMain", async () => {
   useQuota(1);
   const posted: string[] = [];
   await resetBddInstance();
@@ -162,6 +162,50 @@ test("broadcast_bddRestoringAfterDefer_rethrownForMain", async () => {
     await assert.rejects(broadcast(fakeClient(posted), fakeInteraction([])), (error: unknown) => isBddRestoringError(error));
   } finally {
     setBddRestoring(false);
+  }
+
+  assert.deepEqual(posted, []);
+  assert.equal(reserveStaffDm("owner-1").allowed, true);
+});
+
+test("broadcast_bddOpenFailsBeforeDefer_directReplyNotDeliveredAndQuotaReleased", async () => {
+  useQuota(1);
+  const replies: string[] = [];
+  const calls: string[] = [];
+  const base = fakeInteraction(replies, "en-US");
+  const interaction = {
+    ...base,
+    reply: async (p: { content?: string }) => { calls.push("reply"); replies.push(p.content ?? ""); return {}; },
+    editReply: async () => { calls.push("editReply"); throw new Error("InteractionNotReplied"); },
+  } as unknown as ChatInputCommandInteraction;
+  await resetBddInstance();
+  const previous = process.env.BDD_PATH;
+  // Un dossier à la place du fichier : SQLite refuse de l'ouvrir.
+  process.env.BDD_PATH = TMP_DIR;
+  try {
+    const actual = await broadcast(fakeClient([]), interaction);
+    assert.equal(actual, true);
+  } finally {
+    process.env.BDD_PATH = previous;
+    await resetBddInstance();
+  }
+
+  assert.deepEqual(calls, ["reply"]);
+  assert.match(replies.at(-1) ?? "", /^Broadcast not delivered/);
+  assert.equal(reserveStaffDm("owner-1").allowed, true);
+});
+
+test("broadcast_bddRestoringAfterDefer_rethrownAndQuotaReleased", async () => {
+  useQuota(1);
+  const posted: string[] = [];
+  const real = await getBddInstance();
+  const get = real.get.bind(real);
+  // La restauration commence après le différé : la lecture des salons la rencontre.
+  real.get = (async () => { throw new Error(BDD_RESTORING_ERROR); }) as typeof real.get;
+  try {
+    await assert.rejects(broadcast(fakeClient(posted), fakeInteraction([])), (error: unknown) => isBddRestoringError(error));
+  } finally {
+    real.get = get;
   }
 
   assert.deepEqual(posted, []);
