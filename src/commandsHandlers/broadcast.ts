@@ -7,7 +7,13 @@ import {safeChannel} from "../safe/safeChannel.js";
 import {safeReply} from "../safe/safeReply.js";
 import {sendLog} from "../safe/sendLog.js";
 import {reserveStaffDm} from "../check/staffDmQuota.js";
-import {langOf} from "../tournament/staffMessageView.js";
+import {langOf, type Lang} from "../tournament/staffMessageView.js";
+
+/** Réponses de `/broadcast`, dans les deux langues du bot. */
+export const BROADCAST_TEXTS: Record<Lang, {refused: string; done: string}> = {
+    fr: {refused: "Tu n'as pas la permission de diffuser un message !", done: "Diffusion effectuée !"},
+    en: {refused: "You don't have permission to broadcast!", done: "Broadcast executed!"},
+};
 
 /**
  * Diffuse un message administratif vers tous les channels partenaires.
@@ -23,7 +29,7 @@ import {langOf} from "../tournament/staffMessageView.js";
 async function broadcast(client: Client,
                          interaction: ChatInputCommandInteraction): Promise<boolean> {
     if (!await checkPermissions(interaction)) {
-        await safeReply(interaction, "You don't have permission to broadcast !");
+        await safeReply(interaction, BROADCAST_TEXTS[langOf(interaction.locale)].refused);
         return false;
     }
     const quota = reserveStaffDm(interaction.user.id);
@@ -51,7 +57,7 @@ async function broadcast(client: Client,
     } finally {
         if (delivered === 0) quota.release();
     }
-    await safeReply(interaction, "Broadcast executed !", true, true);
+    await safeReply(interaction, BROADCAST_TEXTS[langOf(interaction.locale)].done, true, true);
     return true;
 }
 

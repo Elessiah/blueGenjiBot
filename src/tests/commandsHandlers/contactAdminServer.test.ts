@@ -112,12 +112,14 @@ function fakeClient(trace: string[], setup: ServerSetup): Client {
   } as unknown as Client;
 }
 
-type InteractionSetup = { allowed?: boolean; server?: string | null; message?: string | null };
+// Anglais par défaut : les attentes historiques de cette suite ; le français a ses propres cas.
+type InteractionSetup = { allowed?: boolean; server?: string | null; message?: string | null; locale?: string };
 
 function fakeInteraction(trace: string[], client: Client, setup: InteractionSetup): ChatInputCommandInteraction {
   return {
     client,
     user: { id: "caller" },
+    locale: setup.locale ?? "en-US",
     member: setup.allowed === false ? null : { id: process.env.OWNER_ID },
     options: {
       getString: (name: string) => (name === "server" ? (setup.server ?? null) : (setup.message ?? null)),
@@ -368,7 +370,7 @@ test("contactAdminServer_overQuota_refusedBeforeAnyDm", async () => {
   const trace: string[] = [];
   const client = fakeClient(trace, { roles: [{ id: "admin", admin: true, members: ["a1"] }] });
 
-  const actual = await contactAdminServer(client, fakeInteraction(trace, client, { server: "g1", message: "Salut" }));
+  const actual = await contactAdminServer(client, fakeInteraction(trace, client, { server: "g1", message: "Salut", locale: "fr" }));
 
   assert.equal(actual, false);
   assert.equal(trace.some((t) => t.startsWith("dm:")), false);
@@ -407,6 +409,38 @@ test("contactAdminServer_internalCall_notSubjectToQuota", async () => {
 
   assert.equal(actual, true);
   assert.ok(trace.includes("dm:a1 Alerte"));
+});
+
+test("contactAdminServer_frenchLocaleWithoutPermission_refusedInFrench", async () => {
+  const trace: string[] = [];
+  const client = fakeClient(trace, {});
+  assert.equal(await contactAdminServer(client, fakeInteraction(trace, client, { allowed: false, server: "g1", message: "m", locale: "fr" })), false);
+  assert.deepEqual(trace, [
+    "reply (éphémère) Tu n'as pas la permission de contacter les administrateurs d'un serveur.\n" +
+      "Contacte 'Elessiah' ou les administrateurs de ton serveur si une action est nécessaire.\n",
+  ]);
+});
+
+test("contactAdminServer_frenchLocaleNoServer_refusedInFrench", async () => {
+  const trace: string[] = [];
+  const client = fakeClient(trace, {});
+  assert.equal(await contactAdminServer(client, fakeInteraction(trace, client, { server: null, message: "m", locale: "fr" })), false);
+  assert.deepEqual(trace, [DEFER, "reply (éphémère) Impossible de lire le paramètre 'server'. Réessaie !"]);
+});
+
+test("contactAdminServer_frenchLocaleNoMessage_refusedInFrenchLoggedInEnglishInternally", async () => {
+  const trace: string[] = [];
+  const client = fakeClient(trace, { roles: [{ id: "admin", admin: true, members: ["a1"] }] });
+  assert.equal(await contactAdminServer(client, fakeInteraction(trace, client, { server: "g1", message: null, locale: "fr" })), false);
+  assert.ok(trace.includes("reply (éphémère) Paramètre 'message' introuvable. Réessaie."));
+});
+
+test("contactAdminServer_frenchLocaleDelivered_confirmedInFrench", async () => {
+  await setAdminRole("g1", null);
+  const trace: string[] = [];
+  const client = fakeClient(trace, { roles: [{ id: "admin", admin: true, members: ["a1"] }] });
+  assert.equal(await contactAdminServer(client, fakeInteraction(trace, client, { server: "g1", message: "Bonjour", locale: "fr" })), true);
+  assert.equal(trace.at(-1), "editReply Message envoyé à 1 administrateur(s) !");
 });
 
 test("ferme la base à la fin de la suite", async () => {

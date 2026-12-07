@@ -95,3 +95,19 @@ test("broadcast_noChannelReceived_quotaReleased", async () => {
 
   assert.equal(reserveStaffDm("owner-1").allowed, true);
 });
+
+test("broadcast_frenchLocaleDelivered_confirmedInFrench", async () => {
+  const replies: string[] = [];
+
+  await broadcast(fakeClient([]), fakeInteraction(replies, "fr"));
+
+  assert.equal(replies.at(-1), "Diffusion effectuée !");
+});
+
+test("broadcast_englishLocaleDelivered_confirmedInEnglish", async () => {
+  const replies: string[] = [];
+
+  await broadcast(fakeClient([]), fakeInteraction(replies, "en-US"));
+
+  assert.equal(replies.at(-1), "Broadcast executed!");
+});

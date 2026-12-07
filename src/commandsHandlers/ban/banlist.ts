@@ -29,6 +29,15 @@ export const BANLIST_UNAVAILABLE: Record<Lang, string> = {
     en: "The ban list is unavailable: please try again in a few minutes.",
 };
 
+/** Libellés d'une valeur illisible dans la liste, dans les deux langues du bot. */
+export const BANLIST_UNKNOWN: Record<Lang, {user: string; moderator: string; reason: string}> = {
+    fr: {user: "Compte inconnu", moderator: "Modérateur inconnu", reason: "Motif illisible"},
+    en: {user: "Unknown user", moderator: "Unknown moderator", reason: "Unreadable reason"},
+};
+
+/** Identifiant Discord (snowflake) : seul un tel identifiant de message est demandé au salon. */
+const SNOWFLAKE = /^\d{17,20}$/;
+
 /** Longueur maximale d'un motif dans la liste : une ligne reste lisible et tient dans un message. */
 export const BANLIST_REASON_MAX = 300;
 
@@ -204,16 +213,22 @@ async function describeBan(client: Client, logChannel: TextChannel | null, user:
         return cached;
     };
     const [bannedName, moderatorName] = await Promise.all([readName(user.id_user), readName(user.id_moderator)]);
-    let banned: string = bannedName ?? "Unknown User";
-    let moderator: string = moderatorName ?? "Unknown Moderator";
-    let reason: string;
-    if (!logChannel || Date.now() > lookups.deadline) {
-        reason = "Unknown Reason";
-    } else {
+    const unknown = BANLIST_UNKNOWN[lang];
+    let banned: string = bannedName ?? unknown.user;
+    let moderator: string = moderatorName ?? unknown.moderator;
+    let reason: string = unknown.reason;
+    // Une exclusion posée quand le salon de journal était injoignable porte un
+    // `id_reason` vide : `messages.fetch("")` rendrait une collection (pas un
+    // message), et la ligne — donc toute la liste — échouerait.
+    if (logChannel && Date.now() <= lookups.deadline && SNOWFLAKE.test(user.id_reason ?? "")) {
         try {
-            reason = (await logChannel.messages.fetch(user.id_reason)).content;
+            const message = await logChannel.messages.fetch(user.id_reason);
+            if (typeof message?.content === "string") {
+                reason = message.content;
+            } else {
+                lookups.reasonFailures++;
+            }
         } catch {
-            reason = "UnknownReason";
             lookups.reasonFailures++;
         }
     }

@@ -8,7 +8,38 @@ import {sendLog} from "../safe/sendLog.js";
 import {getAdminRole} from "../utils/getAdminRole.js";
 import {fetchRoleMembers} from "../utils/fetchRoleMembers.js";
 import {reserveStaffDm} from "../check/staffDmQuota.js";
-import {langOf} from "../tournament/staffMessageView.js";
+import {langOf, type Lang} from "../tournament/staffMessageView.js";
+
+/** Réponses de `/contact-admin-server`, dans les deux langues du bot (les journaux restent en anglais). */
+export const CONTACT_ADMIN_TEXTS: Record<Lang, {
+    refused: string;
+    noServer: string;
+    fetchFailed: string;
+    noMessage: string;
+    sent: (count: number) => string;
+    incomplete: string;
+}> = {
+    fr: {
+        refused: "Tu n'as pas la permission de contacter les administrateurs d'un serveur.\n" +
+            "Contacte 'Elessiah' ou les administrateurs de ton serveur si une action est nécessaire.\n",
+        noServer: "Impossible de lire le paramètre 'server'. Réessaie !",
+        fetchFailed: "Erreur interne : le serveur visé est introuvable ! Réessaie.",
+        noMessage: "Paramètre 'message' introuvable. Réessaie.",
+        sent: (count) => `Message envoyé à ${count} administrateur(s) !`,
+        incomplete: "\nAttention : Discord n'a pas laissé le bot lire tous les rôles d'administration, " +
+            "certains administrateurs ne l'ont peut-être pas reçu. Réessaie plus tard si besoin.",
+    },
+    en: {
+        refused: "You don't have permission to contact admin users.\n" +
+            "Please contact 'Elessiah' or your server administrators to take appropriate action if needed.\n",
+        noServer: "Failed to retrieve the parameter 'server'. Please try again !",
+        fetchFailed: "Internal error : Failed to fetch the targeted server ! Please try again.",
+        noMessage: "Parameter 'message' not found. Please try again.",
+        sent: (count) => `Message successfully sent to ${count} admin(s) !`,
+        incomplete: "\nWarning: Discord did not let the bot read every admin role, " +
+            "so some admins may not have received it. Please try again later if needed.",
+    },
+};
 
 /**
  * Transmet un message à l'équipe d'administration du serveur concerné.
@@ -27,14 +58,13 @@ async function contactAdminServer(client: Client,
         return false;
     }
     if (interaction && !(await checkPermissions(interaction))) {
-        await safeReply(interaction, "You don't have permission to contact admin users.\n" +
-            "Please contact 'Elessiah' or your server administrators to take appropriate action if needed.\n");
+        await safeReply(interaction, CONTACT_ADMIN_TEXTS[langOf(interaction.locale)].refused);
         return false;
     }
     const serverId = await resolveServerId(interaction, guildID);
     if (!serverId) {
         if (interaction)
-            await safeReply(interaction, "Failed to retrieve the parameter 'server'. Please try again !");
+            await safeReply(interaction, CONTACT_ADMIN_TEXTS[langOf(interaction.locale)].noServer);
         return false;
     }
     const server = await fetchServer(client, serverId, interaction);
@@ -43,26 +73,22 @@ async function contactAdminServer(client: Client,
     }
     const content = interaction ? interaction.options.getString("message") ?? undefined : msg;
     if (!content) {
-        await refuse(client, interaction, "Parameter 'message' not found. Please try again.");
+        await refuseNoMessage(client, interaction);
         return false;
     }
     const sent = await sendCountingQuota(client, server, content, interaction);
     if (!sent) {
         return false;
     }
-    if (interaction)
-        await safeReply(interaction, `Message successfully sent to ${sent.targets.length} admin(s) !` +
-            (sent.incomplete ? INCOMPLETE_WARNING : ""), true, true);
+    if (interaction) {
+        // `incomplete` : les membres d'un rôle d'administration n'ont pas pu être
+        // lus, seuls ceux déjà connus du bot (ou le propriétaire) ont reçu le message.
+        const texts = CONTACT_ADMIN_TEXTS[langOf(interaction.locale)];
+        await safeReply(interaction, texts.sent(sent.targets.length) +
+            (sent.incomplete ? texts.incomplete : ""), true, true);
+    }
     return true;
 }
-
-/**
- * Ajouté à la confirmation quand les membres d'un rôle d'administration n'ont
- * pas pu être lus : seuls ceux déjà connus du bot (ou, à défaut, le propriétaire)
- * ont reçu le message.
- */
-const INCOMPLETE_WARNING = "\nWarning: Discord did not let the bot read every admin role, " +
-    "so some admins may not have received it. Please try again later if needed.";
 
 /** Destinataires, et si les membres d'un rôle d'administration sont restés illisibles. */
 type AdminTargets = {
@@ -164,7 +190,7 @@ async function fetchServer(client: Client, serverId: string, interaction?: ChatI
         if (interaction)
             await safeReply(
                 interaction,
-                "Internal error : Failed to fetch the targeted server ! Please try again."
+                CONTACT_ADMIN_TEXTS[langOf(interaction.locale)].fetchFailed
             );
         await sendLog(client, "Failed to fetch the targeted server : " + (err as TypeError).message);
         return null;
@@ -244,12 +270,12 @@ function addMembers(targets: Map<string, User>, members: GuildMember[]): void {
     }
 }
 
-/** Refus : répondu à l'interaction, ou journalisé en appel interne. */
-async function refuse(client: Client, interaction: ChatInputCommandInteraction | undefined, text: string): Promise<void> {
+/** Message absent : refusé à l'interaction dans sa langue, ou journalisé (en anglais) en appel interne. */
+async function refuseNoMessage(client: Client, interaction: ChatInputCommandInteraction | undefined): Promise<void> {
     if (interaction)
-        await safeReply(interaction, text);
+        await safeReply(interaction, CONTACT_ADMIN_TEXTS[langOf(interaction.locale)].noMessage);
     else
-        await sendLog(client, text);
+        await sendLog(client, CONTACT_ADMIN_TEXTS.en.noMessage);
 }
 
 /**

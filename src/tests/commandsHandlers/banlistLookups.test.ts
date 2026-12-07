@@ -5,7 +5,7 @@ import { BANLIST_LOOKUP_BUDGET_MS, describeBan, mapWithConcurrency, newBanLookup
 import type { Ban } from "../../bdd/types.js";
 
 /** Exclusion de test : joueur, modérateur et motif paramétrables. */
-function ban(user: string, moderator = "mod", reason = "r"): Ban {
+function ban(user: string, moderator = "mod", reason = "600000000000000001"): Ban {
   return { id_user: user, id_moderator: moderator, id_reason: reason, date: new Date("2026-12-01T00:00:00.000Z") };
 }
 
@@ -69,7 +69,7 @@ test("describeBan_unknownAccount_notAskedAgainAndLabelled", async () => {
   const first = await describeBan(client, null, ban("u1"), "fr", lookups);
   await describeBan(client, null, ban("u2"), "fr", lookups);
 
-  assert.match(first, /Unknown Moderator/);
+  assert.match(first, /Modérateur inconnu/);
   assert.equal(fetched.filter((id) => id === "mod").length, 1);
 });
 
@@ -92,7 +92,7 @@ test("describeBan_unreadableReason_countedWithoutLogging", async () => {
   await describeBan(client, channel, ban("u2"), "en", lookups);
 
   assert.equal(lookups.reasonFailures, 2);
-  assert.match(line, /UnknownReason/);
+  assert.match(line, /Unreadable reason/);
 });
 
 test("describeBan_readableReason_usedAndNotCounted", async () => {
@@ -104,4 +104,43 @@ test("describeBan_readableReason_usedAndNotCounted", async () => {
 
   assert.match(line, /pour `triche`/);
   assert.equal(lookups.reasonFailures, 0);
+});
+
+test("describeBan_emptyReasonId_noFetchAndLabelled", async () => {
+  const { client } = countingClient();
+  let fetches = 0;
+  const channel = { messages: { fetch: async () => { fetches++; return new Map(); } } } as unknown as TextChannel;
+  const lookups = newBanLookups();
+
+  const line = await describeBan(client, channel, ban("u1", "mod", ""), "fr", lookups);
+
+  assert.equal(fetches, 0);
+  assert.match(line, /pour `Motif illisible`/);
+});
+
+test("describeBan_fetchReturnsNonMessage_labelledAndCounted", async () => {
+  const { client } = countingClient();
+  const channel = { messages: { fetch: async () => new Map() } } as unknown as TextChannel;
+  const lookups = newBanLookups();
+
+  const line = await describeBan(client, channel, ban("u1"), "en", lookups);
+
+  assert.match(line, /for `Unreadable reason`/);
+  assert.equal(lookups.reasonFailures, 1);
+});
+
+test("describeBan_unknownAccounts_frenchLabels", async () => {
+  const { client } = countingClient(["u1", "mod"]);
+
+  const line = await describeBan(client, null, ban("u1"), "fr", newBanLookups());
+
+  assert.match(line, /`Compte inconnu` exclu par `Modérateur inconnu` pour `Motif illisible`/);
+});
+
+test("describeBan_unknownAccounts_englishLabels", async () => {
+  const { client } = countingClient(["u1", "mod"]);
+
+  const line = await describeBan(client, null, ban("u1"), "en", newBanLookups());
+
+  assert.match(line, /`Unknown user` banned by `Unknown moderator` for `Unreadable reason`/);
 });
