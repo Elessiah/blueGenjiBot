@@ -32,7 +32,8 @@ process.env.GUILD_ID = "700000000000000001";
 process.env.CLIENT_ID = "600000000000000001";
 
 import { MessageFlags, type Client } from "discord.js";
-import { internalErrorThrottleKey, resetInternalErrorReports, shouldReportInternalError, startInternalApi, startupUnwrappedRoutes } from "../../internalApi.js";
+import { internalErrorThrottleKey, resetInternalErrorReports, resetLegacyLoginCodeWarning, shouldReportInternalError, startInternalApi, startupUnwrappedRoutes } from "../../internalApi.js";
+import { MAX_HANDLE_LENGTH, RESOLVE_PER_MINUTE, SEND_CODE_PER_ACCOUNT, resetAuthQuotas } from "../../internalApi/authQuotas.js";
 import { getBddInstance, resetBddInstance } from "../../bdd/Bdd.js";
 import { recordEvent } from "../../feed/feedBus.js";
 import { readSiteVisitStats } from "../../siteVisits/siteVisits.js";
@@ -212,6 +213,8 @@ test.beforeEach(() => {
   state.logSendFailures = 0;
   resetLiveLogThrottle();
   resetInternalErrorReports();
+  resetAuthQuotas();
+  resetLegacyLoginCodeWarning();
   process.env.INTERNAL_API_TOKEN = TOKEN;
   process.env.INTERNAL_API_HOST = "127.0.0.1";
   process.env.CLIENT_ID = "600000000000000001";
@@ -735,6 +738,74 @@ test("/internal/auth/resolve : serveurs muets, 504 BOT_RESOLVE_TIMEOUT sans jour
   assert.equal(res.status, 504);
   assert.deepEqual(res.body, { error: "BOT_RESOLVE_TIMEOUT" });
   assert.deepEqual(state.logs, []);
+});
+
+test("authorize_envTokenWithTrailingNewline_acceptsTrimmedHeader", async () => {
+  process.env.INTERNAL_API_TOKEN = `${TOKEN}\n`;
+  const res = await call("/internal/health?scope=discord");
+  assert.equal(res.status, 200);
+});
+
+test("health_dbProbeReturnsNothing_503DatabaseError", async (t) => {
+  const bdd = await getBddInstance();
+  t.mock.method(bdd, "get", async () => undefined);
+  const res = await call("/internal/health");
+  assert.equal(res.status, 503);
+  assert.deepEqual(res.body, { status: "unhealthy", checks: { discord: "ok", latency: 42, database: "error" } });
+});
+
+test("health_scopeDiscordUppercase_skipsDatabase", async () => {
+  const res = await call("/internal/health?scope=Discord");
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body, { status: "healthy", checks: { discord: "ok", latency: 42 } });
+});
+
+test("resolve_handle64Chars_notRejectedAsInvalid", async () => {
+  const res = await call("/internal/auth/resolve", { body: { handle: "a".repeat(MAX_HANDLE_LENGTH) } });
+  assert.equal(res.status, 404);
+});
+
+test("resolve_handle65Chars_400InvalidPayload", async () => {
+  let searched = 0;
+  state.onSearch = () => { searched++; };
+  const res = await call("/internal/auth/resolve", { body: { handle: "a".repeat(MAX_HANDLE_LENGTH + 1) } });
+  assert.equal(res.status, 400);
+  assert.deepEqual(res.body, { error: "INVALID_PAYLOAD" });
+  assert.equal(searched, 0, "aucune requête à la passerelle");
+});
+
+test("resolve_quotaExhausted_503BotResolveBusy", async () => {
+  for (let i = 0; i < RESOLVE_PER_MINUTE; i++) {
+    await call("/internal/auth/resolve", { body: { handle: "123456789012345678" } });
+  }
+  const res = await call("/internal/auth/resolve", { body: { handle: "123456789012345678" } });
+  assert.equal(res.status, 503);
+  assert.deepEqual(res.body, { error: "BOT_RESOLVE_BUSY" });
+});
+
+test("sendCode_eleventhToSameRecipient_429NoDm", async () => {
+  const body = { discordId: "123456789012345678", code: "7K3QX9MD", locale: "fr" };
+  for (let i = 0; i < SEND_CODE_PER_ACCOUNT; i++) { await call("/internal/auth/send-code", { body }); }
+  state.dms.length = 0;
+  const res = await call("/internal/auth/send-code", { body });
+  assert.equal(res.status, 429);
+  assert.deepEqual(res.body, { error: "TOO_MANY_CODE_REQUESTS" });
+  assert.deepEqual(state.dms, []);
+});
+
+test("sendCode_legacySixDigit_warnsOnceWithoutCodeOrId", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "042137" } });
+  await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "042138" } });
+  const lines = warn.mock.calls.map((c) => String(c.arguments[0])).filter((line) => line.includes("6 chiffres"));
+  assert.equal(lines.length, 1, "une ligne par heure au plus");
+  assert.ok(!lines[0].includes("042137") && !lines[0].includes("123456789012345678"));
+});
+
+test("sendCode_eightChar_noLegacyWarning", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "7K3QX9MD" } });
+  assert.equal(warn.mock.calls.filter((c) => String(c.arguments[0]).includes("6 chiffres")).length, 0);
 });
 
 test("/internal/auth/send-code : identifiant ou code invalide, 400", async () => {

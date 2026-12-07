@@ -231,6 +231,17 @@ export function parseCodePurpose(value: unknown): CodePurpose {
 export const LOGIN_CODE_PATTERN = /^(?:\d{6}|[0-9A-HJKMNP-TV-Z]{8})$/;
 
 /**
+ * Le code a-t-il l'ancienne forme à 6 chiffres ? Acceptée encore, mais
+ * signalée par la route d'envoi : branche à retirer une fois le site à
+ * 8 caractères déployé partout.
+ * @param code Code déjà validé par {@link isLoginCode}.
+ * @returns `true` pour 6 chiffres.
+ */
+export function isLegacyLoginCode(code: string): boolean {
+  return /^\d{6}$/.test(code);
+}
+
+/**
  * Le code reçu a-t-il une forme envoyable ({@link LOGIN_CODE_PATTERN}) ?
  * @param code Code reçu du site, déjà débarrassé de ses espaces.
  * @returns `true` pour un code de 8 caractères base32 ou de 6 chiffres.

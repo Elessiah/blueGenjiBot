@@ -48,6 +48,9 @@ Au démarrage et à chaque nouvelle session Discord, le bot relit l'historique d
   - `?scope=discord` : le client Discord seul (`{ status, checks: { discord,
     latency } }`), **sans** la sonde de la base — c'est la forme qu'appelle le
     site : une base occupée (sauvegarde) ne ferme pas la connexion par code.
+    Le paramètre est lu sans casse ni espaces (`?scope=Discord` vaut aussi ;
+    répété, seule la première valeur compte). Une base qui ne lève pas mais
+    ne rend rien compte comme une panne (`database: "error"`, **503**).
 
 - `POST /internal/auth/send-code`
   - Body: `{ "discordId": "123...", "code": "7K3QX9MD", "locale": "fr", "purpose": "login" }`
@@ -57,7 +60,11 @@ Au démarrage et à chaque nouvelle session Discord, le bot relit l'historique d
   - `code` : **8 caractères** de l'alphabet base32 de Crockford (chiffres et
     majuscules sans `I`, `L`, `O`, `U`), tiré, haché et vérifié par le site
     seul. Six chiffres restent acceptés le temps du déploiement (bot déployé
-    avant le site). Toute autre forme : **400** `INVALID_PAYLOAD`.
+    avant le site), mais signalés dans pm2 (une ligne par heure au plus, sans
+    le code ni le destinataire) : un site revenu à l'ancienne forme se voit.
+    Toute autre forme : **400** `INVALID_PAYLOAD`.
+  - Quota propre du bot : 10 codes par destinataire et par quart d'heure,
+    au-delà **429** `TOO_MANY_CODE_REQUESTS` (en mémoire, rien n'est écrit).
   - Envoie un DM Discord avec ce code, **rédigé par le bot**.
     `purpose` en dit l'objet : `"login"` (défaut, et toute autre valeur) pour
     la connexion au site par Discord ; `"handle"` pour la certification ou le
@@ -111,6 +118,12 @@ Au démarrage et à chaque nouvelle session Discord, le bot relit l'historique d
 - `POST /internal/auth/resolve`
   - Body: `{ "handle": "pseudo" }` (ID numérique, `pseudo`, ou legacy
     `pseudo#1234`).
+  - 64 caractères au plus (un pseudo Discord en compte 32), sinon **400**
+    `INVALID_PAYLOAD` : une requête de membres plus longue dépasserait la
+    taille admise par la passerelle, qui couperait la session du bot.
+  - Quota propre du bot : 60 recherches par minute, tous appelants confondus,
+    au-delà **503** `BOT_RESOLVE_BUSY` (chaque recherche balaie les serveurs
+    et use le budget d'envois de la passerelle, relais compris).
   - Retourne `{ "discordId": "...", "matchedBy": "id" | "tag" }`, ou 404
     (`DISCORD_USER_NOT_FOUND`) si aucun membre des serveurs du bot ne
     correspond. Seul le `username` est comparé : `globalName` et le surnom de

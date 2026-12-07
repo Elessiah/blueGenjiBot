@@ -39,12 +39,13 @@ import {
 } from "./internalApi/helpers.js";
 import { parseSiteVisitStats, saveSiteVisitStats } from "./siteVisits/siteVisits.js";
 import { parseDirectMessageRequest, parseRefereeAlert, refereeDmMessage as dmCopy } from "./notifications/notifications.js";
-import { isLoginCode, loginCodeMessage, parseCodePurpose, parseDmLocale } from "./notifications/dmLanguage.js";
+import { isLegacyLoginCode, isLoginCode, loginCodeMessage, parseCodePurpose, parseDmLocale } from "./notifications/dmLanguage.js";
 import { deliverDirectMessages, alertLeadership, alertReferees, HomeGuildUnavailableError } from "./notifications/deliver.js";
 import { HandleResolutionTimeoutError, resolveDiscordHandle } from "./notifications/resolveHandle.js";
 import { MESSAGE_RETENTION_DAYS } from "./privacy/retentionPeriods.js";
 import { formatNotify, parseNotify, sendOwnerDm } from "./internalApi/sancturai.js";
 import { registerVoiceRoutes } from "./voice/voiceRoutes.js";
+import { MAX_HANDLE_LENGTH, takeResolveSlot, takeSendCodeSlot } from "./internalApi/authQuotas.js";
 import {
   announceLive,
   isLiveIssueFinal,
@@ -85,7 +86,9 @@ const MESSAGE_WINDOW_SQL = `date >= datetime('now', '-${MESSAGE_WINDOW_DAYS} day
  * @param next Passe la main a la route si le jeton correspond.
  */
 function authorize(req: Request, res: Response, next: NextFunction): void {
-  const expectedToken = process.env.INTERNAL_API_TOKEN;
+  // Lu sans espaces autour, comme le site lit sa copie (`BOT_INTERNAL_TOKEN`) :
+  // un retour à la ligne collé dans le `.env` ne doit pas tout refuser.
+  const expectedToken = process.env.INTERNAL_API_TOKEN?.trim();
   if (!expectedToken) {
     if (!isLoopbackHost(process.env.INTERNAL_API_HOST)) {
       res.status(503).json({ error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
@@ -189,6 +192,50 @@ function queryInteger(value: unknown, fallback: number): number {
 const INTERNAL_ERROR_REPORT_COOLDOWN_MS = 10 * 60 * 1000;
 /** Étranglement des envois au salon de logs : routes (`catch`) et erreurs hors route. */
 const internalErrorReports = createLineThrottle(INTERNAL_ERROR_REPORT_COOLDOWN_MS);
+
+/**
+ * `?scope=discord` de `/internal/health`, lu sans dépendre de la casse, des
+ * espaces ni d'un paramètre répété (qui donne un tableau) : un appel mal formé
+ * ne retombe pas en silence sur la sonde complète, qui lit la base.
+ * @param scope Valeur brute de `req.query.scope`.
+ * @returns `true` pour la sonde du seul client Discord.
+ */
+export function isDiscordScope(scope: unknown): boolean {
+  const first = Array.isArray(scope) ? scope[0] : scope;
+  return typeof first === "string" && first.trim().toLowerCase() === "discord";
+}
+
+/** Longueur minimale attendue d'`INTERNAL_API_TOKEN`, celle que le site exige de sa copie. */
+export const INTERNAL_API_TOKEN_MIN_LENGTH = 64;
+
+/**
+ * Avertissement de démarrage sur la force d'`INTERNAL_API_TOKEN` (jamais sa
+ * valeur) : un jeton court se devine, et le bot n'a pas de verrouillage après
+ * des essais ratés. Ne bloque rien — le site audite déjà sa copie
+ * (`BOT_INTERNAL_TOKEN`) — mais se lit dans pm2.
+ * @param token Valeur brute de la variable.
+ * @returns La ligne à journaliser, ou `null` si le jeton est absent (cas déjà
+ *   traité par `authorize`) ou assez long.
+ */
+export function internalApiTokenWarning(token: string | undefined): string | null {
+  const value = token?.trim() ?? "";
+  if (value === "" || value.length >= INTERNAL_API_TOKEN_MIN_LENGTH) { return null; }
+  return `INTERNAL_API_TOKEN : ${value.length} caractères, ${INTERNAL_API_TOKEN_MIN_LENGTH} au moins attendus (openssl rand -hex 32).`;
+}
+
+/** Ligne pm2 d'un code à 6 chiffres reçu, au plus une par heure. */
+const legacyLoginCodeWarnings = createLineThrottle(60 * 60 * 1000);
+
+function warnLegacyLoginCode(): void {
+  const line = "/internal/auth/send-code : code à 6 chiffres reçu (ancienne forme, site à mettre à jour)";
+  const verdict = legacyLoginCodeWarnings.check(line);
+  if (verdict.emit) { console.warn(line); }
+}
+
+/** Oublie la dernière ligne « code à 6 chiffres » (tests). */
+export function resetLegacyLoginCodeWarning(): void {
+  legacyLoginCodeWarnings.reset();
+}
 
 /**
  * Clé d'étranglement d'une ligne d'erreur : la ligne sans le statut HTTP final
@@ -357,7 +404,7 @@ export function startInternalApi(client: Client) {
       checks.latency = Math.max(0, Math.round(client.ws.ping));
       if ((checks.latency as number) > 1000) { allOk = false; }
     } catch { checks.discord = "error"; allOk = false; }
-    if (req.query.scope === "discord") {
+    if (isDiscordScope(req.query.scope)) {
       res.status(allOk ? 200 : 503).json({ status: allOk ? "healthy" : "unhealthy", checks });
       return;
     }
@@ -365,6 +412,9 @@ export function startInternalApi(client: Client) {
       const bdd = await getBddInstance();
       const probe = await bdd.get("Service", ["COUNT(*) AS total"], {}, { query: "1 = 1", values: [] }) as { total: number }[];
       checks.database = probe ? "ok" : "error";
+      // Une lecture qui ne lève pas mais ne rend rien (base fermée pendant une
+      // restauration) n'est pas une base saine.
+      if (!probe) { allOk = false; }
     } catch { checks.database = "error"; allOk = false; }
     res.status(allOk ? 200 : 503).json({ status: allOk ? "healthy" : "unhealthy", checks });
   }));
@@ -469,8 +519,16 @@ export function startInternalApi(client: Client) {
 
   app.post("/internal/auth/resolve", asyncRoute(async (req: Request, res: Response) => {
     const handle = String(req.body?.handle || "").trim();
-    if (!handle) {
+    // Un pseudo démesuré dépasserait la taille d'une requête de membres admise
+    // par la passerelle Discord, qui couperait la session du bot.
+    if (!handle || handle.length > MAX_HANDLE_LENGTH) {
       res.status(400).json({ error: "INVALID_PAYLOAD" });
+      return;
+    }
+    // Quota propre du bot, tous appelants confondus : chaque recherche balaie
+    // les serveurs et use le budget d'envois de la passerelle (relais compris).
+    if (!takeResolveSlot()) {
+      res.status(503).json({ error: "BOT_RESOLVE_BUSY" });
       return;
     }
 
@@ -508,6 +566,16 @@ export function startInternalApi(client: Client) {
     // 8 caractères base32 (6 chiffres pour un site pas encore déployé).
     if (!/^\d{17,20}$/.test(discordId) || !isLoginCode(code)) {
       res.status(400).json({ error: "INVALID_PAYLOAD" });
+      return;
+    }
+    // Ancienne forme à 6 chiffres (~20 bits) : acceptée le temps du
+    // déploiement, mais signalée — un site revenu en arrière se voit ainsi
+    // dans pm2. Ni le code ni le destinataire.
+    if (isLegacyLoginCode(code)) { warnLegacyLoginCode(); }
+    // Quota propre du bot par destinataire : un site défaillant ou un jeton
+    // fuité ne fait pas écrire le bot sans fin à un même joueur.
+    if (!takeSendCodeSlot(discordId)) {
+      res.status(429).json({ error: "TOO_MANY_CODE_REQUESTS" });
       return;
     }
 
@@ -1021,6 +1089,8 @@ export function startInternalApi(client: Client) {
 
   const port = Number(process.env.INTERNAL_API_PORT || 4400);
   const host = process.env.INTERNAL_API_HOST || "127.0.0.1";
+  const tokenWarning = internalApiTokenWarning(process.env.INTERNAL_API_TOKEN);
+  if (tokenWarning) { console.warn(`[internalApi] ${tokenWarning}`); }
 
   const server = app.listen(port, host, () => {
     console.log(`Internal API listening on http://${host}:${port}`);
