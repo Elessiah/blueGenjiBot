@@ -107,7 +107,13 @@ let gatewayHomeLimiter: RateLimiter = createRateLimiter(GATEWAY_HOME_SEARCHES_PE
  * `count` places d'un coup, ou aucune. Une demande plus grosse que la capacité
  * passe quand la fenêtre est vide (et l'occupe alors entière).
  */
-export interface BulkWindowBudget { take(count: number, now: number): boolean }
+export interface BulkWindowBudget {
+  take(count: number, now: number): boolean;
+  /** Rend `count` places prises à `takenAt` (un envoi dont rien n'est parti). */
+  refund(count: number, takenAt: number): void;
+  /** Délai (ms) avant que `count` places tiennent dans la fenêtre ; 0 si elles tiennent déjà. */
+  retryAfterMs(count: number, now: number): number;
+}
 
 /**
  * @param capacity Places par fenêtre.
@@ -119,13 +125,31 @@ export function createBulkWindowBudget(capacity: number, windowMs: number): Bulk
   // une, sans supposer l'ordre ; une date « à venir » (horloge reculée depuis)
   // est oubliée, sans quoi la fenêtre resterait pleine aussi longtemps que le recul.
   let stamps: number[] = [];
+  const prune = (now: number) => { stamps = stamps.filter((at) => at > now - windowMs && at <= now); };
   return {
     take(count, now) {
       if (count <= 0) { return true; }
-      stamps = stamps.filter((at) => at > now - windowMs && at <= now);
+      prune(now);
       if (stamps.length > 0 && stamps.length + count > capacity) { return false; }
       for (let i = 0; i < count; i++) { stamps.push(now); }
       return true;
+    },
+    refund(count, takenAt) {
+      let left = count;
+      stamps = stamps.filter((at) => {
+        if (left > 0 && at === takenAt) { left -= 1; return false; }
+        return true;
+      });
+    },
+    retryAfterMs(count, now) {
+      prune(now);
+      if (stamps.length === 0 || stamps.length + count <= capacity) { return 0; }
+      // Places à libérer : les plus anciennes d'abord ; au-delà de la capacité,
+      // il faut une fenêtre vide (la dernière place prise doit expirer).
+      const sorted = [...stamps].sort((a, b) => a - b);
+      const mustFree = count > capacity ? sorted.length : sorted.length + count - capacity;
+      const last = sorted[mustFree - 1] ?? now;
+      return Math.max(1, last + windowMs - now);
     },
   };
 }

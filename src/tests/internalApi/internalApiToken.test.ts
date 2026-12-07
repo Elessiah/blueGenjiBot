@@ -6,6 +6,8 @@ import {
   internalApiTokenCutsSite,
   internalApiTokenWarning,
   INTERNAL_API_TOKEN_MIN_LENGTH,
+  INTERNAL_API_TOKEN_MIN_LENGTH_BASE64,
+  internalApiTokenMinLength,
 } from "../../internalApi.js";
 
 /**
@@ -108,4 +110,27 @@ test("internalApiTokenCutsSite_absentNoOptIn_true", () => {
 
 test("internalApiTokenCutsSite_absentOptIn_false", () => {
   assert.equal(internalApiTokenCutsSite("absent", "127.0.0.1", OPT_IN), false);
+});
+
+test("internalApiToken_43CharBase64_set", () => {
+  const value = "A".repeat(42) + "+";
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "set", value });
+});
+
+test("internalApiToken_42CharBase64_weakShort", () => {
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: "Z".repeat(42) }), { state: "weak", reason: "short", length: 42 });
+});
+
+test("internalApiTokenMinLength_hexOrBase64_64Or43", () => {
+  assert.equal(internalApiTokenMinLength("0123456789abcdefABCDEF"), INTERNAL_API_TOKEN_MIN_LENGTH);
+  assert.equal(internalApiTokenMinLength("Zm9v/+_-"), INTERNAL_API_TOKEN_MIN_LENGTH_BASE64);
+});
+
+test("internalApiNoTokenAllowed_optInWithoutNodeEnv_false", () => {
+  // La production du bot ne définit pas NODE_ENV (`node dist/main.js`).
+  assert.equal(internalApiNoTokenAllowed("127.0.0.1", { INTERNAL_API_ALLOW_NO_TOKEN: "1" }), false);
+});
+
+test("internalApiNoTokenAllowed_optInNodeEnvTest_false", () => {
+  assert.equal(internalApiNoTokenAllowed("127.0.0.1", { INTERNAL_API_ALLOW_NO_TOKEN: "1", NODE_ENV: "test" }), false);
 });

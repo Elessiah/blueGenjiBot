@@ -73,6 +73,15 @@ export const DM_RECIPIENTS_WINDOW_MS = 10 * 60 * 1000;
  */
 export const MAX_FEED_STREAMS = 64;
 
+/**
+ * Routes dont la réponse est **mise en cache** par le bot : leur coût est
+ * borné par le cache, pas par le nombre d'appels, et elles échappent aux
+ * quotas de requêtes. `GET /internal/stats` suit la page publique `/bot` du
+ * site, plafonnée par IP seulement : un refus 429 y ouvrirait le coupe-circuit
+ * du site et ferait sauter les rappels de match d'un simple afflux de visiteurs.
+ */
+export const CACHED_ROUTES: ReadonlySet<string> = new Set(["GET /internal/stats"]);
+
 /** Code de refus, le seul porté par la réponse. */
 export const RATE_LIMITED = "RATE_LIMITED";
 
@@ -86,18 +95,22 @@ let openFeedStreams = 0;
 /**
  * Clé de quota d'une requête : méthode et chemin, chaque segment fait de
  * chiffres (identifiant Discord) ramené à `:id`, la barre finale retirée — un
- * salon vocal par appel ne fait pas un quota par salon.
+ * salon vocal par appel ne fait pas un quota par salon. Le chemin est mis en
+ * minuscules et `HEAD` compté comme `GET`, comme Express les route : une
+ * variante de casse ne doit pas ouvrir un quota neuf sur la même route.
  * @param method Méthode HTTP.
  * @param path Chemin demandé (sans la chaîne de requête).
  * @returns La clé, par exemple `POST /internal/voice/channels/:id/release`.
  */
 export function routeQuotaKey(method: string, path: string): string {
   const normalized = path
+    .toLowerCase()
     .split("/")
     .map((segment) => (/^\d+$/.test(segment) ? ":id" : segment))
     .join("/")
     .replace(/\/+$/, "");
-  return `${method.toUpperCase()} ${normalized || "/"}`;
+  const verb = method.toUpperCase();
+  return `${verb === "HEAD" ? "GET" : verb} ${normalized || "/"}`;
 }
 
 /**
@@ -138,14 +151,30 @@ export function takeRouteSlot(key: string, now: number = Date.now()): RouteQuota
   return { allowed: true };
 }
 
+/** Réservation de destinataires : à rendre si rien n'est parti. */
+export type DmRecipientsSlot = { allowed: true; refund: () => void } | { allowed: false; retryAfterMs: number };
+
 /**
  * Réserve **d'un coup** `count` destinataires de messages privés : tous ou aucun.
  * @param count Destinataires de l'appel.
  * @param now Instant de la demande (tests).
- * @returns `true` si l'envoi peut partir.
+ * @returns La réservation (avec de quoi la rendre), ou le délai avant que le
+ *   lot tienne dans la fenêtre.
  */
-export function takeDmRecipients(count: number, now: number = Date.now()): boolean {
-  return dmRecipientsBudget.take(count, now);
+export function takeDmRecipients(count: number, now: number = Date.now()): DmRecipientsSlot {
+  const budget = dmRecipientsBudget;
+  if (!budget.take(count, now)) {
+    return { allowed: false, retryAfterMs: budget.retryAfterMs(count, now) };
+  }
+  let refunded = false;
+  return {
+    allowed: true,
+    refund: () => {
+      if (refunded) { return; }
+      refunded = true;
+      budget.refund(count, now);
+    },
+  };
 }
 
 /**
@@ -187,7 +216,12 @@ export function refuseRateLimited(res: Response, retryAfterMs: number): void {
  * @param next Suite de la chaîne.
  */
 export function limitInternalRoutes(req: Request, res: Response, next: NextFunction): void {
-  const verdict = takeRouteSlot(routeQuotaKey(req.method, req.originalUrl.split("?")[0] ?? ""));
+  const key = routeQuotaKey(req.method, req.originalUrl.split("?")[0] ?? "");
+  if (CACHED_ROUTES.has(key)) {
+    next();
+    return;
+  }
+  const verdict = takeRouteSlot(key);
   if (!verdict.allowed) {
     refuseRateLimited(res, verdict.retryAfterMs);
     return;

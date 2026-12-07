@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import type { Request, Response } from "express";
+import { createBulkWindowBudget } from "../../internalApi/authQuotas.js";
 import {
+  CACHED_ROUTES,
   DEFAULT_ROUTE_REQUESTS_PER_MINUTE,
   DM_RECIPIENTS_PER_WINDOW,
   DM_RECIPIENTS_WINDOW_MS,
@@ -8,6 +11,7 @@ import {
   MAX_FEED_STREAMS,
   ROUTE_WINDOW_MS,
   acquireFeedStream,
+  limitInternalRoutes,
   openFeedStreamCount,
   resetRouteQuotas,
   routeLimitFor,
@@ -79,18 +83,73 @@ test("takeRouteSlot_windowElapsed_allowedAgain", () => {
 });
 
 test("takeDmRecipients_wholeBudget_allowed", () => {
-  assert.equal(takeDmRecipients(DM_RECIPIENTS_PER_WINDOW, T0), true);
+  assert.equal(takeDmRecipients(DM_RECIPIENTS_PER_WINDOW, T0).allowed, true);
 });
 
 test("takeDmRecipients_overBudget_refusedWholeBatch", () => {
   takeDmRecipients(DM_RECIPIENTS_PER_WINDOW - 50, T0);
-  assert.equal(takeDmRecipients(51, T0), false);
-  assert.equal(takeDmRecipients(50, T0), true);
+  assert.equal(takeDmRecipients(51, T0).allowed, false);
+  assert.equal(takeDmRecipients(50, T0).allowed, true);
 });
 
 test("takeDmRecipients_windowElapsed_allowedAgain", () => {
   takeDmRecipients(DM_RECIPIENTS_PER_WINDOW, T0);
-  assert.equal(takeDmRecipients(100, T0 + DM_RECIPIENTS_WINDOW_MS), true);
+  assert.equal(takeDmRecipients(100, T0 + DM_RECIPIENTS_WINDOW_MS).allowed, true);
+});
+
+test("takeDmRecipients_overBudget_retryAfterIsTimeUntilOldestPlacesExpire", () => {
+  takeDmRecipients(DM_RECIPIENTS_PER_WINDOW / 2, T0 - 5000);
+  takeDmRecipients(DM_RECIPIENTS_PER_WINDOW / 2, T0);
+  const verdict = takeDmRecipients(1, T0);
+  assert.deepEqual(verdict, { allowed: false, retryAfterMs: DM_RECIPIENTS_WINDOW_MS - 5000 });
+});
+
+test("takeDmRecipients_refund_placesAvailableAgain", () => {
+  takeDmRecipients(DM_RECIPIENTS_PER_WINDOW - 100, T0);
+  const slot = takeDmRecipients(100, T0);
+  assert.ok(slot.allowed);
+  slot.refund();
+  assert.equal(takeDmRecipients(100, T0).allowed, true);
+});
+
+test("takeDmRecipients_refundTwice_refundsOnce", () => {
+  takeDmRecipients(DM_RECIPIENTS_PER_WINDOW - 100, T0);
+  const slot = takeDmRecipients(100, T0);
+  assert.ok(slot.allowed);
+  slot.refund();
+  slot.refund();
+  assert.equal(takeDmRecipients(101, T0).allowed, false);
+});
+
+test("bulkBudgetRetryAfterMs_fits_zero", () => {
+  const budget = createBulkWindowBudget(10, 1000);
+  budget.take(5, T0);
+  assert.equal(budget.retryAfterMs(5, T0), 0);
+});
+
+test("bulkBudgetRetryAfterMs_countOverCapacity_waitsForEmptyWindow", () => {
+  const budget = createBulkWindowBudget(10, 1000);
+  budget.take(1, T0 - 600);
+  budget.take(1, T0 - 200);
+  assert.equal(budget.retryAfterMs(20, T0), 800);
+});
+
+test("routeQuotaKey_mixedCasePath_lowercased", () => {
+  assert.equal(routeQuotaKey("post", "/internal/Announce/LIVE"), "POST /internal/announce/live");
+});
+
+test("routeQuotaKey_headMethod_countedAsGet", () => {
+  assert.equal(routeQuotaKey("HEAD", "/internal/stats"), "GET /internal/stats");
+});
+
+test("limitInternalRoutes_cachedRoute_skipsQuotas", () => {
+  useRoute(STATS, DEFAULT_ROUTE_REQUESTS_PER_MINUTE, Date.now());
+  let nextCalls = 0;
+  const req = { method: "GET", originalUrl: "/internal/stats?x=1" } as Request;
+  const res = { setHeader: () => res, status: () => res, json: () => res } as unknown as Response;
+  limitInternalRoutes(req, res, () => { nextCalls += 1; });
+  assert.equal(nextCalls, 1);
+  assert.ok(CACHED_ROUTES.has(STATS));
 });
 
 test("acquireFeedStream_belowMax_returnsRelease", () => {
