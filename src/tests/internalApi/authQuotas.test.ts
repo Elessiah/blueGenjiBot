@@ -3,12 +3,14 @@ import assert from "node:assert/strict";
 import {
   RESOLVE_PER_MINUTE,
   SEND_CODE_PER_ACCOUNT,
+  SEND_CODE_PER_MINUTE,
   SEND_CODE_WINDOW_MS,
   resetAuthQuotas,
   takeResolveSlot,
   takeSendCodeSlot,
+  trackedSendCodeRecipients,
 } from "../../internalApi/authQuotas.js";
-import { internalApiTokenWarning, isDiscordScope, INTERNAL_API_TOKEN_MIN_LENGTH } from "../../internalApi.js";
+import { internalApiToken, internalApiTokenWarning, isDiscordScope, INTERNAL_API_TOKEN_MIN_LENGTH } from "../../internalApi.js";
 import { isLegacyLoginCode } from "../../notifications/dmLanguage.js";
 
 /**
@@ -33,12 +35,20 @@ test.beforeEach(() => {
   resetAuthQuotas();
 });
 
-test("takeResolveSlot_sixtiethInMinute_allowed", () => {
+/** Débit maximal du site vers la recherche : 16 places tenues 7,5 s (file d'émission des codes). */
+const SITE_MAX_RESOLVES_PER_MINUTE = 128;
+
+test("resolveQuota_limitAboveSiteThroughput", () => {
+  assert.ok(RESOLVE_PER_MINUTE > SITE_MAX_RESOLVES_PER_MINUTE);
+  assert.ok(SEND_CODE_PER_MINUTE > SITE_MAX_RESOLVES_PER_MINUTE);
+});
+
+test("takeResolveSlot_lastInMinute_allowed", () => {
   useResolves(RESOLVE_PER_MINUTE - 1, T0);
   assert.equal(takeResolveSlot(T0), true);
 });
 
-test("takeResolveSlot_sixtyFirstInMinute_refused", () => {
+test("takeResolveSlot_onePastLimitInMinute_refused", () => {
   useResolves(RESOLVE_PER_MINUTE, T0);
   assert.equal(takeResolveSlot(T0), false);
 });
@@ -50,18 +60,51 @@ test("takeResolveSlot_afterMinute_allowedAgain", () => {
 
 test("takeSendCodeSlot_tenthForAccount_allowed", () => {
   useSends(ACCOUNT, SEND_CODE_PER_ACCOUNT - 1, T0);
-  assert.equal(takeSendCodeSlot(ACCOUNT, T0), true);
+  assert.equal(takeSendCodeSlot(ACCOUNT, T0).allowed, true);
 });
 
 test("takeSendCodeSlot_eleventhForAccount_refused", () => {
   useSends(ACCOUNT, SEND_CODE_PER_ACCOUNT, T0);
-  assert.equal(takeSendCodeSlot(ACCOUNT, T0), false);
-  assert.equal(takeSendCodeSlot(ACCOUNT, T0 + SEND_CODE_WINDOW_MS), true, "fenêtre écoulée : rouvert");
+  assert.equal(takeSendCodeSlot(ACCOUNT, T0).allowed, false);
+  assert.equal(takeSendCodeSlot(ACCOUNT, T0 + SEND_CODE_WINDOW_MS).allowed, true, "fenêtre écoulée : rouvert");
 });
 
 test("takeSendCodeSlot_otherAccount_hasOwnQuota", () => {
   useSends(ACCOUNT, SEND_CODE_PER_ACCOUNT, T0);
-  assert.equal(takeSendCodeSlot("876543210987654321", T0), true);
+  assert.equal(takeSendCodeSlot("876543210987654321", T0).allowed, true);
+});
+
+/** Identifiant Discord distinct n° `i`. */
+function recipient(i: number): string {
+  return String(100000000000000000n + BigInt(i));
+}
+
+test("takeSendCodeSlot_globalQuotaExhausted_refusedForNewRecipient", () => {
+  for (let i = 0; i < SEND_CODE_PER_MINUTE; i++) { takeSendCodeSlot(recipient(i), T0); }
+  assert.equal(takeSendCodeSlot(recipient(SEND_CODE_PER_MINUTE), T0).allowed, false);
+  assert.equal(takeSendCodeSlot(recipient(SEND_CODE_PER_MINUTE), T0 + 60 * 1000).allowed, true, "minute écoulée : rouvert");
+});
+
+test("takeSendCodeSlot_recipientRefused_refundsGlobal", () => {
+  useSends(ACCOUNT, SEND_CODE_PER_ACCOUNT, T0);
+  for (let i = 0; i < SEND_CODE_PER_MINUTE * 2; i++) { takeSendCodeSlot(ACCOUNT, T0); }
+  for (let i = 0; i < SEND_CODE_PER_MINUTE - SEND_CODE_PER_ACCOUNT; i++) {
+    assert.equal(takeSendCodeSlot(recipient(i), T0).allowed, true, `destinataire ${i}`);
+  }
+});
+
+test("takeSendCodeSlot_refund_restoresBothPlaces", () => {
+  useSends(ACCOUNT, SEND_CODE_PER_ACCOUNT - 1, T0);
+  const last = takeSendCodeSlot(ACCOUNT, T0);
+  assert.equal(last.allowed, true);
+  if (last.allowed) { last.refund(); last.refund(); }
+  assert.equal(takeSendCodeSlot(ACCOUNT, T0).allowed, true, "la place rendue resservit");
+  assert.equal(takeSendCodeSlot(ACCOUNT, T0).allowed, false, "un second rendu ne compte pas");
+});
+
+test("takeSendCodeSlot_manyRecipients_trackedBoundedByGlobal", () => {
+  for (let i = 0; i < SEND_CODE_PER_MINUTE * 3; i++) { takeSendCodeSlot(recipient(i), T0); }
+  assert.equal(trackedSendCodeRecipients(), SEND_CODE_PER_MINUTE);
 });
 
 test("isDiscordScope_mixedCaseAndSpaces_true", () => {
@@ -81,7 +124,28 @@ test("isDiscordScope_otherOrMissing_false", () => {
 
 test("internalApiTokenWarning_absent_null", () => {
   assert.equal(internalApiTokenWarning(undefined), null);
-  assert.equal(internalApiTokenWarning("   "), null);
+  assert.equal(internalApiTokenWarning(""), null);
+});
+
+test("internalApiTokenWarning_blank_warnsAllRefused", () => {
+  const line = internalApiTokenWarning("  \n");
+  assert.ok(line?.includes("vide"));
+  assert.ok(line?.includes("503"));
+});
+
+test("internalApiToken_states", (t) => {
+  const previous = process.env.INTERNAL_API_TOKEN;
+  t.after(() => {
+    if (previous === undefined) { delete process.env.INTERNAL_API_TOKEN; } else { process.env.INTERNAL_API_TOKEN = previous; }
+  });
+  delete process.env.INTERNAL_API_TOKEN;
+  assert.deepEqual(internalApiToken(), { state: "absent" });
+  process.env.INTERNAL_API_TOKEN = "";
+  assert.deepEqual(internalApiToken(), { state: "absent" });
+  process.env.INTERNAL_API_TOKEN = "   ";
+  assert.deepEqual(internalApiToken(), { state: "blank" });
+  process.env.INTERNAL_API_TOKEN = " abc\n";
+  assert.deepEqual(internalApiToken(), { state: "set", value: "abc" });
 });
 
 test("internalApiTokenWarning_63Chars_warnsWithLengthNotValue", () => {

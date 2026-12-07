@@ -329,6 +329,20 @@ test("auth : sans INTERNAL_API_TOKEN, l'annonce @everyone est refusée même sur
   assert.deepEqual(res.body, { error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
 });
 
+test("authorize_blankToken_returns503EvenOnLoopback", async () => {
+  process.env.INTERNAL_API_TOKEN = "   ";
+  for (const [route, body] of [
+    ["/internal/invite", undefined],
+    ["/internal/announce/live", { message: "Alpha contre Beta", streamUrl: "https://www.twitch.tv/bluegenji" }],
+    ["/internal/auth/send-code", { discordId: "123456789012345678", code: "7K3QX9MD" }],
+  ] as const) {
+    const res = await call(route, { token: null, body });
+    assert.equal(res.status, 503, route);
+    assert.deepEqual(res.body, { error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
+  }
+  assert.deepEqual(state.dms, []);
+});
+
 test("auth : sans INTERNAL_API_TOKEN sur une interface publique, tout est refusé en 503", async () => {
   delete process.env.INTERNAL_API_TOKEN;
   process.env.INTERNAL_API_HOST = "0.0.0.0";
@@ -800,6 +814,29 @@ test("sendCode_legacySixDigit_warnsOnceWithoutCodeOrId", async (t) => {
   const lines = warn.mock.calls.map((c) => String(c.arguments[0])).filter((line) => line.includes("6 chiffres"));
   assert.equal(lines.length, 1, "une ligne par heure au plus");
   assert.ok(!lines[0].includes("042137") && !lines[0].includes("123456789012345678"));
+});
+
+test("sendCode_dmFails_refundsSlot", async () => {
+  // Rien n'est parti : la place est rendue, le quota compte ce qui part.
+  const body = { discordId: "123456789012345678", code: "7K3QX9MD" };
+  state.closedDms.add(body.discordId);
+  for (let i = 0; i < SEND_CODE_PER_ACCOUNT; i++) { await call("/internal/auth/send-code", { body }); }
+  state.closedDms.delete(body.discordId);
+  const res = await call("/internal/auth/send-code", { body });
+  assert.equal(res.status, 200);
+});
+
+test("warnLegacyLoginCode_afterSuppressed_lineCarriesCount", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "042137" } });
+  await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "042138" } });
+  await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "042139" } });
+  t.mock.timers.tick(60 * 60 * 1000);
+  await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "042140" } });
+  const lines = warn.mock.calls.map((c) => String(c.arguments[0])).filter((line) => line.includes("6 chiffres"));
+  assert.equal(lines.length, 2);
+  assert.ok(lines[1].includes("(+2 identiques tues)"), lines[1]);
 });
 
 test("sendCode_eightChar_noLegacyWarning", async (t) => {
@@ -1588,6 +1625,12 @@ test("POST /internal/sancturai/notify : DM au propriétaire, jeton exigé, corps
 
   state.closedDms.add(OWNER);
   assert.equal((await call("/internal/sancturai/notify", { body })).status, 502);
+});
+
+test("sancturaiNotify_tokenWithTrailingNewline_acceptsTrimmedHeader", async () => {
+  process.env.INTERNAL_API_TOKEN = `${TOKEN}\n`;
+  const res = await call("/internal/sancturai/notify", { body: { kind: "log", text: "boot" } });
+  assert.equal(res.status, 200);
 });
 
 test("POST /internal/sancturai/notify refuse sans INTERNAL_API_TOKEN, même en boucle locale", async () => {

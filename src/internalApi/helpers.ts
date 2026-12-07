@@ -249,7 +249,7 @@ export function createLineThrottle(cooldownMs: number, memory: number = LINE_THR
 }
 
 /** Ligne avec le compte des occurrences tues depuis sa dernière écriture. */
-function withSuppressed(line: string, suppressed: number, note: string = "identiques"): string {
+export function withSuppressed(line: string, suppressed: number, note: string = "identiques"): string {
   return suppressed > 0 ? `${line} (+${suppressed} ${note} tues)` : line;
 }
 

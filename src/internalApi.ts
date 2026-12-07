@@ -30,6 +30,7 @@ import {
   sparklineFromBuckets,
   SPARKLINE_POINTS,
   createLineThrottle,
+  withSuppressed,
   resetProcessLogThrottle,
   logProcessError,
   internalErrorHandler,
@@ -85,11 +86,32 @@ const MESSAGE_WINDOW_SQL = `date >= datetime('now', '-${MESSAGE_WINDOW_DAYS} day
  * @param res Reponse Express.
  * @param next Passe la main a la route si le jeton correspond.
  */
+/** État d'`INTERNAL_API_TOKEN` : absent, défini mais vide (espaces seulement), ou sa valeur. */
+export type InternalApiTokenState = { state: "absent" } | { state: "blank" } | { state: "set"; value: string };
+
+/**
+ * Lit `INTERNAL_API_TOKEN` **une seule façon** pour toutes les routes, sans
+ * espaces autour, comme le site lit sa copie (`BOT_INTERNAL_TOKEN`) : un
+ * retour à la ligne collé dans le `.env` ne doit pas tout refuser. Une valeur
+ * faite d'espaces seulement n'est **pas** une absence : c'est une
+ * configuration ratée, refusée partout (503) — prise pour une absence, elle
+ * ouvrait l'API sans jeton sur la boucle locale.
+ * @returns L'état de la variable.
+ */
+export function internalApiToken(): InternalApiTokenState {
+  const raw = process.env.INTERNAL_API_TOKEN;
+  if (raw === undefined || raw === "") { return { state: "absent" }; }
+  const value = raw.trim();
+  return value === "" ? { state: "blank" } : { state: "set", value };
+}
+
 function authorize(req: Request, res: Response, next: NextFunction): void {
-  // Lu sans espaces autour, comme le site lit sa copie (`BOT_INTERNAL_TOKEN`) :
-  // un retour à la ligne collé dans le `.env` ne doit pas tout refuser.
-  const expectedToken = process.env.INTERNAL_API_TOKEN?.trim();
-  if (!expectedToken) {
+  const token = internalApiToken();
+  if (token.state === "blank") {
+    res.status(503).json({ error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
+    return;
+  }
+  if (token.state === "absent") {
     if (!isLoopbackHost(process.env.INTERNAL_API_HOST)) {
       res.status(503).json({ error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
       return;
@@ -98,7 +120,7 @@ function authorize(req: Request, res: Response, next: NextFunction): void {
     return;
   }
 
-  if (!matchesToken(req.header("x-internal-token"), expectedToken)) {
+  if (!matchesToken(req.header("x-internal-token"), token.value)) {
     res.status(401).json({ error: "UNAUTHORIZED" });
     return;
   }
@@ -215,9 +237,13 @@ export const INTERNAL_API_TOKEN_MIN_LENGTH = 64;
  * (`BOT_INTERNAL_TOKEN`) — mais se lit dans pm2.
  * @param token Valeur brute de la variable.
  * @returns La ligne à journaliser, ou `null` si le jeton est absent (cas déjà
- *   traité par `authorize`) ou assez long.
+ *   traité par `authorize`) ou assez long. Une valeur faite d'espaces seulement
+ *   est signalée : `authorize` la refuse partout.
  */
 export function internalApiTokenWarning(token: string | undefined): string | null {
+  if (token !== undefined && token !== "" && token.trim() === "") {
+    return "INTERNAL_API_TOKEN : défini mais vide (espaces seulement), toutes les routes internes sont refusées (503).";
+  }
   const value = token?.trim() ?? "";
   if (value === "" || value.length >= INTERNAL_API_TOKEN_MIN_LENGTH) { return null; }
   return `INTERNAL_API_TOKEN : ${value.length} caractères, ${INTERNAL_API_TOKEN_MIN_LENGTH} au moins attendus (openssl rand -hex 32).`;
@@ -229,7 +255,7 @@ const legacyLoginCodeWarnings = createLineThrottle(60 * 60 * 1000);
 function warnLegacyLoginCode(): void {
   const line = "/internal/auth/send-code : code à 6 chiffres reçu (ancienne forme, site à mettre à jour)";
   const verdict = legacyLoginCodeWarnings.check(line);
-  if (verdict.emit) { console.warn(line); }
+  if (verdict.emit) { console.warn(withSuppressed(line, verdict.suppressed)); }
 }
 
 /** Oublie la dernière ligne « code à 6 chiffres » (tests). */
@@ -574,7 +600,9 @@ export function startInternalApi(client: Client) {
     if (isLegacyLoginCode(code)) { warnLegacyLoginCode(); }
     // Quota propre du bot par destinataire : un site défaillant ou un jeton
     // fuité ne fait pas écrire le bot sans fin à un même joueur.
-    if (!takeSendCodeSlot(discordId)) {
+    // Quota global d'abord (il borne aussi la mémoire du quota par destinataire).
+    const slot = takeSendCodeSlot(discordId);
+    if (!slot.allowed) {
       res.status(429).json({ error: "TOO_MANY_CODE_REQUESTS" });
       return;
     }
@@ -588,6 +616,9 @@ export function startInternalApi(client: Client) {
       await recordEvent(client, 'auth', 'Code DM envoye a un joueur');
       res.json({ success: true });
     } catch (error) {
+      // Rien n'est parti : la place est rendue, le quota compte ce qui part —
+      // le site efface lui aussi un défi dont l'envoi a échoué.
+      slot.refund();
       // Jamais l'identifiant Discord du joueur ni le code : le salon de logs est
       // un message Discord (« un joueur », RGPD_LOGS_AND_VISITS du site). Seul
       // le code d'erreur part, le texte de Discord pouvant citer la valeur reçue.
@@ -620,12 +651,14 @@ export function startInternalApi(client: Client) {
    * boucle locale (contrairement a authorize).
    */
   app.post("/internal/sancturai/notify", asyncRoute(async (req: Request, res: Response) => {
-    const expected = process.env.INTERNAL_API_TOKEN;
-    if (!expected) {
+    // Même lecture qu'`authorize` (sans espaces autour) : sinon le même en-tête
+    // passait le contrôle commun puis échouait ici.
+    const expected = internalApiToken();
+    if (expected.state !== "set") {
       res.status(503).json({ error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
       return;
     }
-    if (!matchesToken(req.header("x-internal-token"), expected)) {
+    if (!matchesToken(req.header("x-internal-token"), expected.value)) {
       res.status(401).json({ error: "UNAUTHORIZED" });
       return;
     }
@@ -754,7 +787,7 @@ export function startInternalApi(client: Client) {
     // boucle locale : un processus de la machine, ou une requête que le site
     // se laisserait forger vers 127.0.0.1, ne doit pas suffire à réveiller
     // 1 200 membres.
-    if (!process.env.INTERNAL_API_TOKEN) {
+    if (internalApiToken().state !== "set") {
       res.status(503).json({ error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
       return;
     }

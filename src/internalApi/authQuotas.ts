@@ -13,12 +13,28 @@
  */
 import { createRateLimiter, type RateLimiter } from "../check/rateLimit.js";
 
-/** Recherches par pseudo, tous appelants confondus, par minute : l'usage réel est de quelques dizaines par jour. */
-export const RESOLVE_PER_MINUTE = 60;
+/**
+ * Recherches par pseudo, tous appelants confondus, par minute. Au-dessus de
+ * ce que le site peut demander : sa file d'émission des codes en lance 128 par
+ * minute au plus (16 places tenues 7,5 s), plus les certifications de tag des
+ * comptes connectés. Plus bas, un seul visiteur anonyme qui enchaîne des tags
+ * inventés (le site en laisse passer douze par minute et par réseau)
+ * épuiserait ce quota pour tous les joueurs. Il ne borne que l'appelant
+ * défaillant ou le jeton fuité.
+ */
+export const RESOLVE_PER_MINUTE = 300;
 
 /** Codes envoyés à un même identifiant Discord par quart d'heure (le site en permet moins par usage). */
 export const SEND_CODE_PER_ACCOUNT = 10;
 export const SEND_CODE_WINDOW_MS = 15 * 60 * 1000;
+
+/**
+ * Codes envoyés, tous destinataires confondus, par minute — pris **avant** le
+ * quota par destinataire. Il borne aussi la mémoire de ce dernier : chaque
+ * identifiant inventé y ouvre une clé pour quinze minutes, soit au plus
+ * 15 × 150 clés. Au-dessus de ce que le site envoie (128 par minute au plus).
+ */
+export const SEND_CODE_PER_MINUTE = 150;
 
 /**
  * Longueur maximale d'un pseudo cherché : un nom d'utilisateur Discord compte
@@ -33,6 +49,10 @@ const ALL_CALLERS = "*";
 
 let resolveLimiter: RateLimiter = createRateLimiter(RESOLVE_PER_MINUTE, 60 * 1000);
 let sendCodeLimiter: RateLimiter = createRateLimiter(SEND_CODE_PER_ACCOUNT, SEND_CODE_WINDOW_MS);
+let sendCodeGlobalLimiter: RateLimiter = createRateLimiter(SEND_CODE_PER_MINUTE, 60 * 1000);
+
+/** Réservation d'un envoi de code : à rendre si rien n'est parti. */
+export type SendCodeSlot = { allowed: false } | { allowed: true; refund: () => void };
 
 /**
  * Réserve une recherche par pseudo.
@@ -44,17 +64,40 @@ export function takeResolveSlot(now?: number): boolean {
 }
 
 /**
- * Réserve l'envoi d'un code à `discordId`.
+ * Réserve l'envoi d'un code à `discordId` : une place du quota global, puis
+ * une du quota du destinataire (la première est rendue si la seconde manque).
+ * Synchrone : contrôle et réservation sans attente entre les deux.
  * @param discordId Destinataire (jamais journalisé).
  * @param now Instant de la demande (tests).
- * @returns `true` si l'envoi peut avoir lieu.
+ * @returns La réservation ; `refund` rend les deux places quand le message
+ *   privé n'est pas parti (le quota compte ce qui part, pas les essais).
  */
-export function takeSendCodeSlot(discordId: string, now?: number): boolean {
-  return sendCodeLimiter.take(discordId, now).allowed;
+export function takeSendCodeSlot(discordId: string, now: number = Date.now()): SendCodeSlot {
+  if (!sendCodeGlobalLimiter.take(ALL_CALLERS, now).allowed) { return { allowed: false }; }
+  if (!sendCodeLimiter.take(discordId, now).allowed) {
+    sendCodeGlobalLimiter.refund(ALL_CALLERS, now);
+    return { allowed: false };
+  }
+  let refunded = false;
+  return {
+    allowed: true,
+    refund: () => {
+      if (refunded) { return; }
+      refunded = true;
+      sendCodeLimiter.refund(discordId, now);
+      sendCodeGlobalLimiter.refund(ALL_CALLERS, now);
+    },
+  };
+}
+
+/** Destinataires suivis par le quota par destinataire (tests : mémoire bornée). */
+export function trackedSendCodeRecipients(): number {
+  return sendCodeLimiter.size();
 }
 
 /** Remet les quotas à zéro (tests). */
 export function resetAuthQuotas(): void {
   resolveLimiter = createRateLimiter(RESOLVE_PER_MINUTE, 60 * 1000);
   sendCodeLimiter = createRateLimiter(SEND_CODE_PER_ACCOUNT, SEND_CODE_WINDOW_MS);
+  sendCodeGlobalLimiter = createRateLimiter(SEND_CODE_PER_MINUTE, 60 * 1000);
 }

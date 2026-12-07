@@ -12,6 +12,8 @@ Si `INTERNAL_API_TOKEN` est défini, chaque requête doit envoyer l'en-tête:
 
 - `x-internal-token: <INTERNAL_API_TOKEN>`
 
+La valeur est lue sans espaces autour, de la même façon par toutes les routes. Une valeur faite d'espaces seulement n'est pas une absence : toutes les routes internes répondent alors **503** `INTERNAL_API_TOKEN_NOT_CONFIGURED`, et le démarrage l'écrit dans pm2.
+
 ## Appels du bot vers le site (deux exceptions)
 
 Le sens est toujours site → bot, **sauf** `/message-tournoi` (décision du 2026-11-25) : le droit d'écrire aux participants d'un tournoi est celui du **site** (permission `tournaments` du compte rattaché à l'identifiant Discord de l'auteur), et seul le site connaît les engagés, leurs rôles, leur langue et leurs réglages. Le bot appelle donc `POST <SITE_INTERNAL_URL>/api/internal/tournament-message` avec l'en-tête `x-internal-token: <SITE_INTERNAL_TOKEN>` (jeton propre à ce sens, distinct d'`INTERNAL_API_TOKEN`) et le corps `{ mode: "preview" | "send", discordId, tournamentId, categories, message }`. `SITE_INTERNAL_URL` doit être du http en boucle locale (`http://127.0.0.1:3000` en production) : le jeton ne quitte jamais la machine ; aucune redirection n'est suivie. Le site refuse tout appel passé par nginx (`403 INTERNAL_ROUTE_LOOPBACK_ONLY`, dernière entrée de `X-Forwarded-For` ou `X-Real-IP` hors boucle locale) et tout jeton de moins de 32 caractères ou égal à `INTERNAL_API_TOKEN` (`503`). Le site rend le tournoi (`tournament` : numéro et nom) et des **nombres** seulement sur les destinataires (`recipients`, `delivery`, jamais un nom ni un identifiant), ou `{ error: <CODE> }` ; l'aperçu rend en plus `quoted` (le texte tel que les participants le liront, déjà neutralisé, affiché tel quel dans l'aperçu) et `linkBase` (racine publique du site : un lien `tournoi` vers un autre hôte est refusé) ; tant que la nouvelle sélection n'est pas comptée, **Envoyer** ne part pas ; il envoie lui-même les messages privés par `POST /internal/notify/dm`, comme toute notification. Le site répond au plus tard au bout de 40 s : un envoi plus long continue sur le site et le bilan porte `delivery.pending: true` (« l'envoi continue, ne le relance pas »). `delivery.unconfirmed` compte les messages privés d'un lot resté sans bilan du bot (peut-être remis) : le bot l'annonce, « ne le relance pas ». Site injoignable : le bot le dit à l'auteur (message éphémère), sans planter ; un envoi sans bilan lisible (délai, connexion coupée en route, réponse illisible) est annoncé « peut-être parti », jamais « réessaie ». Sans `SITE_INTERNAL_URL` ni `SITE_INTERNAL_TOKEN`, la commande répond qu'elle n'est pas configurée.
@@ -63,8 +65,11 @@ Au démarrage et à chaque nouvelle session Discord, le bot relit l'historique d
     avant le site), mais signalés dans pm2 (une ligne par heure au plus, sans
     le code ni le destinataire) : un site revenu à l'ancienne forme se voit.
     Toute autre forme : **400** `INVALID_PAYLOAD`.
-  - Quota propre du bot : 10 codes par destinataire et par quart d'heure,
-    au-delà **429** `TOO_MANY_CODE_REQUESTS` (en mémoire, rien n'est écrit).
+  - Quota propre du bot : 150 codes par minute tous destinataires confondus,
+    puis 10 codes par destinataire et par quart d'heure, au-delà **429**
+    `TOO_MANY_CODE_REQUESTS` (en mémoire, rien n'est écrit ; le quota global
+    borne aussi le nombre de destinataires suivis). Un message privé qui
+    n'est pas parti (`DISCORD_DM_FAILED`) rend ses places.
   - Envoie un DM Discord avec ce code, **rédigé par le bot**.
     `purpose` en dit l'objet : `"login"` (défaut, et toute autre valeur) pour
     la connexion au site par Discord ; `"handle"` pour la certification ou le
@@ -121,9 +126,11 @@ Au démarrage et à chaque nouvelle session Discord, le bot relit l'historique d
   - 64 caractères au plus (un pseudo Discord en compte 32), sinon **400**
     `INVALID_PAYLOAD` : une requête de membres plus longue dépasserait la
     taille admise par la passerelle, qui couperait la session du bot.
-  - Quota propre du bot : 60 recherches par minute, tous appelants confondus,
-    au-delà **503** `BOT_RESOLVE_BUSY` (chaque recherche balaie les serveurs
-    et use le budget d'envois de la passerelle, relais compris).
+  - Quota propre du bot : 300 recherches par minute, tous appelants
+    confondus, au-delà **503** `BOT_RESOLVE_BUSY` (chaque recherche balaie les
+    serveurs et use le budget d'envois de la passerelle, relais compris).
+    Au-dessus de ce que le site peut demander (sa file en lance 128 par minute
+    au plus) : un visiteur anonyme ne l'épuise pas pour tous.
   - Retourne `{ "discordId": "...", "matchedBy": "id" | "tag" }`, ou 404
     (`DISCORD_USER_NOT_FOUND`) si aucun membre des serveurs du bot ne
     correspond. Seul le `username` est comparé : `globalName` et le surnom de
