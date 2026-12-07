@@ -46,7 +46,7 @@ import { HandleResolutionBusyError, HandleResolutionTimeoutError, resolveDiscord
 import { MESSAGE_RETENTION_DAYS } from "./privacy/retentionPeriods.js";
 import { formatNotify, parseNotify, sendOwnerDm } from "./internalApi/sancturai.js";
 import { registerVoiceRoutes } from "./voice/voiceRoutes.js";
-import { MAX_HANDLE_LENGTH, takeGatewaySearch, takeResolveSlot, takeSendCodeSlot } from "./internalApi/authQuotas.js";
+import { GATEWAY_SEARCH_BUDGET, MAX_HANDLE_LENGTH, takeResolveSlot, takeSendCodeSlot } from "./internalApi/authQuotas.js";
 import {
   announceLive,
   isLiveIssueFinal,
@@ -568,9 +568,10 @@ export function startInternalApi(client: Client) {
     try {
       // Resolution partagee avec l'envoi de messages prives : meme traitement
       // des ID numeriques, des tags et du legacy "pseudo#1234".
-      // Chaque serveur interrogé coûte une requête à la passerelle, sous un
-      // budget borné : au-delà, discord.js les empilerait sans fin.
-      const resolved = await resolveDiscordHandle(client, handle, undefined, () => takeGatewaySearch());
+      // Chaque serveur interrogé coûte une requête à la passerelle, sous des
+      // budgets bornés : au-delà, discord.js les empilerait sans fin. Les
+      // serveurs BlueGenji se réservent d'un coup, que le tag y soit ou non.
+      const resolved = await resolveDiscordHandle(client, handle, undefined, GATEWAY_SEARCH_BUDGET);
       if (!resolved) {
         res.status(404).json({ error: "DISCORD_USER_NOT_FOUND" });
         return;

@@ -18,8 +18,9 @@ import { createRateLimiter, type RateLimiter } from "../check/rateLimit.js";
  * ce que le site peut demander : sa file d'émission des codes en lance 128 par
  * minute au plus (16 places tenues 7,5 s), plus les certifications de tag des
  * comptes connectés. Ce n'est pas la borne utile de la passerelle : une
- * recherche y coûte une requête **par serveur interrogé**, que borne
- * {@link GATEWAY_SEARCHES_PER_MINUTE}.
+ * recherche y coûte une requête **par serveur interrogé**, que bornent
+ * {@link GATEWAY_HOME_SEARCHES_PER_MINUTE} et
+ * {@link GATEWAY_PARTNER_SEARCHES_PER_MINUTE}.
  */
 export const RESOLVE_PER_MINUTE = 300;
 
@@ -37,14 +38,32 @@ export const SEND_CODE_PER_MINUTE = 150;
 
 /**
  * Requêtes de membres (une par serveur interrogé) que les recherches par
- * pseudo peuvent envoyer à la passerelle Discord par minute. La passerelle en
- * admet 120 par minute et par shard, tout le bot confondu (relais, récupération
- * des membres d'un rôle) : au-delà, discord.js les met en file sans fin, et
- * chaque recherche, puis tout le reste du bot, attend derrière. Les trois
- * quarts au plus vont aux recherches ; un serveur refusé faute de budget
- * n'est jamais compté comme « joueur absent » (`BOT_RESOLVE_BUSY`).
+ * pseudo peuvent envoyer à la passerelle Discord par minute, **sur les
+ * serveurs BlueGenji**. La passerelle en admet 120 par minute et par shard,
+ * tout le bot confondu (relais, récupération des membres d'un rôle) : au-delà,
+ * discord.js les met en file sans fin, et chaque recherche, puis tout le reste
+ * du bot, attend derrière. Les trois quarts au plus vont aux recherches
+ * (soixante ici, trente aux serveurs partenaires) ; un serveur refusé faute de
+ * budget n'est jamais compté comme « joueur absent » (`BOT_RESOLVE_BUSY`).
+ *
+ * Chaque recherche par pseudo réserve **d'un coup** tous les serveurs
+ * BlueGenji, trouvé ou non, avant d'en interroger un : ce qu'elle coûte ne
+ * dépend pas du joueur cherché. Facturés serveur par serveur sur un budget
+ * commun, un tag inconnu (tous les serveurs) coûtait bien plus qu'un membre
+ * (un seul) : qui épuisait le budget à quelques places près lisait au message
+ * reçu, ou non, par son propre compte si le tag essayé juste avant était
+ * membre ; et une poignée de tags inventés par minute, venus d'un seul
+ * réseau, fermait la connexion par tag à tout le site.
  */
-export const GATEWAY_SEARCHES_PER_MINUTE = 90;
+export const GATEWAY_HOME_SEARCHES_PER_MINUTE = 60;
+
+/**
+ * Requêtes de membres vers les **serveurs partenaires**, par minute : ne sont
+ * interrogés que pour un tag absent des serveurs BlueGenji. Budget à part :
+ * une rafale de tags inventés, qui les balaie tous, l'épuise sans toucher à
+ * celui des serveurs BlueGenji, où se trouvent presque tous les joueurs.
+ */
+export const GATEWAY_PARTNER_SEARCHES_PER_MINUTE = 30;
 
 /**
  * Longueur maximale d'un pseudo cherché : un nom d'utilisateur Discord compte
@@ -60,7 +79,8 @@ const ALL_CALLERS = "*";
 let resolveLimiter: RateLimiter = createRateLimiter(RESOLVE_PER_MINUTE, 60 * 1000);
 let sendCodeLimiter: RateLimiter = createRateLimiter(SEND_CODE_PER_ACCOUNT, SEND_CODE_WINDOW_MS);
 let sendCodeGlobalLimiter: RateLimiter = createRateLimiter(SEND_CODE_PER_MINUTE, 60 * 1000);
-let gatewaySearchLimiter: RateLimiter = createRateLimiter(GATEWAY_SEARCHES_PER_MINUTE, 60 * 1000);
+let gatewayHomeLimiter: RateLimiter = createRateLimiter(GATEWAY_HOME_SEARCHES_PER_MINUTE, 60 * 1000);
+let gatewayPartnerLimiter: RateLimiter = createRateLimiter(GATEWAY_PARTNER_SEARCHES_PER_MINUTE, 60 * 1000);
 
 /** Réservation d'un envoi de code : à rendre si rien n'est parti. */
 export type SendCodeSlot = { allowed: false } | { allowed: true; refund: () => void };
@@ -75,13 +95,37 @@ export function takeResolveSlot(now?: number): boolean {
 }
 
 /**
- * Réserve une requête de membres à la passerelle (un serveur interrogé).
+ * Réserve **d'un coup** `count` requêtes de membres vers les serveurs
+ * BlueGenji : toutes ou aucune (les places prises sont rendues si l'une
+ * manque). Synchrone, sans attente entre contrôle et réservation.
+ * @param count Nombre de serveurs BlueGenji à interroger.
+ * @param now Instant de la demande (tests).
+ * @returns `true` si toutes les requêtes peuvent partir.
+ */
+export function takeGatewayHomeSearches(count: number, now: number = Date.now()): boolean {
+  for (let taken = 0; taken < count; taken++) {
+    if (!gatewayHomeLimiter.take(ALL_CALLERS, now).allowed) {
+      for (let i = 0; i < taken; i++) { gatewayHomeLimiter.refund(ALL_CALLERS, now); }
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Réserve une requête de membres vers un serveur partenaire.
  * @param now Instant de la demande (tests).
  * @returns `true` si la requête peut partir.
  */
-export function takeGatewaySearch(now?: number): boolean {
-  return gatewaySearchLimiter.take(ALL_CALLERS, now).allowed;
+export function takeGatewayPartnerSearch(now?: number): boolean {
+  return gatewayPartnerLimiter.take(ALL_CALLERS, now).allowed;
 }
+
+/** Budgets de passerelle d'une recherche par pseudo (`resolveDiscordHandle`). */
+export const GATEWAY_SEARCH_BUDGET = Object.freeze({
+  takeHome: (count: number) => takeGatewayHomeSearches(count),
+  takePartner: () => takeGatewayPartnerSearch(),
+});
 
 /**
  * Réserve l'envoi d'un code à `discordId` : une place du quota global, puis
@@ -122,5 +166,6 @@ export function resetAuthQuotas(): void {
   resolveLimiter = createRateLimiter(RESOLVE_PER_MINUTE, 60 * 1000);
   sendCodeLimiter = createRateLimiter(SEND_CODE_PER_ACCOUNT, SEND_CODE_WINDOW_MS);
   sendCodeGlobalLimiter = createRateLimiter(SEND_CODE_PER_MINUTE, 60 * 1000);
-  gatewaySearchLimiter = createRateLimiter(GATEWAY_SEARCHES_PER_MINUTE, 60 * 1000);
+  gatewayHomeLimiter = createRateLimiter(GATEWAY_HOME_SEARCHES_PER_MINUTE, 60 * 1000);
+  gatewayPartnerLimiter = createRateLimiter(GATEWAY_PARTNER_SEARCHES_PER_MINUTE, 60 * 1000);
 }

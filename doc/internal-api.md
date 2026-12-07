@@ -135,9 +135,14 @@ Au démarrage et à chaque nouvelle session Discord, le bot relit l'historique d
     par minute au plus). La borne utile est celle de la passerelle : chaque
     serveur interrogé coûte une requête de membres, et les recherches en
     envoient 90 par minute au plus (la passerelle en admet 120 par shard, tout
-    le bot confondu). Budget épuisé avant d'avoir interrogé tous les serveurs,
-    sans avoir trouvé le joueur : **503** `BOT_RESOLVE_BUSY`, jamais 404 — un
-    serveur non interrogé n'a rien constaté.
+    le bot confondu) : 60 vers les serveurs BlueGenji, 30 vers les
+    partenaires. Chaque recherche réserve **d'un coup** tous les serveurs
+    BlueGenji, que le joueur y soit ou non (sinon **503** `BOT_RESOLVE_BUSY`
+    sans rien interroger) : son coût ne dit pas si le tag est membre, et une
+    rafale de tags inventés, qui balaie les partenaires, n'épuise que leur
+    budget. Budget épuisé avant d'avoir interrogé tous les serveurs, sans avoir
+    trouvé le joueur : **503** `BOT_RESOLVE_BUSY`, jamais 404 — un serveur non
+    interrogé n'a rien constaté.
   - Retourne `{ "discordId": "...", "matchedBy": "id" | "tag" }`, ou 404
     (`DISCORD_USER_NOT_FOUND`) si aucun membre des serveurs du bot ne
     correspond. Seul le `username` est comparé : `globalName` et le surnom de

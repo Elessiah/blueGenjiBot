@@ -88,6 +88,22 @@ export class HandleResolutionTimeoutError extends Error {
 }
 
 /**
+ * Budgets de requêtes à la passerelle d'une recherche par pseudo.
+ *
+ * `takeHome` réserve **d'un coup** tous les serveurs BlueGenji (toutes les
+ * places ou aucune), avant toute requête : le coût ne dépend pas de la
+ * présence du joueur. `takePartner` réserve un serveur partenaire, au moment
+ * de l'interroger.
+ */
+export interface GatewaySearchBudget {
+  takeHome(count: number): boolean;
+  takePartner(): boolean;
+}
+
+/** Budget sans limite (tests, appels hors connexion). */
+const UNLIMITED_BUDGET: GatewaySearchBudget = Object.freeze({ takeHome: () => true, takePartner: () => true });
+
+/**
  * Le budget de requêtes à la passerelle manquait pour interroger tous les
  * serveurs, et aucun de ceux interrogés n'a rendu le joueur.
  *
@@ -346,8 +362,9 @@ const PRODUCTION_SEARCH_OPTIONS: Readonly<SearchOptions> = Object.freeze({
  * @param client Client Discord.
  * @param handle ID, `pseudo`, ou legacy `pseudo#1234` (préfixe `@` toléré).
  * @param options Délai total et parallélisme (défauts de production).
- * @param takeSearch Réserve une requête à la passerelle avant chaque serveur
- *   interrogé ; `false` : ce serveur n'est pas interrogé (budget épuisé).
+ * @param budget Budgets de la passerelle : les serveurs BlueGenji réservés
+ *   d'un coup avant toute requête (refus : `BOT_RESOLVE_BUSY` sans rien
+ *   interroger), chaque partenaire avant sa requête (refus : non interrogé).
  * @returns L'ID résolu, ou `null` si aucun membre ne correspond.
  * @throws {HandleResolutionTimeoutError} Des serveurs n'avaient pas répondu à l'échéance.
  * @throws {HandleResolutionBusyError} Des serveurs n'ont pas été interrogés, faute de budget.
@@ -356,18 +373,23 @@ export async function resolveDiscordHandle(
   client: Client,
   handle: string,
   options: SearchOptions = PRODUCTION_SEARCH_OPTIONS,
-  takeSearch: () => boolean = () => true,
+  budget: GatewaySearchBudget = UNLIMITED_BUDGET,
 ): Promise<HandleResolution | null> {
   const parsed = parseDiscordHandle(handle);
   if (!parsed) { return null; }
   if (parsed.kind === "id") { return { discordId: parsed.discordId, matchedBy: "id" }; }
 
   const guilds = [...client.guilds.cache.values()];
+  const waves = resolutionWaves(guilds, homeGuildIds(process.env));
+  const homes = new Set(waves[0]);
+  // Tous les serveurs BlueGenji d'un coup, trouvé ou non : le budget ne
+  // dépend pas du joueur cherché.
+  if (homes.size > 0 && !budget.takeHome(homes.size)) { throw new HandleResolutionBusyError(); }
   let skipped = false;
   const outcome = await searchInWaves(
-    resolutionWaves(guilds, homeGuildIds(process.env)),
+    waves,
     (guild, remainingMs) => {
-      if (!takeSearch()) {
+      if (!homes.has(guild) && !budget.takePartner()) {
         skipped = true;
         return Promise.resolve(null);
       }

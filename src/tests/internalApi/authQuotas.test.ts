@@ -5,9 +5,11 @@ import {
   SEND_CODE_PER_ACCOUNT,
   SEND_CODE_PER_MINUTE,
   SEND_CODE_WINDOW_MS,
-  GATEWAY_SEARCHES_PER_MINUTE,
+  GATEWAY_HOME_SEARCHES_PER_MINUTE,
+  GATEWAY_PARTNER_SEARCHES_PER_MINUTE,
   resetAuthQuotas,
-  takeGatewaySearch,
+  takeGatewayHomeSearches,
+  takeGatewayPartnerSearch,
   takeResolveSlot,
   takeSendCodeSlot,
   trackedSendCodeRecipients,
@@ -111,23 +113,43 @@ test("takeSendCodeSlot_refund_keepsGlobalPlaceTaken", () => {
   assert.equal(takeSendCodeSlot(recipient(SEND_CODE_PER_MINUTE), T0).allowed, false);
 });
 
-test("gatewaySearchBudget_belowShardBudget", () => {
-  assert.ok(GATEWAY_SEARCHES_PER_MINUTE < 120);
+test("gatewayBudgets_homePlusPartner_belowShardLimit", () => {
+  assert.ok(GATEWAY_HOME_SEARCHES_PER_MINUTE + GATEWAY_PARTNER_SEARCHES_PER_MINUTE < 120);
 });
 
-test("takeGatewaySearch_lastInMinute_allowed", () => {
-  for (let i = 0; i < GATEWAY_SEARCHES_PER_MINUTE - 1; i++) { takeGatewaySearch(T0); }
-  assert.equal(takeGatewaySearch(T0), true);
+test("takeGatewayHomeSearches_exactlyRemaining_allowed", () => {
+  takeGatewayHomeSearches(GATEWAY_HOME_SEARCHES_PER_MINUTE - 3, T0);
+  assert.equal(takeGatewayHomeSearches(3, T0), true);
 });
 
-test("takeGatewaySearch_onePastLimit_refused", () => {
-  for (let i = 0; i < GATEWAY_SEARCHES_PER_MINUTE; i++) { takeGatewaySearch(T0); }
-  assert.equal(takeGatewaySearch(T0), false);
+test("takeGatewayHomeSearches_oneShort_refusedAndRefundsTaken", () => {
+  takeGatewayHomeSearches(GATEWAY_HOME_SEARCHES_PER_MINUTE - 2, T0);
+  assert.equal(takeGatewayHomeSearches(3, T0), false);
+  // Toutes ou aucune : les deux places prises avant le refus sont rendues.
+  assert.equal(takeGatewayHomeSearches(2, T0), true);
 });
 
-test("takeGatewaySearch_afterMinute_allowedAgain", () => {
-  for (let i = 0; i < GATEWAY_SEARCHES_PER_MINUTE; i++) { takeGatewaySearch(T0); }
-  assert.equal(takeGatewaySearch(T0 + 60 * 1000), true);
+test("takeGatewayHomeSearches_afterMinute_allowedAgain", () => {
+  takeGatewayHomeSearches(GATEWAY_HOME_SEARCHES_PER_MINUTE, T0);
+  assert.equal(takeGatewayHomeSearches(1, T0 + 60 * 1000), true);
+});
+
+test("takeGatewayPartnerSearch_onePastLimit_refused", () => {
+  for (let i = 0; i < GATEWAY_PARTNER_SEARCHES_PER_MINUTE; i++) { takeGatewayPartnerSearch(T0); }
+  assert.equal(takeGatewayPartnerSearch(T0), false);
+});
+
+test("gatewayBudgets_partnerExhausted_homeUnaffected", () => {
+  for (let i = 0; i < GATEWAY_PARTNER_SEARCHES_PER_MINUTE; i++) { takeGatewayPartnerSearch(T0); }
+  assert.equal(takeGatewayHomeSearches(1, T0), true);
+});
+
+test("resetAuthQuotas_afterExhaustion_bothBudgetsRestored", () => {
+  takeGatewayHomeSearches(GATEWAY_HOME_SEARCHES_PER_MINUTE, T0);
+  for (let i = 0; i < GATEWAY_PARTNER_SEARCHES_PER_MINUTE; i++) { takeGatewayPartnerSearch(T0); }
+  resetAuthQuotas();
+  assert.equal(takeGatewayHomeSearches(1, T0), true);
+  assert.equal(takeGatewayPartnerSearch(T0), true);
 });
 
 test("takeSendCodeSlot_manyRecipients_trackedBoundedByGlobal", () => {
