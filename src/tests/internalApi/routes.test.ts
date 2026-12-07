@@ -27,20 +27,21 @@ process.env.PRESIDENT = "900000000000000002";
 process.env.INFO_SERV = "800000000000000001";
 process.env.INTERNAL_API_PORT = "0";
 process.env.INTERNAL_API_HOST = "127.0.0.1";
-process.env.INTERNAL_API_TOKEN = "jeton-de-test";
+process.env.INTERNAL_API_TOKEN = "jeton-de-test-0123456789abcdef0123456789abcdef0123456789abcdef01";
 process.env.GUILD_ID = "700000000000000001";
 process.env.CLIENT_ID = "600000000000000001";
 
 import { MessageFlags, type Client } from "discord.js";
 import { internalErrorThrottleKey, resetInternalErrorReports, resetLegacyLoginCodeWarning, shouldReportInternalError, startInternalApi, startupUnwrappedRoutes } from "../../internalApi.js";
 import { GATEWAY_PARTNER_SEARCHES_PER_MINUTE, MAX_HANDLE_LENGTH, RESOLVE_PER_MINUTE, SEND_CODE_PER_ACCOUNT, SEND_CODE_PER_MINUTE, resetAuthQuotas, takeGatewayPartnerSearches } from "../../internalApi/authQuotas.js";
+import { DM_RECIPIENTS_PER_WINDOW, MAX_FEED_STREAMS, ROUTE_LIMITS, acquireFeedStream, resetRouteQuotas, takeDmRecipients } from "../../internalApi/routeQuotas.js";
 import { getBddInstance, resetBddInstance } from "../../bdd/Bdd.js";
 import { recordEvent } from "../../feed/feedBus.js";
 import { readSiteVisitStats } from "../../siteVisits/siteVisits.js";
 import { RESOLVE_BUDGET_MS } from "../../notifications/resolveHandle.js";
 import { liveAnnouncementNonce, resetLiveLogThrottle } from "../../notifications/liveAnnouncement.js";
 
-const TOKEN = "jeton-de-test";
+const TOKEN = "jeton-de-test-0123456789abcdef0123456789abcdef0123456789abcdef01";
 const OWNER = process.env.OWNER_ID as string;
 const PRESIDENT = process.env.PRESIDENT as string;
 
@@ -225,8 +226,11 @@ test.beforeEach(() => {
   resetLiveLogThrottle();
   resetInternalErrorReports();
   resetAuthQuotas();
+  resetRouteQuotas();
   resetLegacyLoginCodeWarning();
   process.env.INTERNAL_API_TOKEN = TOKEN;
+  delete process.env.INTERNAL_API_ALLOW_NO_TOKEN;
+  delete process.env.SITE_INTERNAL_TOKEN;
   process.env.INTERNAL_API_HOST = "127.0.0.1";
   process.env.CLIENT_ID = "600000000000000001";
 });
@@ -324,10 +328,41 @@ test("auth : le bon jeton passe", async () => {
   assert.equal(res.status, 200);
 });
 
-test("auth : sans INTERNAL_API_TOKEN, la boucle locale passe sans jeton", async () => {
+test("authorize_absentTokenNoOptIn_returns503OnLoopback", async () => {
   delete process.env.INTERNAL_API_TOKEN;
   const res = await call("/internal/invite", { token: null });
+  assert.equal(res.status, 503);
+  assert.deepEqual(res.body, { error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
+});
+
+test("authorize_absentTokenOptIn_loopbackPasses", async () => {
+  delete process.env.INTERNAL_API_TOKEN;
+  process.env.INTERNAL_API_ALLOW_NO_TOKEN = "1";
+  const res = await call("/internal/invite", { token: null });
   assert.equal(res.status, 200);
+});
+
+test("authorize_shortToken_returns503", async () => {
+  process.env.INTERNAL_API_TOKEN = TOKEN.slice(0, 63);
+  const res = await call("/internal/invite", { token: TOKEN.slice(0, 63) });
+  assert.equal(res.status, 503);
+  assert.deepEqual(res.body, { error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
+});
+
+test("authorize_tokenEqualsSiteToken_returns503", async () => {
+  process.env.SITE_INTERNAL_TOKEN = TOKEN;
+  const res = await call("/internal/invite");
+  assert.equal(res.status, 503);
+  assert.deepEqual(res.body, { error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
+});
+
+test("limitInternalRoutes_overLimit_returns429RateLimitedWithRetryAfter", async () => {
+  const limit = ROUTE_LIMITS["POST /internal/announce/live"] ?? 0;
+  for (let i = 0; i < limit; i++) { await call("/internal/announce/live", { body: {} }); }
+  const res = await call("/internal/announce/live", { body: { message: "Alpha contre Beta", streamUrl: "https://www.twitch.tv/bluegenji" } });
+  assert.equal(res.status, 429);
+  assert.deepEqual(res.body, { error: "RATE_LIMITED" });
+  assert.ok(Number(res.headers.get("retry-after")) >= 1);
 });
 
 test("auth : sans INTERNAL_API_TOKEN, l'annonce @everyone est refusée même sur la boucle locale", async () => {
@@ -1243,6 +1278,15 @@ test("/internal/notify/dm : tout envoyé, aucun journal", async () => {
   assert.deepEqual(state.logs, []);
 });
 
+test("notifyDm_recipientBudgetExhausted_returns429AndSendsNothing", async () => {
+  state.homeMembers.set("555555555555555555", member("555555555555555555", "joueur"));
+  takeDmRecipients(DM_RECIPIENTS_PER_WINDOW);
+  const res = await call("/internal/notify/dm", { body: { message: "x", recipients: [{ discordId: "555555555555555555" }] } });
+  assert.equal(res.status, 429);
+  assert.deepEqual(res.body, { error: "RATE_LIMITED" });
+  assert.deepEqual(state.dms, []);
+});
+
 test("/internal/notify/dm : aucun serveur maison joignable, 503 HOME_GUILD_UNAVAILABLE", async (t) => {
   t.after(() => { process.env.GUILD_ID = HOME.id; });
   process.env.GUILD_ID = "999999999999999999";
@@ -1582,6 +1626,13 @@ test("/internal/feed/stream : Last-Event-ID ne rejoue que la suite", { timeout: 
   } finally {
     controller.abort();
   }
+});
+
+test("feedStream_atMaxStreams_returns429", async () => {
+  for (let i = 0; i < MAX_FEED_STREAMS; i++) { acquireFeedStream(); }
+  const res = await call("/internal/feed/stream");
+  assert.equal(res.status, 429);
+  assert.deepEqual(res.body, { error: "RATE_LIMITED" });
 });
 
 test("/internal/feed/stream : sans jeton, 401 avant toute ouverture de flux", async () => {

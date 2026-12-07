@@ -1,0 +1,113 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  DEFAULT_ROUTE_REQUESTS_PER_MINUTE,
+  DM_RECIPIENTS_PER_WINDOW,
+  DM_RECIPIENTS_WINDOW_MS,
+  INTERNAL_REQUESTS_PER_MINUTE,
+  MAX_FEED_STREAMS,
+  ROUTE_WINDOW_MS,
+  acquireFeedStream,
+  openFeedStreamCount,
+  resetRouteQuotas,
+  routeLimitFor,
+  routeQuotaKey,
+  takeDmRecipients,
+  takeRouteSlot,
+} from "../../internalApi/routeQuotas.js";
+
+/** Quotas propres du bot sur toutes les routes `/internal/*`. */
+
+const T0 = 5_000_000;
+const STATS = "GET /internal/stats";
+const DM = "POST /internal/notify/dm";
+
+/** Consomme `count` requêtes de `key` à l'instant `now`. */
+function useRoute(key: string, count: number, now: number): void {
+  for (let i = 0; i < count; i++) { takeRouteSlot(key, now); }
+}
+
+test.beforeEach(() => {
+  resetRouteQuotas();
+});
+
+test("routeQuotaKey_numericSegments_replacedByIdAndTrailingSlashDropped", () => {
+  assert.equal(routeQuotaKey("post", "/internal/voice/channels/123456789012345678/release/"), "POST /internal/voice/channels/:id/release");
+});
+
+test("routeLimitFor_listedRoute_returnsOwnLimit", () => {
+  assert.equal(routeLimitFor(DM), 120);
+});
+
+test("routeLimitFor_unlistedRoute_returnsDefault", () => {
+  assert.equal(routeLimitFor(STATS), DEFAULT_ROUTE_REQUESTS_PER_MINUTE);
+});
+
+test("takeRouteSlot_lastPlaceOfRoute_allowed", () => {
+  useRoute(STATS, DEFAULT_ROUTE_REQUESTS_PER_MINUTE - 1, T0);
+  assert.deepEqual(takeRouteSlot(STATS, T0), { allowed: true });
+});
+
+test("takeRouteSlot_routeLimitReached_refusedWithRetryAfter", () => {
+  useRoute(STATS, DEFAULT_ROUTE_REQUESTS_PER_MINUTE, T0);
+  const verdict = takeRouteSlot(STATS, T0);
+  assert.equal(verdict.allowed, false);
+  assert.ok(!verdict.allowed && verdict.retryAfterMs > 0);
+});
+
+test("takeRouteSlot_routeLimitReached_otherRouteStillAllowed", () => {
+  useRoute(DM, 120, T0);
+  assert.equal(takeRouteSlot(DM, T0).allowed, false);
+  assert.equal(takeRouteSlot(STATS, T0).allowed, true);
+});
+
+test("takeRouteSlot_globalLimitReached_refusedOnAnyRoute", () => {
+  for (let i = 0; i < INTERNAL_REQUESTS_PER_MINUTE; i++) { takeRouteSlot(`GET /internal/route-${i % 10}`, T0); }
+  assert.equal(takeRouteSlot("GET /internal/health", T0).allowed, false);
+});
+
+test("takeRouteSlot_routeRefused_globalSlotRefunded", () => {
+  useRoute(DM, 120, T0);
+  // Les refus de la route ne prennent rien au quota global.
+  useRoute(DM, INTERNAL_REQUESTS_PER_MINUTE, T0);
+  assert.equal(takeRouteSlot(STATS, T0).allowed, true);
+});
+
+test("takeRouteSlot_windowElapsed_allowedAgain", () => {
+  useRoute(DM, 120, T0);
+  assert.equal(takeRouteSlot(DM, T0 + ROUTE_WINDOW_MS).allowed, true);
+});
+
+test("takeDmRecipients_wholeBudget_allowed", () => {
+  assert.equal(takeDmRecipients(DM_RECIPIENTS_PER_WINDOW, T0), true);
+});
+
+test("takeDmRecipients_overBudget_refusedWholeBatch", () => {
+  takeDmRecipients(DM_RECIPIENTS_PER_WINDOW - 50, T0);
+  assert.equal(takeDmRecipients(51, T0), false);
+  assert.equal(takeDmRecipients(50, T0), true);
+});
+
+test("takeDmRecipients_windowElapsed_allowedAgain", () => {
+  takeDmRecipients(DM_RECIPIENTS_PER_WINDOW, T0);
+  assert.equal(takeDmRecipients(100, T0 + DM_RECIPIENTS_WINDOW_MS), true);
+});
+
+test("acquireFeedStream_belowMax_returnsRelease", () => {
+  const release = acquireFeedStream();
+  assert.equal(typeof release, "function");
+  assert.equal(openFeedStreamCount(), 1);
+});
+
+test("acquireFeedStream_atMax_returnsNull", () => {
+  for (let i = 0; i < MAX_FEED_STREAMS; i++) { acquireFeedStream(); }
+  assert.equal(acquireFeedStream(), null);
+});
+
+test("acquireFeedStream_releaseTwice_countDecrementsOnce", () => {
+  acquireFeedStream();
+  const release = acquireFeedStream();
+  release?.();
+  release?.();
+  assert.equal(openFeedStreamCount(), 1);
+});

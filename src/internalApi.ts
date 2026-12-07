@@ -47,6 +47,7 @@ import { MESSAGE_RETENTION_DAYS } from "./privacy/retentionPeriods.js";
 import { formatNotify, parseNotify, sendOwnerDm } from "./internalApi/sancturai.js";
 import { registerVoiceRoutes } from "./voice/voiceRoutes.js";
 import { GATEWAY_SEARCH_BUDGET, MAX_HANDLE_LENGTH, takeResolveSlot, takeSendCodeSlot } from "./internalApi/authQuotas.js";
+import { acquireFeedStream, limitInternalRoutes, refuseRateLimited, takeDmRecipients, DM_RECIPIENTS_WINDOW_MS } from "./internalApi/routeQuotas.js";
 import {
   announceLive,
   isLiveIssueFinal,
@@ -72,8 +73,20 @@ import {
 const MESSAGE_WINDOW_DAYS = MESSAGE_RETENTION_DAYS;
 const MESSAGE_WINDOW_SQL = `date >= datetime('now', '-${MESSAGE_WINDOW_DAYS} day')`;
 
-/** État d'`INTERNAL_API_TOKEN` : absent, défini mais vide (espaces seulement), ou sa valeur. */
-export type InternalApiTokenState = { state: "absent" } | { state: "blank" } | { state: "set"; value: string };
+/** Longueur minimale d'`INTERNAL_API_TOKEN` (256 bits en hexadécimal, `openssl rand -hex 32`), celle que le site exige de ses jetons internes. */
+export const INTERNAL_API_TOKEN_MIN_LENGTH = 64;
+
+/**
+ * État d'`INTERNAL_API_TOKEN` : absent, défini mais vide (espaces seulement),
+ * trop faible (`short` : moins de {@link INTERNAL_API_TOKEN_MIN_LENGTH}
+ * caractères ; `shared` : égal à `SITE_INTERNAL_TOKEN`, le jeton de l'autre
+ * sens), ou sa valeur.
+ */
+export type InternalApiTokenState =
+  | { state: "absent" }
+  | { state: "blank" }
+  | { state: "weak"; reason: "short" | "shared"; length: number }
+  | { state: "set"; value: string };
 
 /**
  * Lit `INTERNAL_API_TOKEN` **une seule façon** pour toutes les routes, sans
@@ -81,25 +94,46 @@ export type InternalApiTokenState = { state: "absent" } | { state: "blank" } | {
  * retour à la ligne collé dans le `.env` ne doit pas tout refuser. Une valeur
  * faite d'espaces seulement n'est **pas** une absence : c'est une
  * configuration ratée, refusée partout (503) — prise pour une absence, elle
- * ouvrait l'API sans jeton sur la boucle locale.
+ * ouvrait l'API sans jeton sur la boucle locale. Un jeton trop court se
+ * devine par essais en masse (le bot ne verrouille rien après des essais
+ * ratés), un jeton égal à `SITE_INTERNAL_TOKEN` ferait d'une fuite d'un sens
+ * une fuite des deux : refusés partout aussi (503).
+ * @param env Environnement lu (tests).
  * @returns L'état de la variable.
  */
-export function internalApiToken(): InternalApiTokenState {
-  const raw = process.env.INTERNAL_API_TOKEN;
+export function internalApiToken(env: NodeJS.ProcessEnv = process.env): InternalApiTokenState {
+  const raw = env.INTERNAL_API_TOKEN;
   if (raw === undefined || raw === "") { return { state: "absent" }; }
   const value = raw.trim();
-  return value === "" ? { state: "blank" } : { state: "set", value };
+  if (value === "") { return { state: "blank" }; }
+  if (value.length < INTERNAL_API_TOKEN_MIN_LENGTH) { return { state: "weak", reason: "short", length: value.length }; }
+  if (value === env.SITE_INTERNAL_TOKEN?.trim()) { return { state: "weak", reason: "shared", length: value.length }; }
+  return { state: "set", value };
+}
+
+/**
+ * `true` quand l'absence d'`INTERNAL_API_TOKEN` est **explicitement** permise :
+ * `INTERNAL_API_ALLOW_NO_TOKEN=1`, hors `NODE_ENV=production`, sur la boucle
+ * locale seulement. Sans ce choix, une absence refuse tout (503) : l'oubli
+ * d'une variable ne doit jamais ouvrir l'API — même en boucle locale, où un
+ * autre processus de la machine ou une requête forgée par le site
+ * (SSRF) suffirait à faire écrire le bot à n'importe qui.
+ * @param host Interface d'écoute (`INTERNAL_API_HOST`).
+ * @param env Environnement lu (tests).
+ */
+export function internalApiNoTokenAllowed(host: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.INTERNAL_API_ALLOW_NO_TOKEN?.trim() === "1"
+    && env.NODE_ENV?.trim() !== "production"
+    && isLoopbackHost(host);
 }
 
 /**
  * Verifie le header `x-internal-token` avant de laisser passer une requete `/internal/*`.
  *
- * Sans `INTERNAL_API_TOKEN`, la verification reste desactivee tant que le
- * serveur n'ecoute que la boucle locale : c'est le confort du dev local, ou
- * seule la machine elle-meme peut ouvrir la connexion. Des que
- * `INTERNAL_API_HOST` designe une autre interface, la meme tolerance devient
- * une API ouverte sur le reseau — l'oubli d'une variable d'environnement ne
- * doit pas suffire a la publier, donc tout est refuse.
+ * **Échoue fermé** : jeton absent, vide ou trop faible ({@link internalApiToken}),
+ * toutes les routes répondent 503 `INTERNAL_API_TOKEN_NOT_CONFIGURED`. Seule
+ * exception, le développement local qui l'a demandé
+ * ({@link internalApiNoTokenAllowed}) : jeton absent, la boucle locale passe.
  *
  * @param req Requete Express entrante.
  * @param res Reponse Express.
@@ -107,16 +141,12 @@ export function internalApiToken(): InternalApiTokenState {
  */
 function authorize(req: Request, res: Response, next: NextFunction): void {
   const token = internalApiToken();
-  if (token.state === "blank") {
-    res.status(503).json({ error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
+  if (token.state === "absent" && internalApiNoTokenAllowed(process.env.INTERNAL_API_HOST)) {
+    next();
     return;
   }
-  if (token.state === "absent") {
-    if (!isLoopbackHost(process.env.INTERNAL_API_HOST)) {
-      res.status(503).json({ error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
-      return;
-    }
-    next();
+  if (token.state !== "set") {
+    res.status(503).json({ error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
     return;
   }
 
@@ -147,7 +177,7 @@ function readPackageInfo(): { version: string; buildHash: string; buildDate: str
     const pkg = JSON.parse(pkgRaw) as { version?: string };
     const stat = fs.statSync(pkgPath);
     const version = pkg.version ?? "0.0.0";
-    const buildHash = createHash("sha1").update(pkgRaw + stat.mtimeMs.toString()).digest("hex").slice(0, 7);
+    const buildHash = createHash("sha256").update(pkgRaw + stat.mtimeMs.toString()).digest("hex").slice(0, 7);
     return { version, buildHash, buildDate: new Date(stat.mtimeMs).toISOString() };
   } catch {
     return { version: "0.0.0", buildHash: "unknown", buildDate: new Date(0).toISOString() };
@@ -227,44 +257,48 @@ export function isDiscordScope(scope: unknown): boolean {
   return typeof first === "string" && first.trim().toLowerCase() === "discord";
 }
 
-/** Longueur minimale attendue d'`INTERNAL_API_TOKEN`, celle que le site exige de sa copie. */
-export const INTERNAL_API_TOKEN_MIN_LENGTH = 64;
-
 /**
- * Avertissement de démarrage sur la force d'`INTERNAL_API_TOKEN` (jamais sa
- * valeur) : un jeton court se devine, et le bot n'a pas de verrouillage après
- * des essais ratés. Ne bloque rien — le site audite déjà sa copie
- * (`BOT_INTERNAL_TOKEN`) — mais se lit dans pm2.
- * @param token Valeur brute de la variable.
- * @param host Interface d'écoute (`INTERNAL_API_HOST`) : sans jeton, la boucle
- *   locale laisse tout passer, une autre interface refuse tout.
- * @returns La ligne à journaliser, ou `null` si le jeton est assez long. Une
- *   absence est signalée (l'API est alors ouverte sur la boucle locale), une
- *   valeur faite d'espaces seulement aussi : `authorize` la refuse partout.
+ * Ligne de démarrage sur `INTERNAL_API_TOKEN` (jamais sa valeur), pour pm2.
+ * @param state État du jeton ({@link internalApiToken}).
+ * @param host Interface d'écoute (`INTERNAL_API_HOST`).
+ * @param env Environnement lu (tests).
+ * @returns La ligne à journaliser, ou `null` si le jeton est utilisable.
  */
-export function internalApiTokenWarning(token: string | undefined, host: string | undefined = undefined): string | null {
-  if (token !== undefined && token !== "" && token.trim() === "") {
-    return "INTERNAL_API_TOKEN : défini mais vide (espaces seulement), toutes les routes internes sont refusées (503).";
+export function internalApiTokenWarning(
+  state: InternalApiTokenState,
+  host: string | undefined = undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  switch (state.state) {
+    case "set":
+      return null;
+    case "blank":
+      return "INTERNAL_API_TOKEN : défini mais vide (espaces seulement), toutes les routes internes sont refusées (503).";
+    case "weak":
+      return state.reason === "short"
+        ? `INTERNAL_API_TOKEN : ${state.length} caractères, ${INTERNAL_API_TOKEN_MIN_LENGTH} au moins exigés (openssl rand -hex 32) : toutes les routes internes sont refusées (503).`
+        : "INTERNAL_API_TOKEN : égal à SITE_INTERNAL_TOKEN, chaque sens doit avoir son jeton : toutes les routes internes sont refusées (503).";
+    case "absent":
+      return internalApiNoTokenAllowed(host, env)
+        ? "INTERNAL_API_TOKEN absent : API interne ouverte sans jeton sur la boucle locale (INTERNAL_API_ALLOW_NO_TOKEN=1, développement seulement)."
+        : "INTERNAL_API_TOKEN absent : toutes les routes internes sont refusées (503).";
   }
-  if (token === undefined || token === "") {
-    return isLoopbackHost(host)
-      ? "INTERNAL_API_TOKEN absent : API interne ouverte sans jeton sur la boucle locale (développement seulement ; en production, le définir)."
-      : "INTERNAL_API_TOKEN absent : interface non locale, toutes les routes internes sont refusées (503).";
-  }
-  const value = token.trim();
-  if (value.length >= INTERNAL_API_TOKEN_MIN_LENGTH) { return null; }
-  return `INTERNAL_API_TOKEN : ${value.length} caractères, ${INTERNAL_API_TOKEN_MIN_LENGTH} au moins attendus (openssl rand -hex 32).`;
 }
 
 /**
- * `true` quand l'état du jeton refuse toutes les routes internes : valeur
- * faite d'espaces seulement, ou absence sur une interface autre que la boucle
- * locale. Le démarrage en fait une alerte au salon de logs.
- * @param state État d'`INTERNAL_API_TOKEN` (`internalApiToken`).
+ * `true` quand l'état du jeton refuse toutes les routes internes : le
+ * démarrage en fait une alerte au salon de logs (pm2 seul ne se lit pas à temps).
+ * @param state État d'`INTERNAL_API_TOKEN` ({@link internalApiToken}).
  * @param host Interface d'écoute (`INTERNAL_API_HOST`).
+ * @param env Environnement lu (tests).
  */
-export function internalApiTokenCutsSite(state: InternalApiTokenState["state"], host: string | undefined): boolean {
-  return state === "blank" || (state === "absent" && !isLoopbackHost(host));
+export function internalApiTokenCutsSite(
+  state: InternalApiTokenState["state"],
+  host: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (state === "set") { return false; }
+  return !(state === "absent" && internalApiNoTokenAllowed(host, env));
 }
 
 /** Ligne pm2 d'un code à 6 chiffres reçu, au plus une par heure. */
@@ -381,9 +415,20 @@ export function startInternalApi(client: Client) {
   // Garde avant la lecture du corps, et corps lu sous `/internal` seulement : un corps
   // envoyé sans jeton, ou hors de l'API, n'est jamais analysé. Toute route qui lit
   // `req.body` doit donc vivre sous `/internal` (ailleurs, `req.body` reste vide).
-  app.use("/internal", authorize, express.json());
+  // Quota par route entre les deux (`internalApi/routeQuotas.ts`) : une requête
+  // refusée (429 `RATE_LIMITED`) n'est pas analysée non plus.
+  app.use("/internal", authorize, limitInternalRoutes, express.json());
 
   app.get("/internal/feed/stream", asyncRoute(async (req: Request, res: Response) => {
+    // Flux ouverts en même temps, bornés : chacun tient une socket et un abonné.
+    const releaseStream = acquireFeedStream();
+    if (!releaseStream) {
+      refuseRateLimited(res, 1000);
+      return;
+    }
+    // Rendue à la fermeture de la connexion, quelle qu'en soit la cause (y
+    // compris un échec avant l'abonnement).
+    res.on("close", releaseStream);
     try {
       res.setHeader("Content-Type", "text/event-stream");
       res.setHeader("Cache-Control", "no-cache, no-transform");
@@ -762,6 +807,12 @@ export function startInternalApi(client: Client) {
     const request = parseDirectMessageRequest(req.body);
     if (!request) {
       res.status(400).json({ error: "INVALID_NOTIFICATION_PAYLOAD" });
+      return;
+    }
+    // Destinataires bornés par fenêtre, tous appels confondus : un lot entier
+    // ou rien (aucun message n'est parti, le site peut réessayer).
+    if (!takeDmRecipients(request.recipients.length)) {
+      refuseRateLimited(res, DM_RECIPIENTS_WINDOW_MS);
       return;
     }
 
@@ -1182,11 +1233,12 @@ export function startInternalApi(client: Client) {
 
   const port = Number(process.env.INTERNAL_API_PORT || 4400);
   const host = process.env.INTERNAL_API_HOST || "127.0.0.1";
-  const tokenWarning = internalApiTokenWarning(process.env.INTERNAL_API_TOKEN, host);
+  const tokenState = internalApiToken();
+  const tokenWarning = internalApiTokenWarning(tokenState, host);
   if (tokenWarning) { console.warn(`[internalApi] ${tokenWarning}`); }
-  // Un jeton vide, ou absent hors boucle locale, coupe le site du bot (503
+  // Un jeton absent, vide ou trop faible coupe le site du bot (503
   // partout) : une alerte qui notifie, pm2 seul ne se lit pas à temps.
-  if (internalApiTokenCutsSite(internalApiToken().state, host)) { void sendAlert(client, `Internal API : ${tokenWarning}`); }
+  if (internalApiTokenCutsSite(tokenState.state, host)) { void sendAlert(client, `Internal API : ${tokenWarning}`); }
 
   const server = app.listen(port, host, () => {
     console.log(`Internal API listening on http://${host}:${port}`);

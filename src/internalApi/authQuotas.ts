@@ -107,14 +107,14 @@ let gatewayHomeLimiter: RateLimiter = createRateLimiter(GATEWAY_HOME_SEARCHES_PE
  * `count` places d'un coup, ou aucune. Une demande plus grosse que la capacité
  * passe quand la fenêtre est vide (et l'occupe alors entière).
  */
-interface BulkWindowBudget { take(count: number, now: number): boolean }
+export interface BulkWindowBudget { take(count: number, now: number): boolean }
 
 /**
  * @param capacity Places par fenêtre.
  * @param windowMs Durée de la fenêtre glissante (ms).
  * @returns Un budget vide.
  */
-function createBulkWindowBudget(capacity: number, windowMs: number): BulkWindowBudget {
+export function createBulkWindowBudget(capacity: number, windowMs: number): BulkWindowBudget {
   // Une date par place prise : au plus `max(capacity, count)`. Filtrées une à
   // une, sans supposer l'ordre ; une date « à venir » (horloge reculée depuis)
   // est oubliée, sans quoi la fenêtre resterait pleine aussi longtemps que le recul.

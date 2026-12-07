@@ -6,13 +6,16 @@ Le bot expose maintenant une API interne (Express) pour l'application Next.js.
 
 - `INTERNAL_API_HOST` (défaut: `127.0.0.1`)
 - `INTERNAL_API_PORT` (défaut: `4400`)
-- `INTERNAL_API_TOKEN` (optionnel mais recommandé)
+- `INTERNAL_API_TOKEN` (obligatoire : 64 caractères au moins, `openssl rand -hex 32`)
+- `INTERNAL_API_ALLOW_NO_TOKEN` (développement seulement, voir plus bas)
 
-Si `INTERNAL_API_TOKEN` est défini, chaque requête doit envoyer l'en-tête:
+Chaque requête doit envoyer l'en-tête:
 
 - `x-internal-token: <INTERNAL_API_TOKEN>`
 
-La valeur est lue sans espaces autour, de la même façon par toutes les routes. Une valeur faite d'espaces seulement n'est pas une absence : toutes les routes internes répondent alors **503** `INTERNAL_API_TOKEN_NOT_CONFIGURED`, et le démarrage l'écrit dans pm2 et l'envoie en alerte au salon de logs. Une absence (variable non définie ou `INTERNAL_API_TOKEN=` sans valeur) ouvre l'API sans jeton sur la boucle locale (développement) : le démarrage l'écrit aussi dans pm2. Sur une autre interface (`INTERNAL_API_HOST`), une absence refuse toutes les routes internes (**503**) : le démarrage l'écrit dans pm2 et l'envoie aussi en alerte au salon de logs.
+La valeur est lue sans espaces autour, de la même façon par toutes les routes. L'API **échoue fermée** : jeton absent, fait d'espaces seulement, de moins de 64 caractères (256 bits en hexadécimal ; il se devinerait par essais en masse) ou égal à `SITE_INTERNAL_TOKEN` (chaque sens a son secret), toutes les routes internes répondent **503** `INTERNAL_API_TOKEN_NOT_CONFIGURED`, et le démarrage l'écrit dans pm2 (jamais la valeur, seulement sa longueur) et l'envoie en alerte au salon de logs. Seule exception, le développement local qui le demande : `INTERNAL_API_ALLOW_NO_TOKEN=1`, hors `NODE_ENV=production` et sur la boucle locale seulement, laisse passer les requêtes sans jeton quand `INTERNAL_API_TOKEN` est absent (ligne pm2 au démarrage) ; `POST /internal/announce/live` et `POST /internal/sancturai/notify` exigent le jeton même alors.
+
+**Quotas propres du bot** (défense en profondeur, en mémoire, au-dessus de ce que le site demande en temps normal) : 600 requêtes par minute et par route (méthode et chemin, identifiants ramenés à `:id`), 3 000 toutes routes confondues ; bornes plus serrées pour les routes qui font écrire le bot à des personnes — `POST /internal/notify/dm` 120 appels par minute **et** 3 000 destinataires par dix minutes (un lot entier ou rien), `notify/referees`, `notify/leadership` et `sancturai/notify` 60 par minute, `announce/live` 30 par minute ; 64 flux `GET /internal/feed/stream` ouverts en même temps. Au-delà : **429** `RATE_LIMITED` avec `Retry-After` (secondes), vérifié après le jeton et avant la lecture du corps. Les quotas de la connexion par code (`BOT_RESOLVE_BUSY`, `TOO_MANY_CODE_REQUESTS`, plus serrés) gardent leurs codes. Le site traite tout refus comme un bot occupé (meilleur effort, coupe-circuit).
 
 ## Appels du bot vers le site (deux exceptions)
 
