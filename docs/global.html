@@ -1024,7 +1024,7 @@ salon, lui, reçoit le français seul (`DEFAULT_ADHESION_MESSAGE`).
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line87">line 87</a>
+        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line92">line 92</a>
     </li></ul></dd>
     
 
@@ -6738,8 +6738,9 @@ ce budget** ne dépend pas du joueur cherché. Capacité réelle : soixante
 divisé par le nombre de serveurs BlueGenji (trente recherches par minute
 avec les deux serveurs de l'association), bien sous ce que la file du site
 peut demander (128) — une rafale de tags, inventés ou non, au-delà se voit
-refuser `BOT_RESOLVE_BUSY` le reste de la minute, pour tous ; l'identifiant
-numérique et le bouton Discord, qui ne cherchent rien, restent ouverts. Facturés serveur par serveur sur un budget
+refuser `BOT_RESOLVE_BUSY` le reste de la minute, pour tous ; le bouton
+Discord, et l'identifiant numérique tant que le quota de
+<a href="global.html#RESOLVE_PER_MINUTE">RESOLVE_PER_MINUTE</a> appels n'est pas atteint, restent ouverts. Facturés serveur par serveur sur un budget
 commun, un tag inconnu (tous les serveurs) coûtait bien plus qu'un membre
 (un seul) : qui épuisait le budget à quelques places près lisait au message
 reçu, ou non, par son propre compte si le tag essayé juste avant était
@@ -6782,7 +6783,7 @@ réseau, fermait la connexion par tag à tout le site.
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line63">line 63</a>
+        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line64">line 64</a>
     </li></ul></dd>
     
 
@@ -6816,8 +6817,12 @@ ou aucune, <a href="global.html#takeGatewayPartnerSearches">takeGatewayPartnerSe
 serveur laissait une seule recherche, le bot étant dans plus de trente
 partenaires, vider le budget à mi-chemin — un joueur des seuls derniers
 partenaires n'était jamais trouvé, un tag inconnu jamais « introuvable ».
-Plus de partenaires que le budget : la recherche passe quand la minute est
-vide (une seule par minute), plutôt que jamais.
+Capacité : trente divisé par le nombre de partenaires recherches par minute
+(une seule dès seize partenaires). Plus de partenaires que le budget : la
+recherche passe quand la minute est vide, plutôt que jamais — et envoie
+alors, cette minute-là, une requête par partenaire qu'elle atteint avant son
+échéance, au-delà des trente (discord.js met en file ce qui dépasse la
+limite de la passerelle).
 </div>
 
 
@@ -6855,7 +6860,7 @@ vide (une seule par minute), plutôt que jamais.
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line78">line 78</a>
+        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line83">line 83</a>
     </li></ul></dd>
     
 
@@ -6917,7 +6922,7 @@ vide (une seule par minute), plutôt que jamais.
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line157">line 157</a>
+        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line162">line 162</a>
     </li></ul></dd>
     
 
@@ -10507,7 +10512,7 @@ passerelle, qui couperait la session du bot pour tout le reste.
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line85">line 85</a>
+        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line90">line 90</a>
     </li></ul></dd>
     
 
@@ -38193,7 +38198,7 @@ supprimé).
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line97">line 97</a>
+        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line102">line 102</a>
     </li></ul></dd>
     
 
@@ -91782,7 +91787,7 @@ branché, rien n'est fait ; un échec n'est que journalisé (pm2).
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line198">line 198</a>
+        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line203">line 203</a>
     </li></ul></dd>
     
 
@@ -110783,7 +110788,7 @@ manque). Synchrone, sans attente entre contrôle et réservation.
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line134">line 134</a>
+        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line139">line 139</a>
     </li></ul></dd>
     
 
@@ -110945,7 +110950,7 @@ seulement quand la minute est vide.
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line153">line 153</a>
+        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line158">line 158</a>
     </li></ul></dd>
     
 
@@ -111087,7 +111092,7 @@ seulement quand la minute est vide.
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line123">line 123</a>
+        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line128">line 128</a>
     </li></ul></dd>
     
 
@@ -111249,7 +111254,7 @@ Synchrone : contrôle et réservation sans attente entre les deux.
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line173">line 173</a>
+        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line178">line 178</a>
     </li></ul></dd>
     
 
@@ -112705,7 +112710,7 @@ déplacé la ligne — elle tient le verrou de la clé, que l'appelant attend al
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line194">line 194</a>
+        <a href="internalApi_authQuotas.js.html">internalApi/authQuotas.js</a>, <a href="internalApi_authQuotas.js.html#line199">line 199</a>
     </li></ul></dd>
     
 
@@ -116487,7 +116492,7 @@ reçoit tout de même une réponse au lieu de laisser le site attendre. Appelé 
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc/jsdoc">JSDoc 4.0.5</a> on Mon Dec 07 2026 19:50:41 GMT+0100 (heure normale d’Europe centrale)
+    Documentation generated by <a href="https://github.com/jsdoc/jsdoc">JSDoc 4.0.5</a> on Mon Dec 07 2026 20:19:42 GMT+0100 (heure normale d’Europe centrale)
 </footer>
 
 <script> prettyPrint(); </script>
