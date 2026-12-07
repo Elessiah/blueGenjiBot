@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { Collection } from "discord.js";
 import type { Client } from "discord.js";
 import {
+  HandleResolutionBusyError,
   HandleResolutionTimeoutError,
   resolutionWaves,
   resolveDiscordHandle,
@@ -441,4 +442,37 @@ test("resolveDiscordHandle borne chaque recherche au-dela du delai total, jamais
     assert.ok(time > 1_000 && time <= 1_300, `time = ${time}`);
     assert.equal(calls[0]?.options.query, "fantome");
     assert.equal(calls[0]?.options.limit, 100);
+  }));
+
+test("resolveDiscordHandle_budgetRefusedForAllGuilds_throwsBusyWithoutQuerying", () =>
+  withHomes(async () => {
+    const calls: FetchCall[] = [];
+    const client = fakeClient({ [GENJI]: {}, [PARTNER_A]: {} }, calls);
+    await assert.rejects(resolveDiscordHandle(client, "fantome", FAST, () => false), HandleResolutionBusyError);
+    assert.equal(calls.length, 0);
+  }));
+
+test("resolveDiscordHandle_budgetRefusedForSomeAndNotFound_throwsBusy", () =>
+  withHomes(async () => {
+    let budget = 1;
+    const client = fakeClient({ [GENJI]: {}, [PARTNER_A]: {} });
+    await assert.rejects(resolveDiscordHandle(client, "fantome", FAST, () => budget-- > 0), HandleResolutionBusyError);
+  }));
+
+test("resolveDiscordHandle_budgetRefusedForSomeButFoundInQueried_returnsId", () =>
+  withHomes(async () => {
+    let budget = 1;
+    const client = fakeClient({ [GENJI]: { members: [member("555555555555555555", "joueur")] }, [PARTNER_A]: {} });
+    assert.deepEqual(await resolveDiscordHandle(client, "joueur", FAST, () => budget-- > 0), {
+      discordId: "555555555555555555",
+      matchedBy: "tag",
+    });
+  }));
+
+test("resolveDiscordHandle_numericId_takesNoBudget", () =>
+  withHomes(async () => {
+    let taken = 0;
+    const client = fakeClient({ [GENJI]: {} });
+    await resolveDiscordHandle(client, "123456789012345678", FAST, () => { taken++; return true; });
+    assert.equal(taken, 0);
   }));

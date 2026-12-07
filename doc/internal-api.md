@@ -12,7 +12,7 @@ Si `INTERNAL_API_TOKEN` est défini, chaque requête doit envoyer l'en-tête:
 
 - `x-internal-token: <INTERNAL_API_TOKEN>`
 
-La valeur est lue sans espaces autour, de la même façon par toutes les routes. Une valeur faite d'espaces seulement n'est pas une absence : toutes les routes internes répondent alors **503** `INTERNAL_API_TOKEN_NOT_CONFIGURED`, et le démarrage l'écrit dans pm2.
+La valeur est lue sans espaces autour, de la même façon par toutes les routes. Une valeur faite d'espaces seulement n'est pas une absence : toutes les routes internes répondent alors **503** `INTERNAL_API_TOKEN_NOT_CONFIGURED`, et le démarrage l'écrit dans pm2 et l'envoie en alerte au salon de logs. Une absence (variable non définie ou `INTERNAL_API_TOKEN=` sans valeur) ouvre l'API sans jeton sur la boucle locale (développement) : le démarrage l'écrit aussi dans pm2.
 
 ## Appels du bot vers le site (deux exceptions)
 
@@ -69,7 +69,10 @@ Au démarrage et à chaque nouvelle session Discord, le bot relit l'historique d
     puis 10 codes par destinataire et par quart d'heure, au-delà **429**
     `TOO_MANY_CODE_REQUESTS` (en mémoire, rien n'est écrit ; le quota global
     borne aussi le nombre de destinataires suivis). Un message privé qui
-    n'est pas parti (`DISCORD_DM_FAILED`) rend ses places.
+    n'est pas parti (`DISCORD_DM_FAILED`) rend sa place **du destinataire** ;
+    celle du quota global reste prise, car elle compte les appels à Discord
+    (des échecs en boucle useraient le budget de requêtes invalides du bot).
+    Le code à 6 chiffres n'est signalé que pour un envoi admis par le quota.
   - Envoie un DM Discord avec ce code, **rédigé par le bot**.
     `purpose` en dit l'objet : `"login"` (défaut, et toute autre valeur) pour
     la connexion au site par Discord ; `"handle"` pour la certification ou le
@@ -128,9 +131,13 @@ Au démarrage et à chaque nouvelle session Discord, le bot relit l'historique d
     taille admise par la passerelle, qui couperait la session du bot.
   - Quota propre du bot : 300 recherches par minute, tous appelants
     confondus, au-delà **503** `BOT_RESOLVE_BUSY` (chaque recherche balaie les
-    serveurs et use le budget d'envois de la passerelle, relais compris).
-    Au-dessus de ce que le site peut demander (sa file en lance 128 par minute
-    au plus) : un visiteur anonyme ne l'épuise pas pour tous.
+    serveurs). Au-dessus de ce que le site peut demander (sa file en lance 128
+    par minute au plus). La borne utile est celle de la passerelle : chaque
+    serveur interrogé coûte une requête de membres, et les recherches en
+    envoient 90 par minute au plus (la passerelle en admet 120 par shard, tout
+    le bot confondu). Budget épuisé avant d'avoir interrogé tous les serveurs,
+    sans avoir trouvé le joueur : **503** `BOT_RESOLVE_BUSY`, jamais 404 — un
+    serveur non interrogé n'a rien constaté.
   - Retourne `{ "discordId": "...", "matchedBy": "id" | "tag" }`, ou 404
     (`DISCORD_USER_NOT_FOUND`) si aucun membre des serveurs du bot ne
     correspond. Seul le `username` est comparé : `globalName` et le surnom de

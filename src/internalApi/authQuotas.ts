@@ -17,10 +17,9 @@ import { createRateLimiter, type RateLimiter } from "../check/rateLimit.js";
  * Recherches par pseudo, tous appelants confondus, par minute. Au-dessus de
  * ce que le site peut demander : sa file d'émission des codes en lance 128 par
  * minute au plus (16 places tenues 7,5 s), plus les certifications de tag des
- * comptes connectés. Plus bas, un seul visiteur anonyme qui enchaîne des tags
- * inventés (le site en laisse passer douze par minute et par réseau)
- * épuiserait ce quota pour tous les joueurs. Il ne borne que l'appelant
- * défaillant ou le jeton fuité.
+ * comptes connectés. Ce n'est pas la borne utile de la passerelle : une
+ * recherche y coûte une requête **par serveur interrogé**, que borne
+ * {@link GATEWAY_SEARCHES_PER_MINUTE}.
  */
 export const RESOLVE_PER_MINUTE = 300;
 
@@ -37,6 +36,17 @@ export const SEND_CODE_WINDOW_MS = 15 * 60 * 1000;
 export const SEND_CODE_PER_MINUTE = 150;
 
 /**
+ * Requêtes de membres (une par serveur interrogé) que les recherches par
+ * pseudo peuvent envoyer à la passerelle Discord par minute. La passerelle en
+ * admet 120 par minute et par shard, tout le bot confondu (relais, récupération
+ * des membres d'un rôle) : au-delà, discord.js les met en file sans fin, et
+ * chaque recherche, puis tout le reste du bot, attend derrière. Les trois
+ * quarts au plus vont aux recherches ; un serveur refusé faute de budget
+ * n'est jamais compté comme « joueur absent » (`BOT_RESOLVE_BUSY`).
+ */
+export const GATEWAY_SEARCHES_PER_MINUTE = 90;
+
+/**
  * Longueur maximale d'un pseudo cherché : un nom d'utilisateur Discord compte
  * 32 caractères au plus, `@` et l'ancien `#1234` compris on reste sous 40.
  * Au-delà, la requête de membres dépasserait la taille admise par la
@@ -50,6 +60,7 @@ const ALL_CALLERS = "*";
 let resolveLimiter: RateLimiter = createRateLimiter(RESOLVE_PER_MINUTE, 60 * 1000);
 let sendCodeLimiter: RateLimiter = createRateLimiter(SEND_CODE_PER_ACCOUNT, SEND_CODE_WINDOW_MS);
 let sendCodeGlobalLimiter: RateLimiter = createRateLimiter(SEND_CODE_PER_MINUTE, 60 * 1000);
+let gatewaySearchLimiter: RateLimiter = createRateLimiter(GATEWAY_SEARCHES_PER_MINUTE, 60 * 1000);
 
 /** Réservation d'un envoi de code : à rendre si rien n'est parti. */
 export type SendCodeSlot = { allowed: false } | { allowed: true; refund: () => void };
@@ -64,13 +75,25 @@ export function takeResolveSlot(now?: number): boolean {
 }
 
 /**
+ * Réserve une requête de membres à la passerelle (un serveur interrogé).
+ * @param now Instant de la demande (tests).
+ * @returns `true` si la requête peut partir.
+ */
+export function takeGatewaySearch(now?: number): boolean {
+  return gatewaySearchLimiter.take(ALL_CALLERS, now).allowed;
+}
+
+/**
  * Réserve l'envoi d'un code à `discordId` : une place du quota global, puis
  * une du quota du destinataire (la première est rendue si la seconde manque).
  * Synchrone : contrôle et réservation sans attente entre les deux.
  * @param discordId Destinataire (jamais journalisé).
  * @param now Instant de la demande (tests).
- * @returns La réservation ; `refund` rend les deux places quand le message
- *   privé n'est pas parti (le quota compte ce qui part, pas les essais).
+ * @returns La réservation ; `refund` rend la place **du destinataire** quand
+ *   le message privé n'est pas parti. Celle du quota global reste prise : il
+ *   compte les appels à Discord, et des échecs en boucle (messages privés
+ *   fermés, identifiants inventés) usent le budget de requêtes invalides au
+ *   même titre qu'un envoi.
  */
 export function takeSendCodeSlot(discordId: string, now: number = Date.now()): SendCodeSlot {
   if (!sendCodeGlobalLimiter.take(ALL_CALLERS, now).allowed) { return { allowed: false }; }
@@ -85,7 +108,6 @@ export function takeSendCodeSlot(discordId: string, now: number = Date.now()): S
       if (refunded) { return; }
       refunded = true;
       sendCodeLimiter.refund(discordId, now);
-      sendCodeGlobalLimiter.refund(ALL_CALLERS, now);
     },
   };
 }
@@ -100,4 +122,5 @@ export function resetAuthQuotas(): void {
   resolveLimiter = createRateLimiter(RESOLVE_PER_MINUTE, 60 * 1000);
   sendCodeLimiter = createRateLimiter(SEND_CODE_PER_ACCOUNT, SEND_CODE_WINDOW_MS);
   sendCodeGlobalLimiter = createRateLimiter(SEND_CODE_PER_MINUTE, 60 * 1000);
+  gatewaySearchLimiter = createRateLimiter(GATEWAY_SEARCHES_PER_MINUTE, 60 * 1000);
 }

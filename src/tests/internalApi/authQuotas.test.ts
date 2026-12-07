@@ -5,7 +5,9 @@ import {
   SEND_CODE_PER_ACCOUNT,
   SEND_CODE_PER_MINUTE,
   SEND_CODE_WINDOW_MS,
+  GATEWAY_SEARCHES_PER_MINUTE,
   resetAuthQuotas,
+  takeGatewaySearch,
   takeResolveSlot,
   takeSendCodeSlot,
   trackedSendCodeRecipients,
@@ -93,13 +95,39 @@ test("takeSendCodeSlot_recipientRefused_refundsGlobal", () => {
   }
 });
 
-test("takeSendCodeSlot_refund_restoresBothPlaces", () => {
+test("takeSendCodeSlot_refund_restoresRecipientPlace", () => {
   useSends(ACCOUNT, SEND_CODE_PER_ACCOUNT - 1, T0);
   const last = takeSendCodeSlot(ACCOUNT, T0);
   assert.equal(last.allowed, true);
   if (last.allowed) { last.refund(); last.refund(); }
   assert.equal(takeSendCodeSlot(ACCOUNT, T0).allowed, true, "la place rendue resservit");
   assert.equal(takeSendCodeSlot(ACCOUNT, T0).allowed, false, "un second rendu ne compte pas");
+});
+
+test("takeSendCodeSlot_refund_keepsGlobalPlaceTaken", () => {
+  for (let i = 0; i < SEND_CODE_PER_MINUTE - 1; i++) { takeSendCodeSlot(recipient(i), T0); }
+  const last = takeSendCodeSlot(ACCOUNT, T0);
+  if (last.allowed) { last.refund(); }
+  assert.equal(takeSendCodeSlot(recipient(SEND_CODE_PER_MINUTE), T0).allowed, false);
+});
+
+test("gatewaySearchBudget_belowShardBudget", () => {
+  assert.ok(GATEWAY_SEARCHES_PER_MINUTE < 120);
+});
+
+test("takeGatewaySearch_lastInMinute_allowed", () => {
+  for (let i = 0; i < GATEWAY_SEARCHES_PER_MINUTE - 1; i++) { takeGatewaySearch(T0); }
+  assert.equal(takeGatewaySearch(T0), true);
+});
+
+test("takeGatewaySearch_onePastLimit_refused", () => {
+  for (let i = 0; i < GATEWAY_SEARCHES_PER_MINUTE; i++) { takeGatewaySearch(T0); }
+  assert.equal(takeGatewaySearch(T0), false);
+});
+
+test("takeGatewaySearch_afterMinute_allowedAgain", () => {
+  for (let i = 0; i < GATEWAY_SEARCHES_PER_MINUTE; i++) { takeGatewaySearch(T0); }
+  assert.equal(takeGatewaySearch(T0 + 60 * 1000), true);
 });
 
 test("takeSendCodeSlot_manyRecipients_trackedBoundedByGlobal", () => {
@@ -122,9 +150,18 @@ test("isDiscordScope_otherOrMissing_false", () => {
   assert.equal(isDiscordScope({ discord: "1" }), false);
 });
 
-test("internalApiTokenWarning_absent_null", () => {
-  assert.equal(internalApiTokenWarning(undefined), null);
-  assert.equal(internalApiTokenWarning(""), null);
+test("internalApiTokenWarning_absentOnLoopback_warnsOpen", () => {
+  const line = internalApiTokenWarning(undefined, "127.0.0.1");
+  assert.ok(line?.includes("absent") && line.includes("ouverte"), line ?? "");
+});
+
+test("internalApiTokenWarning_emptyString_treatedAsAbsent", () => {
+  assert.equal(internalApiTokenWarning("", "127.0.0.1"), internalApiTokenWarning(undefined, "127.0.0.1"));
+});
+
+test("internalApiTokenWarning_absentOnPublicHost_warnsRefused", () => {
+  const line = internalApiTokenWarning(undefined, "0.0.0.0");
+  assert.ok(line?.includes("absent") && line.includes("503"), line ?? "");
 });
 
 test("internalApiTokenWarning_blank_warnsAllRefused", () => {

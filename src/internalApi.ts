@@ -42,11 +42,11 @@ import { parseSiteVisitStats, saveSiteVisitStats } from "./siteVisits/siteVisits
 import { parseDirectMessageRequest, parseRefereeAlert, refereeDmMessage as dmCopy } from "./notifications/notifications.js";
 import { isLegacyLoginCode, isLoginCode, loginCodeMessage, parseCodePurpose, parseDmLocale } from "./notifications/dmLanguage.js";
 import { deliverDirectMessages, alertLeadership, alertReferees, HomeGuildUnavailableError } from "./notifications/deliver.js";
-import { HandleResolutionTimeoutError, resolveDiscordHandle } from "./notifications/resolveHandle.js";
+import { HandleResolutionBusyError, HandleResolutionTimeoutError, resolveDiscordHandle } from "./notifications/resolveHandle.js";
 import { MESSAGE_RETENTION_DAYS } from "./privacy/retentionPeriods.js";
 import { formatNotify, parseNotify, sendOwnerDm } from "./internalApi/sancturai.js";
 import { registerVoiceRoutes } from "./voice/voiceRoutes.js";
-import { MAX_HANDLE_LENGTH, takeResolveSlot, takeSendCodeSlot } from "./internalApi/authQuotas.js";
+import { MAX_HANDLE_LENGTH, takeGatewaySearch, takeResolveSlot, takeSendCodeSlot } from "./internalApi/authQuotas.js";
 import {
   announceLive,
   isLiveIssueFinal,
@@ -72,20 +72,6 @@ import {
 const MESSAGE_WINDOW_DAYS = MESSAGE_RETENTION_DAYS;
 const MESSAGE_WINDOW_SQL = `date >= datetime('now', '-${MESSAGE_WINDOW_DAYS} day')`;
 
-/**
- * Verifie le header `x-internal-token` avant de laisser passer une requete `/internal/*`.
- *
- * Sans `INTERNAL_API_TOKEN`, la verification reste desactivee tant que le
- * serveur n'ecoute que la boucle locale : c'est le confort du dev local, ou
- * seule la machine elle-meme peut ouvrir la connexion. Des que
- * `INTERNAL_API_HOST` designe une autre interface, la meme tolerance devient
- * une API ouverte sur le reseau — l'oubli d'une variable d'environnement ne
- * doit pas suffire a la publier, donc tout est refuse.
- *
- * @param req Requete Express entrante.
- * @param res Reponse Express.
- * @param next Passe la main a la route si le jeton correspond.
- */
 /** État d'`INTERNAL_API_TOKEN` : absent, défini mais vide (espaces seulement), ou sa valeur. */
 export type InternalApiTokenState = { state: "absent" } | { state: "blank" } | { state: "set"; value: string };
 
@@ -105,6 +91,20 @@ export function internalApiToken(): InternalApiTokenState {
   return value === "" ? { state: "blank" } : { state: "set", value };
 }
 
+/**
+ * Verifie le header `x-internal-token` avant de laisser passer une requete `/internal/*`.
+ *
+ * Sans `INTERNAL_API_TOKEN`, la verification reste desactivee tant que le
+ * serveur n'ecoute que la boucle locale : c'est le confort du dev local, ou
+ * seule la machine elle-meme peut ouvrir la connexion. Des que
+ * `INTERNAL_API_HOST` designe une autre interface, la meme tolerance devient
+ * une API ouverte sur le reseau — l'oubli d'une variable d'environnement ne
+ * doit pas suffire a la publier, donc tout est refuse.
+ *
+ * @param req Requete Express entrante.
+ * @param res Reponse Express.
+ * @param next Passe la main a la route si le jeton correspond.
+ */
 function authorize(req: Request, res: Response, next: NextFunction): void {
   const token = internalApiToken();
   if (token.state === "blank") {
@@ -236,16 +236,23 @@ export const INTERNAL_API_TOKEN_MIN_LENGTH = 64;
  * des essais ratés. Ne bloque rien — le site audite déjà sa copie
  * (`BOT_INTERNAL_TOKEN`) — mais se lit dans pm2.
  * @param token Valeur brute de la variable.
- * @returns La ligne à journaliser, ou `null` si le jeton est absent (cas déjà
- *   traité par `authorize`) ou assez long. Une valeur faite d'espaces seulement
- *   est signalée : `authorize` la refuse partout.
+ * @param host Interface d'écoute (`INTERNAL_API_HOST`) : sans jeton, la boucle
+ *   locale laisse tout passer, une autre interface refuse tout.
+ * @returns La ligne à journaliser, ou `null` si le jeton est assez long. Une
+ *   absence est signalée (l'API est alors ouverte sur la boucle locale), une
+ *   valeur faite d'espaces seulement aussi : `authorize` la refuse partout.
  */
-export function internalApiTokenWarning(token: string | undefined): string | null {
+export function internalApiTokenWarning(token: string | undefined, host: string | undefined = undefined): string | null {
   if (token !== undefined && token !== "" && token.trim() === "") {
     return "INTERNAL_API_TOKEN : défini mais vide (espaces seulement), toutes les routes internes sont refusées (503).";
   }
-  const value = token?.trim() ?? "";
-  if (value === "" || value.length >= INTERNAL_API_TOKEN_MIN_LENGTH) { return null; }
+  if (token === undefined || token === "") {
+    return isLoopbackHost(host)
+      ? "INTERNAL_API_TOKEN absent : API interne ouverte sans jeton sur la boucle locale (développement seulement ; en production, le définir)."
+      : "INTERNAL_API_TOKEN absent : interface non locale, toutes les routes internes sont refusées (503).";
+  }
+  const value = token.trim();
+  if (value.length >= INTERNAL_API_TOKEN_MIN_LENGTH) { return null; }
   return `INTERNAL_API_TOKEN : ${value.length} caractères, ${INTERNAL_API_TOKEN_MIN_LENGTH} au moins attendus (openssl rand -hex 32).`;
 }
 
@@ -561,13 +568,19 @@ export function startInternalApi(client: Client) {
     try {
       // Resolution partagee avec l'envoi de messages prives : meme traitement
       // des ID numeriques, des tags et du legacy "pseudo#1234".
-      const resolved = await resolveDiscordHandle(client, handle);
+      // Chaque serveur interrogé coûte une requête à la passerelle, sous un
+      // budget borné : au-delà, discord.js les empilerait sans fin.
+      const resolved = await resolveDiscordHandle(client, handle, undefined, () => takeGatewaySearch());
       if (!resolved) {
         res.status(404).json({ error: "DISCORD_USER_NOT_FOUND" });
         return;
       }
       res.json(resolved);
     } catch (error) {
+      if (error instanceof HandleResolutionBusyError) {
+        res.status(503).json({ error: "BOT_RESOLVE_BUSY" });
+        return;
+      }
       if (error instanceof HandleResolutionTimeoutError) {
         // Pas une panne : des serveurs n'ont pas répondu à temps. Le site
         // connaît ce code et le distingue d'un tag introuvable. Trace en
@@ -597,7 +610,6 @@ export function startInternalApi(client: Client) {
     // Ancienne forme à 6 chiffres (~20 bits) : acceptée le temps du
     // déploiement, mais signalée — un site revenu en arrière se voit ainsi
     // dans pm2. Ni le code ni le destinataire.
-    if (isLegacyLoginCode(code)) { warnLegacyLoginCode(); }
     // Quota propre du bot par destinataire : un site défaillant ou un jeton
     // fuité ne fait pas écrire le bot sans fin à un même joueur.
     // Quota global d'abord (il borne aussi la mémoire du quota par destinataire).
@@ -606,6 +618,9 @@ export function startInternalApi(client: Client) {
       res.status(429).json({ error: "TOO_MANY_CODE_REQUESTS" });
       return;
     }
+    // Compté seulement s'il part : un envoi refusé par le quota ne gonfle pas
+    // le signal « site revenu en arrière ».
+    if (isLegacyLoginCode(code)) { warnLegacyLoginCode(); }
 
     try {
       const user = await client.users.fetch(discordId);
@@ -616,8 +631,10 @@ export function startInternalApi(client: Client) {
       await recordEvent(client, 'auth', 'Code DM envoye a un joueur');
       res.json({ success: true });
     } catch (error) {
-      // Rien n'est parti : la place est rendue, le quota compte ce qui part —
-      // le site efface lui aussi un défi dont l'envoi a échoué.
+      // Rien n'est parti : la place du destinataire est rendue (le site efface
+      // lui aussi le défi). Celle du quota global, non : il compte les appels
+      // à Discord, et des envois ratés en boucle (messages privés fermés,
+      // identifiants inventés) usent le budget de requêtes invalides du bot.
       slot.refund();
       // Jamais l'identifiant Discord du joueur ni le code : le salon de logs est
       // un message Discord (« un joueur », RGPD_LOGS_AND_VISITS du site). Seul
@@ -1122,8 +1139,11 @@ export function startInternalApi(client: Client) {
 
   const port = Number(process.env.INTERNAL_API_PORT || 4400);
   const host = process.env.INTERNAL_API_HOST || "127.0.0.1";
-  const tokenWarning = internalApiTokenWarning(process.env.INTERNAL_API_TOKEN);
+  const tokenWarning = internalApiTokenWarning(process.env.INTERNAL_API_TOKEN, host);
   if (tokenWarning) { console.warn(`[internalApi] ${tokenWarning}`); }
+  // Un jeton vide coupe le site du bot (503 partout) : une alerte qui notifie,
+  // pm2 seul ne se lit pas à temps.
+  if (internalApiToken().state === "blank") { void sendAlert(client, `Internal API : ${tokenWarning}`); }
 
   const server = app.listen(port, host, () => {
     console.log(`Internal API listening on http://${host}:${port}`);

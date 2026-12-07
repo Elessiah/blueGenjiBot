@@ -88,6 +88,21 @@ export class HandleResolutionTimeoutError extends Error {
 }
 
 /**
+ * Le budget de requêtes à la passerelle manquait pour interroger tous les
+ * serveurs, et aucun de ceux interrogés n'a rendu le joueur.
+ *
+ * Ni une absence (des serveurs n'ont pas été interrogés) ni une échéance : la
+ * route en fait un `503 BOT_RESOLVE_BUSY`, que le site traite comme une
+ * recherche expirée.
+ */
+export class HandleResolutionBusyError extends Error {
+  constructor() {
+    super("BOT_RESOLVE_BUSY");
+    this.name = "HandleResolutionBusyError";
+  }
+}
+
+/**
  * Lit un identifiant Discord tel que l'app le transmet.
  *
  * Accepte un ID numérique, un `pseudo` (format actuel, unique globalement) et
@@ -331,26 +346,39 @@ const PRODUCTION_SEARCH_OPTIONS: Readonly<SearchOptions> = Object.freeze({
  * @param client Client Discord.
  * @param handle ID, `pseudo`, ou legacy `pseudo#1234` (préfixe `@` toléré).
  * @param options Délai total et parallélisme (défauts de production).
+ * @param takeSearch Réserve une requête à la passerelle avant chaque serveur
+ *   interrogé ; `false` : ce serveur n'est pas interrogé (budget épuisé).
  * @returns L'ID résolu, ou `null` si aucun membre ne correspond.
  * @throws {HandleResolutionTimeoutError} Des serveurs n'avaient pas répondu à l'échéance.
+ * @throws {HandleResolutionBusyError} Des serveurs n'ont pas été interrogés, faute de budget.
  */
 export async function resolveDiscordHandle(
   client: Client,
   handle: string,
   options: SearchOptions = PRODUCTION_SEARCH_OPTIONS,
+  takeSearch: () => boolean = () => true,
 ): Promise<HandleResolution | null> {
   const parsed = parseDiscordHandle(handle);
   if (!parsed) { return null; }
   if (parsed.kind === "id") { return { discordId: parsed.discordId, matchedBy: "id" }; }
 
   const guilds = [...client.guilds.cache.values()];
+  let skipped = false;
   const outcome = await searchInWaves(
     resolutionWaves(guilds, homeGuildIds(process.env)),
-    (guild, remainingMs) => findGuildMemberByHandle(guild, parsed, remainingMs + FETCH_GRACE_MS),
+    (guild, remainingMs) => {
+      if (!takeSearch()) {
+        skipped = true;
+        return Promise.resolve(null);
+      }
+      return findGuildMemberByHandle(guild, parsed, remainingMs + FETCH_GRACE_MS);
+    },
     options,
   );
 
   if (outcome.status === "found") { return { discordId: outcome.value.id, matchedBy: "tag" }; }
   if (outcome.status === "timeout") { throw new HandleResolutionTimeoutError(); }
+  // Un serveur non interrogé n'a rien constaté : pas d'« introuvable ».
+  if (skipped) { throw new HandleResolutionBusyError(); }
   return null;
 }

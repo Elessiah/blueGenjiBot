@@ -33,7 +33,7 @@ process.env.CLIENT_ID = "600000000000000001";
 
 import { MessageFlags, type Client } from "discord.js";
 import { internalErrorThrottleKey, resetInternalErrorReports, resetLegacyLoginCodeWarning, shouldReportInternalError, startInternalApi, startupUnwrappedRoutes } from "../../internalApi.js";
-import { MAX_HANDLE_LENGTH, RESOLVE_PER_MINUTE, SEND_CODE_PER_ACCOUNT, resetAuthQuotas } from "../../internalApi/authQuotas.js";
+import { GATEWAY_SEARCHES_PER_MINUTE, MAX_HANDLE_LENGTH, RESOLVE_PER_MINUTE, SEND_CODE_PER_ACCOUNT, SEND_CODE_PER_MINUTE, resetAuthQuotas, takeGatewaySearch } from "../../internalApi/authQuotas.js";
 import { getBddInstance, resetBddInstance } from "../../bdd/Bdd.js";
 import { recordEvent } from "../../feed/feedBus.js";
 import { readSiteVisitStats } from "../../siteVisits/siteVisits.js";
@@ -728,6 +728,13 @@ test("/internal/auth/resolve : pseudo trouvé dans un serveur rejoint, sinon 404
   assert.deepEqual(res.body, { error: "DISCORD_USER_NOT_FOUND" });
 });
 
+test("resolve_gatewayBudgetExhausted_returns503BusyNot404", async () => {
+  for (let i = 0; i < GATEWAY_SEARCHES_PER_MINUTE; i++) { takeGatewaySearch(); }
+  const res = await call("/internal/auth/resolve", { body: { handle: "personne" } });
+  assert.equal(res.status, 503);
+  assert.deepEqual(res.body, { error: "BOT_RESOLVE_BUSY" });
+});
+
 test("/internal/auth/resolve : panne de résolution, 500 sans le pseudo au journal", async () => {
   state.cacheThrows = true;
   const res = await call("/internal/auth/resolve", { body: { handle: "pseudo-secret" } });
@@ -824,6 +831,28 @@ test("sendCode_dmFails_refundsSlot", async () => {
   state.closedDms.delete(body.discordId);
   const res = await call("/internal/auth/send-code", { body });
   assert.equal(res.status, 200);
+});
+
+test("sendCode_dmFails_globalPlaceNotRefunded", async () => {
+  // Le quota global compte les appels à Discord, envois ratés compris.
+  for (let i = 0; i < SEND_CODE_PER_MINUTE; i++) {
+    const id = String(100000000000000000n + BigInt(i));
+    state.closedDms.add(id);
+    await call("/internal/auth/send-code", { body: { discordId: id, code: "7K3QX9MD" } });
+  }
+  const res = await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "7K3QX9MD" } });
+  assert.equal(res.status, 429);
+});
+
+test("sendCode_legacyRefusedByQuota_notCounted", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const body = { discordId: "123456789012345678", code: "7K3QX9MD" };
+  for (let i = 0; i < SEND_CODE_PER_ACCOUNT; i++) { await call("/internal/auth/send-code", { body }); }
+  const refused = await call("/internal/auth/send-code", { body: { ...body, code: "042137" } });
+  assert.equal(refused.status, 429);
+  const lines = warn.mock.calls.map((c) => String(c.arguments[0])).filter((line) => line.includes("6 chiffres"));
+  assert.deepEqual(lines, []);
 });
 
 test("warnLegacyLoginCode_afterSuppressed_lineCarriesCount", async (t) => {
