@@ -17,7 +17,7 @@ import express, { type Request, type Response, type NextFunction } from "express
 import type { Client } from "discord.js";
 import { getBddInstance } from "./bdd/Bdd.js";
 import { sendAlert, sendLog, sendLogConfirmed, type LogKind } from "./safe/sendLog.js";
-import { describeError, safeErrorDetail } from "./safe/errorGuards.js";
+import { describeError, discordJsonCode, safeErrorDetail } from "./safe/errorGuards.js";
 import { recordEvent, getBacklog, subscribe } from "./feed/feedBus.js";
 import { getSnapshotsBetween } from "./snapshots/dailySnapshot.js";
 import { listModules, isValidModule, setModuleEnabled, MODULE_KEYS, type ModuleKey } from "./modules/moduleGuard.js";
@@ -673,6 +673,16 @@ export function startInternalApi(client: Client) {
       // un message Discord (« un joueur », RGPD_LOGS_AND_VISITS du site). Seul
       // le code d'erreur part, le texte de Discord pouvant citer la valeur reçue.
       await reportRouteFailure(client, "Failed to send auth code to a player", safeErrorDetail(error));
+      // Message lancé, échec sans refus net de Discord (pas de code JSON :
+      // délai, `5xx`, connexion coupée) : il a pu arriver — un premier essai
+      // remis avant le nouvel essai raté. `DISCORD_DM_UNCERTAIN` dit au site
+      // de garder le défi (effacé, il ferait refuser le code reçu). Un refus
+      // net (`50007`, messages privés fermés) ou un échec avant le message :
+      // `DISCORD_DM_FAILED`, rien n'est arrivé.
+      if (sending && discordJsonCode(error) === null) {
+        res.status(502).json({ error: "DISCORD_DM_UNCERTAIN" });
+        return;
+      }
       res.status(500).json({ error: "DISCORD_DM_FAILED" });
     }
   }));

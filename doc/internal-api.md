@@ -73,7 +73,11 @@ Au démarrage et à chaque nouvelle session Discord, le bot relit l'historique d
     **du destinataire** ; une fois le message lancé, la place reste prise, même
     refusé par Discord avec un code JSON — discord.js réessaie un envoi expiré
     ou en `5xx`, et le refus lu peut suivre un premier essai qui a écrit
-    (`DISCORD_DM_FAILED` dans les deux cas). Un message remis reste un succès
+    (**500** `DISCORD_DM_FAILED` pour un échec avant le message ou un refus net
+    de Discord, code JSON à l'appui : rien n'est arrivé ; **502**
+    `DISCORD_DM_UNCERTAIN` pour un message lancé puis perdu sans refus net —
+    délai, `5xx`, connexion coupée : il a pu arriver, le site garde alors le
+    défi au lieu de l'effacer). Un message remis reste un succès
     (`200`) même si le journal qui suit échoue. Celle du quota global reste prise, car elle compte les appels à Discord
     (des échecs en boucle useraient le budget de requêtes invalides du bot).
     Le code à 6 chiffres n'est signalé que pour un envoi admis par le quota.

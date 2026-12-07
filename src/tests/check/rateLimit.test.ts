@@ -165,3 +165,27 @@ test("take_sweepJustRan_notReplayedWithinInterval", () => {
   assert.equal(afterFirstSweep, 1);
   assert.equal(limiter.size(), 2);
 });
+
+test("take_clockStepsBackAfterFullWindow_futureStampsForgotten", () => {
+  // Un usage daté « à venir » (horloge reculée depuis) ne garde pas la fenêtre pleine.
+  const limiter = createRateLimiter(1, WINDOW);
+  limiter.take("a", 100_000);
+
+  const actual = limiter.take("a", 10_000);
+
+  assert.deepEqual(actual, { allowed: true });
+});
+
+test("take_clockStepsBackBeforeLastSweep_sweepsAgain", () => {
+  // Balayage à 1 000 000, puis horloge reculée à 500 000 : les clés usées
+  // après le recul sont balayées une fois échues, sans attendre que l'horloge
+  // rattrape l'ancien balayage.
+  const limiter = createRateLimiter(1, WINDOW);
+  for (let i = 0; i < 1000; i++) { limiter.take(`old${i}`, 1_000_000); }
+  limiter.take("sweep", 1_000_000);
+  for (let i = 0; i < 1000; i++) { limiter.take(`new${i}`, 500_000); }
+
+  limiter.take("probe", 600_000);
+
+  assert.equal(limiter.size(), 1002);
+});

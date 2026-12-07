@@ -1021,12 +1021,23 @@ test("sendCode_sendAborted_keepsRecipientSlot", async () => {
   state.abortedDms.add(body.discordId);
   for (let i = 0; i < SEND_CODE_PER_ACCOUNT; i++) {
     const res = await call("/internal/auth/send-code", { body });
-    assert.equal(res.status, 500);
+    assert.equal(res.status, 502);
   }
   state.abortedDms.delete(body.discordId);
   const res = await call("/internal/auth/send-code", { body });
   assert.equal(res.status, 429);
   assert.deepEqual(res.body, { error: "TOO_MANY_CODE_REQUESTS" });
+});
+
+test("sendCode_sendAbortedWithoutDiscordCode_returns502Uncertain", async () => {
+  // Message lancé, perdu sans refus net de Discord : il a pu arriver, le site
+  // doit garder le défi.
+  state.abortedDms.add("123456789012345678");
+
+  const res = await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "7K3QX9MD" } });
+
+  assert.equal(res.status, 502);
+  assert.deepEqual(res.body, { error: "DISCORD_DM_UNCERTAIN" });
 });
 
 test("sendCode_fetchFailsBeforeSend_refundsSlot", async () => {
