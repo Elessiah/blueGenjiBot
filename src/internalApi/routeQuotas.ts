@@ -125,6 +125,34 @@ let openFeedStreams = 0;
  * @returns La clé, par exemple `POST /internal/voice/channels/:id/release`.
  */
 export function routeQuotaKey(method: string, path: string): string {
+  // Chemin démesuré : jamais une route réelle, ni une clé de plus en mémoire.
+  if (path.length > MAX_KEY_PATH_LENGTH) { return OTHER_ROUTES_KEY; }
+  const cacheKey = `${method} ${path}`;
+  const cached = keyCache.get(cacheKey);
+  if (cached !== undefined) { return cached; }
+  const key = computeRouteQuotaKey(method, path);
+  // Les clés distinctes suivies sont bornées : au-delà, les routes inventées
+  // partagent un seul quota (les vraies routes sont une cinquantaine).
+  const resolved = knownKeys.has(key) || knownKeys.size < MAX_TRACKED_ROUTE_KEYS ? key : OTHER_ROUTES_KEY;
+  if (resolved !== OTHER_ROUTES_KEY) { knownKeys.add(resolved); }
+  if (keyCache.size >= MAX_KEY_CACHE) { keyCache.clear(); }
+  keyCache.set(cacheKey, resolved);
+  return resolved;
+}
+
+/** Plus long chemin examiné : au-delà, quota commun des routes inconnues. */
+const MAX_KEY_PATH_LENGTH = 200;
+/** Clés de route distinctes suivies au plus (mémoire bornée). */
+const MAX_TRACKED_ROUTE_KEYS = 256;
+/** Entrées du cache chemin brut → clé (vidé quand il est plein). */
+const MAX_KEY_CACHE = 512;
+/** Clé commune des routes inventées, une fois la table des clés pleine. */
+export const OTHER_ROUTES_KEY = "* /internal/other";
+
+let keyCache = new Map<string, string>();
+let knownKeys = new Set<string>();
+
+function computeRouteQuotaKey(method: string, path: string): string {
   const normalized = path
     .toLowerCase()
     .split("/")
@@ -265,6 +293,8 @@ export function resetRouteQuotas(): void {
   globalLimiter = createRateLimiter(INTERNAL_REQUESTS_PER_MINUTE, ROUTE_WINDOW_MS);
   cachedRouteLimiter = createRateLimiter(CACHED_ROUTE_REQUESTS_PER_MINUTE, ROUTE_WINDOW_MS);
   routeLimiters = new Map();
+  keyCache = new Map();
+  knownKeys = new Set();
   dmRecipientsBudget = createBulkWindowBudget(DM_RECIPIENTS_PER_WINDOW, DM_RECIPIENTS_WINDOW_MS);
   openFeedStreams = 0;
 }

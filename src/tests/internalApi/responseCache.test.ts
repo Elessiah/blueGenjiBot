@@ -57,3 +57,13 @@ test("clear_duringInFlight_resultNotCached", async () => {
   await pending;
   assert.equal(await cache.get(async () => 2, T0), 2);
 });
+
+test("get_failureTtl_replaysFailureThenReloads", async () => {
+  const cache = createResponseCache<number>(TTL, 5000);
+  let calls = 0;
+  const failing = async (): Promise<number> => { calls += 1; throw new Error("base"); };
+  await assert.rejects(cache.get(failing, T0));
+  await assert.rejects(cache.get(failing, T0 + 4999));
+  assert.equal(calls, 1);
+  assert.equal(await cache.get(async () => 9, T0 + 5000), 9);
+});

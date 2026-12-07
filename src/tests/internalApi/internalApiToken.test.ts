@@ -184,3 +184,12 @@ test("internalApiNoTokenAllowed_optInWithoutNodeEnv_false", () => {
 test("internalApiNoTokenAllowed_optInNodeEnvTest_false", () => {
   assert.equal(internalApiNoTokenAllowed("127.0.0.1", { INTERNAL_API_ALLOW_NO_TOKEN: "1", NODE_ENV: "test" }), false);
 });
+
+test("internalApiToken_envChanged_recomputesAfterMemo", () => {
+  const env = { INTERNAL_API_TOKEN: "a".repeat(64) } as NodeJS.ProcessEnv;
+  assert.equal(internalApiToken(env).state, "set");
+  assert.equal(internalApiToken(env).state, "set");
+  assert.equal(internalApiToken({ INTERNAL_API_TOKEN: "short" } as NodeJS.ProcessEnv).state, "weak");
+  assert.equal(internalApiToken({ INTERNAL_API_TOKEN: "a".repeat(64), SITE_INTERNAL_TOKEN: "a".repeat(64) } as NodeJS.ProcessEnv).state, "weak");
+  assert.equal(internalApiToken(env).state, "set");
+});

@@ -30,6 +30,8 @@ export function isLoopbackHost(host: string = DEFAULT_INTERNAL_HOST): boolean {
   return LOOPBACK_HOSTS.has(address) || ipv4 === "127.0.0.1";
 }
 
+let expectedMemo: { token: string; digest: Buffer } | null = null;
+
 /**
  * Compare le jeton recu au jeton attendu sans laisser fuiter leur ressemblance.
  *
@@ -48,7 +50,11 @@ export function matchesToken(provided: string | undefined, expected: string): bo
     return false;
   }
   const providedDigest = createHash("sha256").update(provided).digest();
-  const expectedDigest = createHash("sha256").update(expected).digest();
+  // Condensat attendu : le même pour tout le processus, calculé une fois par jeton.
+  if (expectedMemo?.token !== expected) {
+    expectedMemo = { token: expected, digest: createHash("sha256").update(expected).digest() };
+  }
+  const expectedDigest = expectedMemo.digest;
   return timingSafeEqual(providedDigest, expectedDigest);
 }
 

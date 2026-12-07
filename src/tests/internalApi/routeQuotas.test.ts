@@ -10,6 +10,7 @@ import {
   DM_RECIPIENTS_WINDOW_MS,
   INTERNAL_REQUESTS_PER_MINUTE,
   MAX_FEED_STREAMS,
+  OTHER_ROUTES_KEY,
   ROUTE_WINDOW_MS,
   acquireFeedStream,
   limitInternalRoutes,
@@ -211,4 +212,32 @@ test("acquireFeedStream_releaseTwice_countDecrementsOnce", () => {
   release?.();
   release?.();
   assert.equal(openFeedStreamCount(), 1);
+});
+
+test("routeQuotaKey_overlongPath_sharesOneOtherBucket", () => {
+  assert.equal(routeQuotaKey("GET", `/internal/${"a".repeat(500)}`), OTHER_ROUTES_KEY);
+  assert.equal(routeQuotaKey("GET", `/internal/${"b".repeat(500)}`), OTHER_ROUTES_KEY);
+});
+
+test("routeQuotaKey_inventedRoutesBeyondTrackedCap_shareOtherBucket", () => {
+  for (let i = 0; i < 256; i++) { routeQuotaKey("GET", `/internal/junk${i}x`); }
+  assert.equal(routeQuotaKey("GET", "/internal/junk-new"), OTHER_ROUTES_KEY);
+  assert.equal(routeQuotaKey("GET", "/internal/junk0x"), "GET /internal/junk0x");
+});
+
+test("routeQuotaKey_repeatedCall_returnsSameKey", () => {
+  assert.equal(routeQuotaKey("POST", "/internal/voice/channels/123/release"), "POST /internal/voice/channels/:id/release");
+  assert.equal(routeQuotaKey("POST", "/internal/voice/channels/123/release"), "POST /internal/voice/channels/:id/release");
+});
+
+test("bulkBudget_sameInstantCallsAndPartialRefund_countsPlaces", () => {
+  const budget = createBulkWindowBudget(10, 1000);
+  assert.equal(budget.take(4, 100), true);
+  assert.equal(budget.take(4, 100), true);
+  assert.equal(budget.take(4, 100), false);
+  budget.refund(4, 100);
+  assert.equal(budget.take(2, 100), true);
+  assert.equal(budget.take(5, 100), false);
+  assert.equal(budget.retryAfterMs(5, 200), 900);
+  assert.equal(budget.take(5, 1100), true);
 });

@@ -140,11 +140,24 @@ export type InternalApiTokenState =
  */
 export function internalApiToken(env: NodeJS.ProcessEnv = process.env): InternalApiTokenState {
   const raw = env.INTERNAL_API_TOKEN;
+  const site = env.SITE_INTERNAL_TOKEN;
+  // Évalué une fois par couple de valeurs lues : le coût (expressions
+  // régulières sur 64 caractères) ne se paie pas à chaque requête, et un
+  // changement d'environnement se voit tout de suite.
+  if (tokenMemo && tokenMemo.raw === raw && tokenMemo.site === site) { return tokenMemo.state; }
+  const state = evaluateInternalApiToken(raw, site);
+  tokenMemo = { raw, site, state };
+  return state;
+}
+
+let tokenMemo: { raw: string | undefined; site: string | undefined; state: InternalApiTokenState } | null = null;
+
+function evaluateInternalApiToken(raw: string | undefined, siteRaw: string | undefined): InternalApiTokenState {
   if (raw === undefined || raw === "") { return { state: "absent" }; }
   const value = raw.trim();
   if (value === "") { return { state: "blank" }; }
   if (internalApiTokenBits(value) < INTERNAL_API_TOKEN_MIN_BITS) { return { state: "weak", reason: "short", length: value.length }; }
-  if (value === env.SITE_INTERNAL_TOKEN?.trim()) { return { state: "weak", reason: "shared", length: value.length }; }
+  if (value === siteRaw?.trim()) { return { state: "weak", reason: "shared", length: value.length }; }
   return { state: "set", value };
 }
 
@@ -215,7 +228,10 @@ interface BotStatsPayload {
  */
 export const STATS_CACHE_MS = 30 * 1000;
 
-const statsCache: ResponseCache<BotStatsPayload> = createResponseCache(STATS_CACHE_MS);
+/** Durée pendant laquelle un échec de calcul est rendu tel quel (ms) : une base verrouillée n'est pas réinterrogée à chaque visite. */
+export const STATS_FAILURE_CACHE_MS = 5 * 1000;
+
+const statsCache: ResponseCache<BotStatsPayload> = createResponseCache(STATS_CACHE_MS, STATS_FAILURE_CACHE_MS);
 
 /** Vide le cache de `GET /internal/stats` (tests). */
 export function clearStatsCache(): void {
@@ -494,6 +510,11 @@ export function startInternalApi(client: Client) {
     // Rendue à la fermeture de la connexion, quelle qu'en soit la cause (y
     // compris un échec avant l'abonnement).
     res.on("close", releaseStream);
+    // Fermeture vue avant l'abonnement (pendant la lecture de l'historique) :
+    // rien ne doit alors s'abonner ni armer de minuterie.
+    let closed = false;
+    let cleanup: () => void = () => {};
+    req.on("close", () => { closed = true; cleanup(); });
     try {
       res.setHeader("Content-Type", "text/event-stream");
       res.setHeader("Cache-Control", "no-cache, no-transform");
@@ -510,6 +531,7 @@ export function startInternalApi(client: Client) {
         res.write(`data: ${JSON.stringify(ev)}\n\n`);
       }
 
+      if (closed || res.destroyed) { return; }
       const unsubscribe = subscribe((ev) => {
         try {
           res.write(`id: ${ev.id}\n`);
@@ -523,11 +545,11 @@ export function startInternalApi(client: Client) {
         catch { clearInterval(heartbeat); }
       }, 30000);
 
-      req.on("close", () => {
+      cleanup = () => {
         clearInterval(heartbeat);
         unsubscribe();
         try { res.end(); } catch { /* noop */ }
-      });
+      };
     } catch (error) {
       await reportRouteFailure(client, "/internal/feed/stream error", safeErrorDetail(error));
       // `flushHeaders()` a deja repondu : `res.status().json()` leverait ici

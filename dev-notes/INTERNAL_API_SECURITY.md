@@ -27,3 +27,11 @@ Défense en profondeur, en mémoire (remis à zéro au redémarrage), chaque bor
 - La limite de 3 000 destinataires ne s'atteint pas en usage normal : le bot écrit un destinataire après l'autre au rythme de Discord, et le site envoie par lots (rappels de match, annonces RGPD par 20 comptes par minute). Un 429 y dit une boucle, que le coupe-circuit du site a raison d'arrêter.
 
 Les quotas de la connexion par code (`authQuotas.ts` : `BOT_RESOLVE_BUSY`, `TOO_MANY_CODE_REQUESTS`) sont plus serrés et gardent leurs codes. Le site traite tout refus comme un bot occupé (meilleur effort, coupe-circuit).
+
+### Coût par requête (revue performance)
+
+- Les quotas (`createRateLimiter`) tiennent les dates d'une clé dans un tableau croissant avec un indice de tête : contrôle sans allocation ni balayage, compactage amorti. Le budget de destinataires (`createBulkWindowBudget`) garde un seau par appel, pas une date par place.
+- Les clés de route : chemin au-delà de 200 caractères, ou au-delà de 256 clés distinctes, tombent dans un seul quota commun (`OTHER_ROUTES_KEY`) ; un petit cache chemin brut → clé évite le recalcul.
+- La force d'`INTERNAL_API_TOKEN` et le condensat du jeton attendu sont calculés une fois par valeur lue, pas à chaque requête.
+- Un échec du calcul de `/internal/stats` est rendu tel quel 5 s (`STATS_FAILURE_CACHE_MS`) : une base verrouillée n'est pas réinterrogée au rythme des visites.
+- Le flux d'activité : la fermeture est observée dès l'ouverture ; fermé pendant la lecture de l'historique, il ne s'abonne pas et n'arme aucune minuterie.

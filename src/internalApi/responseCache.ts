@@ -3,7 +3,8 @@
  * routes de `CACHED_ROUTES` (`routeQuotas.ts`) y bornent leur coût (au plus un calcul par
  * durée de vie, un seul calcul en vol), à la place d'un quota de requêtes.
  *
- * Un échec n'est jamais mis en cache : l'appel suivant recalcule.
+ * Un échec n'est mis en cache que si `failureTtlMs` le demande (brièvement) :
+ * une base en difficulté n'est pas réinterrogée au rythme des visiteurs.
  *
  * @module internalApi/responseCache
  */
@@ -22,22 +23,29 @@ export interface ResponseCache<T> {
 
 /**
  * @param ttlMs Durée de vie d'une valeur (ms).
+ * @param failureTtlMs Durée pendant laquelle un échec est rendu tel quel (ms, 0 : jamais).
  * @returns Un cache vide.
  */
-export function createResponseCache<T>(ttlMs: number): ResponseCache<T> {
+export function createResponseCache<T>(ttlMs: number, failureTtlMs = 0): ResponseCache<T> {
   let value: { at: number; data: T } | null = null;
+  let failure: { at: number; error: unknown } | null = null;
   let inFlight: Promise<T> | null = null;
   let generation = 0;
   return {
     get(load, now = Date.now()) {
       // Une date « à venir » (horloge reculée) périme la valeur.
       if (value && now >= value.at && now - value.at < ttlMs) { return Promise.resolve(value.data); }
+      if (failure && now >= failure.at && now - failure.at < failureTtlMs) { return Promise.reject(failure.error); }
       if (inFlight) { return inFlight; }
       const started = generation;
       const pending = load().then(
         (data) => {
           if (started === generation) { value = { at: now, data }; }
           return data;
+        },
+        (error: unknown) => {
+          if (started === generation && failureTtlMs > 0) { failure = { at: now, error }; }
+          throw error;
         },
       ).finally(() => {
         if (inFlight === pending) { inFlight = null; }
@@ -48,6 +56,7 @@ export function createResponseCache<T>(ttlMs: number): ResponseCache<T> {
     clear() {
       generation += 1;
       value = null;
+      failure = null;
       inFlight = null;
     },
   };
