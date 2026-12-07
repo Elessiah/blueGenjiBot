@@ -7,7 +7,8 @@ import {setupIntervalAdhesion} from "../../adhesion/setupIntervalAdhesion.js";
 import {nextTransmissionAfter} from "../../adhesion/nextTransmission.js";
 import {collectRecipients, isEveryoneRole, MAX_ADHESION_DMS, readAdhesionRoleMembers} from "../../adhesion/adhesionRecipients.js";
 import {logAdhesionError} from "../../adhesion/adhesionLog.js";
-import {EVERYONE_REFUSED_NOTICE, recipientCapNotice, roleUnreadableNotice} from "../../adhesion/adhesionNotices.js";
+import {EVERYONE_REFUSED_NOTICES, recipientCapNotice, roleUnreadableNotice} from "../../adhesion/adhesionNotices.js";
+import type {DmStats} from "../../adhesion/adhesionDelivery.js";
 import {reserveStaffDm, type StaffDmReservation} from "../../check/staffDmQuota.js";
 import {langOf, type Lang} from "../../tournament/staffMessageView.js";
 
@@ -35,11 +36,17 @@ export const GET_ADHESION_TEXTS: Record<Lang, {
     },
 };
 
-/** Ajouté à un refus prononcé à la création d'un rappel. */
-const REMINDER_NOT_SAVED = " Aucun rappel n'a été enregistré.";
+/** Ajouté à un refus prononcé à la création d'un rappel, par langue. */
+const REMINDER_NOT_SAVED: Record<Lang, string> = {
+    fr: " Aucun rappel n'a été enregistré.",
+    en: " No reminder was saved.",
+};
 
 /** Ajouté à un refus quand un salon était aussi demandé : il n'a rien reçu. */
-const CHANNEL_NOT_SERVED = " Rien n'est parti, pas même dans le salon demandé : relancez la commande sans ce rôle.";
+const CHANNEL_NOT_SERVED: Record<Lang, string> = {
+    fr: " Rien n'est parti, pas même dans le salon demandé : relancez la commande sans ce rôle.",
+    en: " Nothing was sent, not even in the requested channel: run the command again without this role.",
+};
 
 /**
  * Récupère et envoie les fichiers d'adhésion configurés.
@@ -47,13 +54,15 @@ const CHANNEL_NOT_SERVED = " Rien n'est parti, pas même dans le salon demandé 
  * Un texte d'accompagnement (`message`) envoyé par le staff en message privé
  * à un membre ou à un rôle passe par le quota partagé des messages privés du
  * staff (`check/staffDmQuota.ts`) : un envoi compte pour un, le nombre de
- * destinataires d'un rôle restant borné par `MAX_ADHESION_DMS`.
+ * destinataires d'un rôle restant borné par `MAX_ADHESION_DMS`. L'usage est
+ * rendu si aucun message privé n'a été remis.
  * @param client Client Discord utilisé pour les appels API.
  * @param interaction Interaction utilisateur en cours.
  */
 async function getAdhesion(client: Client,
                            interaction: ChatInputCommandInteraction): Promise<void> {
-    const texts = GET_ADHESION_TEXTS[langOf(interaction.locale)];
+    const lang = langOf(interaction.locale);
+    const texts = GET_ADHESION_TEXTS[lang];
     if (!interaction.guild) {
         await safeReply(interaction, texts.notOnGuild);
         return;
@@ -81,7 +90,7 @@ async function getAdhesion(client: Client,
     // Sans permission, rien ne part vers le rôle : l'auteur reçoit sa copie.
     let roleMembers: GuildMember[] | null = null;
     if (!memberPermMissing && role !== null) {
-        const check = await checkRole(client, interaction, role, member, intInterval, channel !== null);
+        const check = await checkRole(client, interaction, role, member, {intInterval, withChannel: channel !== null, lang});
         if (check === REFUSED) return;
         roleMembers = check;
     }
@@ -90,13 +99,14 @@ async function getAdhesion(client: Client,
         ? reserveStaffDm(interaction.user.id)
         : null;
     if (quota && !quota.allowed) {
-        await safeFollowUp(interaction, quota.refusal(langOf(interaction.locale)), true, []);
+        await safeFollowUp(interaction, quota.refusal(lang), true, []);
         return;
     }
     const refusals: string[] = [];
+    const dmStats: DmStats = {delivered: 0};
     const delivered = await sendCountingQuota(
-        () => sendAdhesion(client, message, {channel, member, role}, memberPermMissing, interaction.user, {refusals, roleMembers}),
-        quota, role !== null);
+        () => sendAdhesion(client, message, {channel, member, role}, memberPermMissing, interaction.user, {refusals, roleMembers, lang, dmStats}),
+        quota, dmStats);
     await safeFollowUp(interaction, delivered ? texts.sent : [texts.failed, ...refusals].join("\n"), true, []);
     if (intInterval > 0) {
         const nextTransmission: Date = nextTransmissionAfter(new Date(), intInterval);
@@ -110,25 +120,24 @@ async function getAdhesion(client: Client,
 }
 
 /**
- * Lance l'envoi et rend l'usage du quota si personne n'a pu recevoir le texte.
- * Un envoi à un rôle qui échoue chez un seul membre (messages privés fermés)
- * est parti chez tous les autres : le rendre ouvrait le quota à 20 envois de
- * 50 messages par heure. Il reste donc compté.
+ * Lance l'envoi et rend l'usage du quota si **aucun** message privé n'a été
+ * remis (`dmStats.delivered === 0`), que l'envoi ait levé ou non. Le résultat
+ * global ne suffit pas : un envoi à un rôle qui échoue chez un seul membre, ou
+ * dont seul le salon demandé en même temps échoue, est parti chez les autres ;
+ * le rendre ouvrait le quota bien au-delà de sa limite. Il reste donc compté.
  * @param send Envoi à lancer.
  * @param quota Réservation du quota, ou `null` sans quota.
- * @param toRole L'envoi vise un rôle.
+ * @param dmStats Compte des messages privés remis, tenu par l'envoi.
  * @returns `true` si tout a été remis.
  */
 async function sendCountingQuota(send: () => Promise<boolean>,
                                  quota: StaffDmReservation | null,
-                                 toRole: boolean): Promise<boolean> {
-    let delivered = false;
+                                 dmStats: DmStats): Promise<boolean> {
     try {
-        delivered = await send();
+        return await send();
     } finally {
-        if (!delivered && !toRole && quota?.allowed) quota.release();
+        if (dmStats.delivered === 0 && quota?.allowed) quota.release();
     }
-    return delivered;
 }
 
 /** Rendu par {@link checkRole} quand la commande est refusée. */
@@ -146,9 +155,9 @@ const REFUSED = Symbol("refused");
  * @param interaction Interaction en cours, qui reçoit le refus.
  * @param role Rôle visé.
  * @param member Membre désigné en même temps, ou `null`.
- * @param intInterval Intervalle du rappel demandé, `0` sans rappel.
- * @param withChannel Un salon était aussi demandé : le refus dit qu'il n'a
- *   rien reçu.
+ * @param options `intInterval` : intervalle du rappel demandé, `0` sans
+ *   rappel ; `withChannel` : un salon était aussi demandé, le refus dit qu'il
+ *   n'a rien reçu ; `lang` : langue du refus.
  * @returns `REFUSED` si l'envoi est refusé (l'auteur en est avisé), sinon les
  *   membres du rôle déjà lus, ou `null` s'ils restent à lire.
  */
@@ -156,11 +165,10 @@ async function checkRole(client: Client,
                            interaction: ChatInputCommandInteraction,
                            role: Role,
                            member: GuildMember | null,
-                           intInterval: number,
-                           withChannel: boolean): Promise<GuildMember[] | null | typeof REFUSED> {
-    const channelNote = withChannel ? CHANNEL_NOT_SERVED : "";
+                           {intInterval, withChannel, lang}: {intInterval: number, withChannel: boolean, lang: Lang}): Promise<GuildMember[] | null | typeof REFUSED> {
+    const channelNote = withChannel ? CHANNEL_NOT_SERVED[lang] : "";
     if (isEveryoneRole(role)) {
-        await safeFollowUp(interaction, EVERYONE_REFUSED_NOTICE + channelNote, true, []);
+        await safeFollowUp(interaction, EVERYONE_REFUSED_NOTICES[lang] + channelNote, true, []);
         return REFUSED;
     }
     // Un intervalle illisible (`NaN`) n'est pas un rappel, pas plus que `0`.
@@ -172,13 +180,13 @@ async function checkRole(client: Client,
         // Rôle illisible : le plafond ne peut pas être vérifié, le rappel
         // n'est pas enregistré.
         await logAdhesionError(client, "getAdhesion membres du rôle illisibles", err);
-        await safeFollowUp(interaction, roleUnreadableNotice(role.name) + REMINDER_NOT_SAVED + channelNote, true, []);
+        await safeFollowUp(interaction, roleUnreadableNotice(role.name, lang) + REMINDER_NOT_SAVED[lang] + channelNote, true, []);
         return REFUSED;
     }
     const {recipients, roleCount} = await collectRecipients(client, role, member, members);
     if (recipients.length <= MAX_ADHESION_DMS) return members;
     await safeFollowUp(interaction,
-        recipientCapNotice(role.name, roleCount, recipients.length, MAX_ADHESION_DMS) + REMINDER_NOT_SAVED + channelNote,
+        recipientCapNotice(role.name, roleCount, recipients.length, MAX_ADHESION_DMS, lang) + REMINDER_NOT_SAVED[lang] + channelNote,
         true, []);
     return REFUSED;
 }

@@ -62,6 +62,16 @@ test("createRateLimiter_zeroWindow_throwsRangeError", () => {
   assert.throws(() => createRateLimiter(1, 0), RangeError);
 });
 
+test("createRateLimiter_windowAboveTimeoutLimit_throwsRangeError", () => {
+  assert.throws(() => createRateLimiter(1, 2 ** 31), RangeError);
+});
+
+test("createRateLimiter_windowAtTimeoutLimit_accepted", () => {
+  const limiter = createRateLimiter(1, 2 ** 31 - 1);
+
+  assert.deepEqual(limiter.take("a"), { allowed: true });
+});
+
 test("take_thousandExpiredKeys_sweepsThemAway", () => {
   const limiter = createRateLimiter(1, WINDOW);
   for (let i = 0; i < 1000; i++) {

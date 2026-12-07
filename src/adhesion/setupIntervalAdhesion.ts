@@ -24,6 +24,33 @@ export const CUSTOM_DM_REMINDER_CAP_TEXTS: Record<Lang, string> = {
     en: `Limit of ${MAX_CUSTOM_DM_REMINDERS} recurring custom-text DM reminders reached on this server: no reminder was saved. Delete one with /delete-rappel-adhesion.`,
 };
 
+/** Réponses de la programmation d'un rappel, par langue. */
+export const SETUP_REMINDER_TEXTS: Record<Lang, {
+    noSend: string;
+    invalidDate: string;
+    failed: string;
+    scheduled: (when: number, suite: string) => string;
+    everyDays: (days: number) => string;
+    totalSends: (count: number) => string;
+}> = {
+    fr: {
+        noSend: "Impossible de programmer un rappel sans aucun envoi à faire !",
+        invalidDate: "Échéance invalide : aucun rappel n'a été programmé. Vérifiez la date (jj/mm/aaaa) ou l'intervalle.",
+        failed: "Echec de la programmation ! Veuillez réessayer !",
+        scheduled: (when, suite) => `Rappel programmé. Prochain envoi <t:${when}:F> (**<t:${when}:R>**)${suite}.`,
+        everyDays: (days) => `, puis tous les **${days} jours**`,
+        totalSends: (count) => `, ${count} envois au total`,
+    },
+    en: {
+        noSend: "Cannot schedule a reminder with nothing to send!",
+        invalidDate: "Invalid date: no reminder was scheduled. Check the date (dd/mm/yyyy) or the interval.",
+        failed: "Scheduling failed! Please try again!",
+        scheduled: (when, suite) => `Reminder scheduled. Next send <t:${when}:F> (**<t:${when}:R>**)${suite}.`,
+        everyDays: (days) => `, then every **${days} days**`,
+        totalSends: (count) => `, ${count} sends in total`,
+    },
+};
+
 /**
  * Insère le rappel, en une instruction, seulement si l'auteur a moins de
  * {@link MAX_CUSTOM_DM_REMINDERS} rappels récurrents à texte personnalisé en
@@ -75,6 +102,8 @@ export async function setupIntervalAdhesion(
     const { message, channel, member, role } = target;
     const { intInterval, nextTransmission, iteration } = schedule;
     if (!interaction.guild) return;
+    const lang = langOf(interaction.locale);
+    const texts = SETUP_REMINDER_TEXTS[lang];
 
     // Un rappel qui n'a aucun envoi à faire n'est pas un rappel : on refuse de
     // l'écrire plutôt que de laisser la base décider de ce qu'il devient. Le
@@ -85,7 +114,7 @@ export async function setupIntervalAdhesion(
         await sendLog(client, "Rappel refusé : " + iteration + " n'est pas un nombre d'envois.");
         await safeFollowUp(
             interaction,
-            "Impossible de programmer un rappel sans aucun envoi à faire !",
+            texts.noSend,
             true,
             []
         );
@@ -116,7 +145,7 @@ export async function setupIntervalAdhesion(
         await sendLog(client, "Rappel refusé : date d'échéance invalide.");
         await safeFollowUp(
             interaction,
-            "Échéance invalide : aucun rappel n'a été programmé. Vérifiez la date (jj/mm/aaaa) ou l'intervalle.",
+            texts.invalidDate,
             true,
             []
         );
@@ -143,7 +172,7 @@ export async function setupIntervalAdhesion(
         ? await insertCapped(values, interaction.user.id, interaction.guild.id)
         : await insertUncapped(values);
     if (result.success && result.message === CAP_REACHED) {
-        await safeFollowUp(interaction, CUSTOM_DM_REMINDER_CAP_TEXTS[langOf(interaction.locale)], true, []);
+        await safeFollowUp(interaction, CUSTOM_DM_REMINDER_CAP_TEXTS[lang], true, []);
         return;
     }
 
@@ -151,7 +180,7 @@ export async function setupIntervalAdhesion(
         await sendLog(client, "Erreur lors de la programmation d'un rappel : " + result.message);
         await safeFollowUp(
             interaction,
-            "Echec de la programmation ! Veuillez réessayer !",
+            texts.failed,
             true,
             []
         );
@@ -166,28 +195,34 @@ export async function setupIntervalAdhesion(
     // lecteur, comme le fait déjà `/show-rappel-adhesion`.
     const quand: number = Math.floor(nextTransmission.getTime() / 1000);
     let suite: string = "";
-    if (storedIteration === ITERATION_UNLIMITED) suite = `, puis tous les **${intInterval} jours**`;
-    else if (storedIteration > 1) suite = `, ${storedIteration} envois au total`;
+    if (storedIteration === ITERATION_UNLIMITED) suite = texts.everyDays(intInterval);
+    else if (storedIteration > 1) suite = texts.totalSends(storedIteration);
     await safeFollowUp(
         interaction,
-        `Rappel programmé. Prochain envoi <t:${quand}:F> (**<t:${quand}:R>**)${suite}.`,
+        texts.scheduled(quand, suite),
         false,
         []
     );
 }
 
 /**
- * Écrit un rappel non soumis à {@link MAX_CUSTOM_DM_REMINDERS}.
+ * Écrit un rappel non soumis à {@link MAX_CUSTOM_DM_REMINDERS}. Comme
+ * {@link insertCapped}, ne lève pas : une base indisponible (restauration en
+ * cours, par exemple) devient un échec, que l'auteur apprend.
  * @param values Valeurs de l'insertion, dans l'ordre des colonnes.
  * @returns Résultat de l'écriture.
  */
 async function insertUncapped(values: unknown[]): Promise<status> {
-    const bdd: Bdd = await getBddInstance();
-    return bdd.set(
-        "AdhesionInterval",
-        ["message", "guild_id", "channel_id", "member_id", "role_id", "author_id", "interval_days", "nextTransmission", "iteration"],
-        values,
-    );
+    try {
+        const bdd: Bdd = await getBddInstance();
+        return await bdd.set(
+            "AdhesionInterval",
+            ["message", "guild_id", "channel_id", "member_id", "role_id", "author_id", "interval_days", "nextTransmission", "iteration"],
+            values,
+        );
+    } catch (error) {
+        return { success: false, message: `Error while adding "AdhesionInterval": ${(error as Error).message}` };
+    }
 }
 
 /** Marque d'un rappel refusé par {@link MAX_CUSTOM_DM_REMINDERS}. */

@@ -13,7 +13,7 @@ process.env.BDD_PATH = path.join(TMP_DIR, "bot.sqlite");
 process.env.OWNER_ID = "owner-1";
 process.env.INFO_SERV = "admin-channel-1";
 
-import { getBddInstance, resetBddInstance } from "../../bdd/Bdd.js";
+import { getBddInstance, resetBddInstance, setBddRestoring } from "../../bdd/Bdd.js";
 import { setupIntervalAdhesion } from "../../adhesion/setupIntervalAdhesion.js";
 import { ITERATION_UNLIMITED } from "../../adhesion/iteration.js";
 import { nextTransmissionAfter } from "../../adhesion/nextTransmission.js";
@@ -212,6 +212,27 @@ test("setupIntervalAdhesion_capReachedDefaultText_saved", async () => {
   await poserVersMembre({ author: "auteur-cap", guild: "guild-1", message: null });
 
   assert.equal((await rappelsDe("auteur-cap", "guild-1")).length, MAX_CUSTOM_DM_REMINDERS + 2);
+});
+
+test("setupIntervalAdhesion_englishLocaleScheduled_confirmationInEnglish", async () => {
+  const trace = await poserVersMembre({ author: "auteur-en", guild: "guild-1", message: null, locale: "en-US" });
+
+  assert.equal(trace.followUps.length, 1);
+  assert.match(trace.followUps[0], /^Reminder scheduled\. Next send <t:\d+:F>/);
+  assert.match(trace.followUps[0], /then every \*\*7 days\*\*/);
+});
+
+test("setupIntervalAdhesion_databaseUnavailableUncapped_repliesFailureWithoutThrow", async () => {
+  await resetBddInstance();
+  setBddRestoring(true);
+  try {
+    const trace = await poserVersMembre({ author: "auteur-restore", guild: "guild-1", message: null });
+
+    assert.deepEqual(trace.followUps, ["Echec de la programmation ! Veuillez réessayer !"]);
+  } finally {
+    setBddRestoring(false);
+    await getBddInstance();
+  }
 });
 
 test("ferme la base a la fin de la suite", async () => {

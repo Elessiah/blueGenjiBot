@@ -54,6 +54,13 @@ export const SET_TOURNAMENT_LINK_TEXTS: Record<Lang, {
     },
 };
 
+/** Libellés des liens dans la réponse anglaise (le français reprend `TOURNAMENT_LINK_LABELS`). */
+const TOURNAMENT_LINK_LABELS_EN: Readonly<Record<keyof typeof TOURNAMENT_LINK_LABELS, string>> = {
+    "reglement-fr": "Rules (French)",
+    "reglement-en": "Rules (English)",
+    "cast": "Caster form",
+};
+
 /**
  * @param guildId Serveur où la commande est lancée.
  * @returns `true` pour un serveur BlueGenji (`SERV_GENJI`, `SERV_RIVALS`).
@@ -68,7 +75,8 @@ export function isBlueGenjiGuild(guildId: string | null): boolean {
  * @param interaction Interaction `/set-tournoi-lien` (option `lien` requise, `url` facultative).
  */
 export async function setTournamentLink(client: Client, interaction: ChatInputCommandInteraction): Promise<void> {
-    const texts = SET_TOURNAMENT_LINK_TEXTS[langOf(interaction.locale)];
+    const lang = langOf(interaction.locale);
+    const texts = SET_TOURNAMENT_LINK_TEXTS[lang];
     try {
         if (!isBlueGenjiGuild(interaction.guildId) || !(await checkPermissions(interaction))) {
             await safeReply(interaction, texts.refused);
@@ -91,7 +99,7 @@ export async function setTournamentLink(client: Client, interaction: ChatInputCo
             await sendLog(client, `setTournamentLink error (${kind}): ${result.message}`);
             return;
         }
-        const label = TOURNAMENT_LINK_LABELS[kind];
+        const label = lang === "en" ? TOURNAMENT_LINK_LABELS_EN[kind] : TOURNAMENT_LINK_LABELS[kind];
         const shown = url ?? DEFAULT_TOURNAMENT_LINKS[kind];
         await safeReply(interaction, url === null ? texts.restored(label, shown) : texts.saved(label, shown));
         // Staff anonyme sur Discord, nommé dans les journaux du serveur (pm2) seulement.

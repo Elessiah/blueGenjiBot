@@ -1,5 +1,6 @@
 import {escapeMarkdown, type User} from "discord.js";
 import {displayNameLabel} from "../utils/displayNameLabel.js";
+import type {Lang} from "../tournament/staffMessageView.js";
 
 /**
  * Textes de l'envoi des adhésions : le message joint aux papiers et les avis
@@ -50,9 +51,15 @@ function memberDeliveredNotice(recipient: User): string {
  * pas en cause, et à ne viser que le rôle : un salon ou un membre servis en
  * même temps recevraient les papiers deux fois.
  * @param roleName Nom du rôle visé, ou `null` s'il est inconnu.
+ * @param lang Langue de l'avis (défaut : français, celle des messages privés).
  * @returns Le texte de l'avis.
  */
-function roleUnreadableNotice(roleName: string | null): string {
+function roleUnreadableNotice(roleName: string | null, lang: Lang = "fr"): string {
+    if (lang === "en") {
+        const role = roleName === null ? "the targeted role" : "the role “" + escapeMarkdown(roleName) + "”";
+        return "Could not send the membership papers by DM to the members of " + role +
+            ": Discord did not let the bot read them, none of them received the papers. Try again later, targeting this role only!";
+    }
     const role = roleName === null ? "du rôle visé" : "du rôle « " + escapeMarkdown(roleName) + " »";
     return "Echec de l'envoi des adhésions en message privé aux membres " + role +
         " : Discord n'a pas permis de les lire, aucun ne les a reçus. Réessayez plus tard en ne visant que ce rôle !";
@@ -93,9 +100,17 @@ function noRecipientNotice(roleName: string | null): string {
  * Refus d'un envoi qui vise `@everyone` : il enverrait les papiers en MP à
  * tout le serveur. Le texte propose le geste qui convient (un salon).
  */
-const EVERYONE_REFUSED_NOTICE = "Envoi refusé : le rôle @\u200beveryone ne peut pas être visé, " +
-    "il enverrait les adhésions en message privé à tout le serveur. " +
-    "Visez un rôle plus restreint, ou envoyez-les dans un salon !";
+const EVERYONE_REFUSED_NOTICES: Readonly<Record<Lang, string>> = {
+    fr: "Envoi refusé : le rôle @​everyone ne peut pas être visé, " +
+        "il enverrait les adhésions en message privé à tout le serveur. " +
+        "Visez un rôle plus restreint, ou envoyez-les dans un salon !",
+    en: "Sending refused: the @​everyone role cannot be targeted, " +
+        "it would send the membership papers by DM to the whole server. " +
+        "Target a smaller role, or send them in a channel!",
+};
+
+/** Version française de {@link EVERYONE_REFUSED_NOTICES} (messages privés). */
+const EVERYONE_REFUSED_NOTICE = EVERYONE_REFUSED_NOTICES.fr;
 
 /**
  * Refus d'un envoi en MP au-delà du plafond : aucun membre ne reçoit les
@@ -107,9 +122,17 @@ const EVERYONE_REFUSED_NOTICE = "Envoi refusé : le rôle @\u200beveryone ne peu
  * @param roleCount Membres du rôle à servir (bots écartés).
  * @param total Messages privés que l'envoi aurait demandés.
  * @param cap Plafond de messages privés par envoi.
+ * @param lang Langue de l'avis (défaut : français, celle des messages privés).
  * @returns Le texte de l'avis.
  */
-function recipientCapNotice(roleName: string | null, roleCount: number, total: number, cap: number): string {
+function recipientCapNotice(roleName: string | null, roleCount: number, total: number, cap: number, lang: Lang = "fr"): string {
+    if (lang === "en") {
+        const role = roleName === null ? "The targeted role" : "The role “" + escapeMarkdown(roleName) + "”";
+        const withMember = total > roleCount ? " (" + total + " DMs with the designated member)" : "";
+        return "DM sending refused: " + role + " has " + roleCount + " members" + withMember +
+            ", over the limit of " + cap + " DMs per send. No member received the membership papers by DM. " +
+            "Target a smaller role, or send them in a channel!";
+    }
     const role = roleName === null ? "Le rôle visé" : "Le rôle « " + escapeMarkdown(roleName) + " »";
     const withMember = total > roleCount ? " (" + total + " messages privés avec le membre désigné)" : "";
     return "Envoi en message privé refusé : " + role + " compte " + roleCount + " membres" + withMember +
@@ -177,6 +200,7 @@ export {
     channelDeliveredNotice,
     memberDeliveredNotice,
     EVERYONE_REFUSED_NOTICE,
+    EVERYONE_REFUSED_NOTICES,
     noRecipientNotice,
     recipientCapNotice,
     reminderRefusedSuffix,

@@ -64,3 +64,19 @@ test("setTournamentLink_englishLocalePartnerGuild_refusalInEnglish", async () =>
 
   assert.deepEqual(replies, ["❌ Command reserved for BlueGenji admins."]);
 });
+
+test("setTournamentLink_englishLocaleSaved_englishLabel", async () => {
+  const replies: string[] = [];
+  const interaction = {
+    guildId: "guild-genji",
+    user: { id: "owner-1" },
+    member: { id: "owner-1" },
+    locale: "en-US",
+    reply: async (p: { content?: string }) => { replies.push(p.content ?? ""); return {}; },
+    options: { getString: (name: string) => (name === "lien" ? "cast" : null) },
+  } as unknown as ChatInputCommandInteraction;
+
+  await setTournamentLink(fakeClient([]), interaction);
+
+  assert.match(replies[0] ?? "", /^✅ Caster form: default link restored/);
+});

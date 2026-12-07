@@ -43,14 +43,22 @@ export interface RateLimiter {
     size(): number;
 }
 
+/**
+ * Plus long délai que `setTimeout` respecte (2^31 - 1 ms, ~24,8 jours) : au-delà,
+ * Node le ramène à 1 ms, et la clé serait oubliée aussitôt après chaque usage.
+ */
+const MAX_WINDOW_MS = 2_147_483_647;
+
 /** Nombre de clés au-delà duquel les fenêtres échues sont purgées d'un coup. */
 const SWEEP_THRESHOLD = 1000;
 
 /**
  * @param limit Nombre d'usages permis par fenêtre (entier ≥ 1).
- * @param windowMs Durée de la fenêtre glissante, en millisecondes (> 0).
+ * @param windowMs Durée de la fenêtre glissante, en millisecondes (> 0 et
+ *   ≤ {@link MAX_WINDOW_MS}, que la minuterie d'oubli sait attendre).
  * @returns Un quota neuf, vide.
- * @throws Si `limit` ou `windowMs` n'est pas un nombre positif.
+ * @throws Si `limit` ou `windowMs` n'est pas un nombre positif, ou si
+ *   `windowMs` dépasse {@link MAX_WINDOW_MS}.
  */
 export function createRateLimiter(limit: number, windowMs: number): RateLimiter {
     if (!Number.isInteger(limit) || limit < 1) {
@@ -58,6 +66,9 @@ export function createRateLimiter(limit: number, windowMs: number): RateLimiter 
     }
     if (!Number.isFinite(windowMs) || windowMs <= 0) {
         throw new RangeError("windowMs must be a positive number");
+    }
+    if (windowMs > MAX_WINDOW_MS) {
+        throw new RangeError("windowMs must not exceed the setTimeout limit (2^31 - 1 ms)");
     }
     const usages = new Map<string, number[]>();
     const expiries = new Map<string, ReturnType<typeof setTimeout>>();
@@ -83,8 +94,12 @@ export function createRateLimiter(limit: number, windowMs: number): RateLimiter 
         }
         const delay = Math.max(0, times[times.length - 1] + windowMs - now);
         const timer = setTimeout(() => {
-            expiries.delete(key);
-            usages.delete(key);
+            try {
+                expiries.delete(key);
+                usages.delete(key);
+            } catch (err) {
+                console.error("[rateLimit] oubli d'une clé échoué :", err);
+            }
         }, delay);
         timer.unref?.();
         expiries.set(key, timer);

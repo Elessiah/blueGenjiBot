@@ -45,6 +45,8 @@ type Setup = {
   firstMemberClosed?: boolean;
   /** Langue du client Discord de l'auteur. */
   locale?: string;
+  /** Le salon demandé refuse le message (permissions). */
+  channelFails?: boolean;
 };
 
 /**
@@ -92,7 +94,7 @@ function fakeInteraction(trace: string[], setup: Setup): ChatInputCommandInterac
         if (name === "message") return setup.message ?? null;
         return null;
       },
-      getChannel: () => (setup.channel ? { name: "general", guild, send: record("channel:general") } : null),
+      getChannel: () => (setup.channel ? { name: "general", guild, send: setup.channelFails ? closed : record("channel:general") } : null),
       getMember: () => null,
       getRole: () => role,
     },
@@ -226,4 +228,61 @@ test("getAdhesion_englishLocale_repliesInEnglish", async () => {
 
   assert.equal(trace[0], "reply Sending the membership papers...");
   assert.ok(trace.includes("followUp Sent successfully!"));
+});
+
+test("getAdhesion_memberDmDeliveredChannelFailed_quotaKept", async () => {
+  resetStaffDmQuotaForTests();
+  for (let i = 0; i < STAFF_DM_LIMIT - 1; i++) reserveStaffDm("owner-1");
+  await getAdhesion(quietClient, fakeInteraction([], { members: 2, message: "Texte libre", channel: true, channelFails: true }));
+  const trace: string[] = [];
+
+  await getAdhesion(quietClient, fakeInteraction(trace, { members: 2, message: "Texte libre" }));
+
+  assert.match(trace[1], /^followUp Limite de 10 messages par heure atteinte/);
+  resetStaffDmQuotaForTests();
+});
+
+test("getAdhesion_roleOverCapImmediateSend_quotaReleased", async () => {
+  resetStaffDmQuotaForTests();
+  for (let i = 0; i < STAFF_DM_LIMIT - 1; i++) reserveStaffDm("owner-1");
+  await getAdhesion(quietClient, fakeInteraction([], { members: 51, message: "Texte libre" }));
+  const trace: string[] = [];
+
+  await getAdhesion(quietClient, fakeInteraction(trace, { members: 2, message: "Texte libre" }));
+
+  assert.equal(trace.filter((t) => t.startsWith("dm:u")).length, 2);
+  resetStaffDmQuotaForTests();
+});
+
+test("getAdhesion_memberDmFailed_quotaReleased", async () => {
+  resetStaffDmQuotaForTests();
+  for (let i = 0; i < STAFF_DM_LIMIT - 1; i++) reserveStaffDm("owner-1");
+  await getAdhesion(quietClient, fakeInteraction([], { members: 1, message: "Texte libre", firstMemberClosed: true }));
+  const trace: string[] = [];
+
+  await getAdhesion(quietClient, fakeInteraction(trace, { members: 2, message: "Texte libre" }));
+
+  assert.equal(trace.filter((t) => t.startsWith("dm:u")).length, 2);
+  resetStaffDmQuotaForTests();
+});
+
+test("getAdhesion_englishLocaleRoleOverCapReminderWithChannel_refusalInEnglish", async () => {
+  resetStaffDmQuotaForTests();
+  const trace: string[] = [];
+
+  await getAdhesion(quietClient, fakeInteraction(trace, { members: 51, interval: "7", channel: true, locale: "en-US" }));
+
+  assert.equal(trace.length, 2);
+  assert.match(trace[1], /^followUp DM sending refused: The role “Membres” has 51 members/);
+  assert.match(trace[1], / No reminder was saved\. Nothing was sent, not even in the requested channel/);
+});
+
+test("getAdhesion_englishLocaleImmediateOverCap_refusalInEnglish", async () => {
+  resetStaffDmQuotaForTests();
+  const trace: string[] = [];
+
+  await getAdhesion(quietClient, fakeInteraction(trace, { members: 51, locale: "en-US" }));
+
+  const reply = trace.find((t) => t.startsWith("followUp Sending failed!"));
+  assert.match(reply ?? "", /\nDM sending refused: The role “Membres” has 51 members/);
 });
