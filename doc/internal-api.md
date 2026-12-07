@@ -40,11 +40,15 @@ Au démarrage et à chaque nouvelle session Discord, le bot relit l'historique d
     déploiement.
 
 - `POST /internal/auth/send-code`
-  - Body: `{ "discordId": "123...", "code": "123456", "locale": "fr", "purpose": "login" }`
+  - Body: `{ "discordId": "123...", "code": "7K3QX9MD", "locale": "fr", "purpose": "login" }`
   - `discordId` : identifiant Discord (17 à 20 chiffres), sinon **400**
     `INVALID_PAYLOAD`. En cas d'échec d'envoi, le journal ne porte que le code
     d'erreur de Discord, jamais son texte (qui peut citer l'identifiant reçu).
-  - Envoie un DM Discord avec un code à six chiffres, **rédigé par le bot**.
+  - `code` : **8 caractères** de l'alphabet base32 de Crockford (chiffres et
+    majuscules sans `I`, `L`, `O`, `U`), tiré, haché et vérifié par le site
+    seul. Six chiffres restent acceptés le temps du déploiement (bot déployé
+    avant le site). Toute autre forme : **400** `INVALID_PAYLOAD`.
+  - Envoie un DM Discord avec ce code, **rédigé par le bot**.
     `purpose` en dit l'objet : `"login"` (défaut, et toute autre valeur) pour
     la connexion au site par Discord ; `"handle"` pour la certification ou le
     changement du tag Discord d'un compte du site — le message dit alors qu'il

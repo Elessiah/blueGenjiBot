@@ -11,6 +11,7 @@ import {
   bilingualText,
   formatBanDate,
   localizedText,
+  isLoginCode,
   loginCodeMessage,
   parseCodePurpose,
   parseDmLocale,
@@ -155,4 +156,33 @@ test("banNoticeMessage : la coupe ne sépare jamais un émoji en deux", () => {
   assert.ok(msg.length <= 2000);
   assert.ok(msg.endsWith("c…"));
   assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(msg), false);
+});
+
+test("isLoginCode_eightCrockfordChars_returnsTrue", () => {
+  assert.equal(isLoginCode("7K3QX9MD"), true);
+  assert.equal(isLoginCode("00000000"), true);
+  assert.equal(isLoginCode("ZZZZZZZZ"), true);
+});
+
+test("isLoginCode_sixDigitsLegacy_returnsTrue", () => {
+  assert.equal(isLoginCode("042137"), true);
+});
+
+test("isLoginCode_excludedLetter_returnsFalse", () => {
+  assert.equal(isLoginCode("7K3QX9MI"), false);
+  assert.equal(isLoginCode("7K3QX9ML"), false);
+  assert.equal(isLoginCode("7K3QX9MO"), false);
+  assert.equal(isLoginCode("7K3QX9MU"), false);
+});
+
+test("isLoginCode_lowercase_returnsFalse", () => {
+  assert.equal(isLoginCode("7k3qx9md"), false);
+});
+
+test("isLoginCode_lengthBoundaries_returnsFalse", () => {
+  assert.equal(isLoginCode("7K3QX9M"), false);
+  assert.equal(isLoginCode("7K3QX9MDA"), false);
+  assert.equal(isLoginCode("12345"), false);
+  assert.equal(isLoginCode("1234567"), false);
+  assert.equal(isLoginCode("ABCDEF"), false);
 });

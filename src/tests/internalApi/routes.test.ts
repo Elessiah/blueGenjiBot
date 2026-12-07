@@ -756,6 +756,21 @@ test("/internal/auth/send-code : code envoyé en MP et inscrit au flux sans nomm
   assert.ok(!last.summary.includes("123456789012345678"));
 });
 
+test("sendCode_eightCharCode_sendsDm200", async () => {
+  const res = await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "7K3QX9MD", locale: "fr" } });
+  assert.equal(res.status, 200);
+  assert.deepEqual(state.dms, ["123456789012345678: BlueGenji - Code de connexion: **7K3QX9MD** (valide 10 minutes)."]);
+});
+
+test("sendCode_invalidNewFormatCode_returns400", async () => {
+  for (const code of ["7K3QX9MO", "7K3QX9MDA"]) {
+    const res = await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code } });
+    assert.equal(res.status, 400, code);
+    assert.deepEqual(res.body, { error: "INVALID_PAYLOAD" });
+  }
+  assert.deepEqual(state.dms, []);
+});
+
 test("/internal/auth/send-code : la langue du compte choisit le message, une valeur inconnue le rend bilingue", async () => {
   const cases: Array<[unknown, string]> = [
     ["fr", "BlueGenji - Code de connexion: **123123** (valide 10 minutes)."],

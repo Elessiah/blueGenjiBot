@@ -39,7 +39,7 @@ import {
 } from "./internalApi/helpers.js";
 import { parseSiteVisitStats, saveSiteVisitStats } from "./siteVisits/siteVisits.js";
 import { parseDirectMessageRequest, parseRefereeAlert, refereeDmMessage as dmCopy } from "./notifications/notifications.js";
-import { loginCodeMessage, parseCodePurpose, parseDmLocale } from "./notifications/dmLanguage.js";
+import { isLoginCode, loginCodeMessage, parseCodePurpose, parseDmLocale } from "./notifications/dmLanguage.js";
 import { deliverDirectMessages, alertLeadership, alertReferees, HomeGuildUnavailableError } from "./notifications/deliver.js";
 import { HandleResolutionTimeoutError, resolveDiscordHandle } from "./notifications/resolveHandle.js";
 import { MESSAGE_RETENTION_DAYS } from "./privacy/retentionPeriods.js";
@@ -496,8 +496,9 @@ export function startInternalApi(client: Client) {
     const code = String(req.body?.code || "").trim();
 
     // Un identifiant Discord (snowflake) compte 17 à 20 chiffres : hors de
-    // cette forme, l'erreur de Discord recopierait la valeur reçue.
-    if (!/^\d{17,20}$/.test(discordId) || !/^\d{6}$/.test(code)) {
+    // cette forme, l'erreur de Discord recopierait la valeur reçue. Le code a
+    // 8 caractères base32 (6 chiffres pour un site pas encore déployé).
+    if (!/^\d{17,20}$/.test(discordId) || !isLoginCode(code)) {
       res.status(400).json({ error: "INVALID_PAYLOAD" });
       return;
     }
