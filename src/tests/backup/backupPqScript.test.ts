@@ -97,6 +97,41 @@ test("ageVersion_v1100_comparedNumerically_accepted", skipNoBash, () => {
   assert.equal(result.status, 0, result.stderr);
 });
 
+test("ageVersion_v0990_refused", skipNoBash, () => {
+  const result = runPqSection("v0.99.0", `${PQ_KEY}\n`);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /age v0\.99\.0 refusé : 1\.3\.0 au moins/);
+});
+
+test("ageVersion_v129_refused", skipNoBash, () => {
+  const result = runPqSection("v1.2.9", `${PQ_KEY}\n`);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /age v1\.2\.9 refusé/);
+});
+
+test("ageVersion_preRelease130_refused", skipNoBash, () => {
+  // Préversion : le format des clés post-quantiques n'y était pas encore figé.
+  const result = runPqSection("v1.3.0-rc.1", `${PQ_KEY}\n`);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /age v1\.3\.0-rc\.1 refusé : 1\.3\.0 au moins/);
+});
+
+test("ageVersion_buildMetadata140_refused", skipNoBash, () => {
+  const result = runPqSection("v1.4.0+dirty", `${PQ_KEY}\n`);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /age v1\.4\.0\+dirty refusé/);
+});
+
+test("ageVersion_trailingText_refused", skipNoBash, () => {
+  const result = runPqSection("v1.4.0 (patched)", `${PQ_KEY}\n`);
+
+  assert.equal(result.status, 1);
+});
+
 test("ageVersion_devel_refused", skipNoBash, () => {
   const result = runPqSection("(devel)", `${PQ_KEY}\n`);
 
@@ -121,7 +156,7 @@ test("checkPqRecipients_classicKey_refusedWithLineNumberNotContent", skipNoBash,
   const result = runPqSection("v1.4.0", `${PQ_KEY}\n# ancienne clé\n${CLASSIC_KEY}\n`);
 
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /destinataire non post-quantique \(.*backup-recipients\.txt, ligne 3\)/);
+  assert.match(result.stderr, /destinataire non post-quantique \(backup-recipients\.txt, ligne 3\)/);
   assert.equal(result.stderr.includes(CLASSIC_KEY), false);
 });
 
@@ -152,6 +187,34 @@ test("checkPqRecipients_onlyComments_refusedNoKey", skipNoBash, () => {
 
   assert.equal(result.status, 1);
   assert.match(result.stderr, /aucune clé de chiffrement dans/);
+});
+
+test("checkPqRecipients_uppercasePrefix_refused", skipNoBash, () => {
+  const result = runPqSection("v1.4.0", `${PQ_KEY.toUpperCase()}\n`);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /destinataire non post-quantique \(backup-recipients\.txt, ligne 1\)/);
+});
+
+test("checkPqRecipients_classicKey_messageNamesFileWithoutHostPath", skipNoBash, () => {
+  // Le statut part tel quel sur Discord : ni compte ni chemin d'installation.
+  const result = runPqSection("v1.4.0", `${CLASSIC_KEY}\n`);
+
+  assert.match(result.stderr, /\(backup-recipients\.txt, ligne 1\)/);
+  assert.doesNotMatch(result.stderr, /bluegenji-pq-/);
+});
+
+test("checkPqRecipients_noKey_messageNamesFileWithoutHostPath", skipNoBash, () => {
+  const result = runPqSection("v1.4.0", "# vide\n");
+
+  assert.match(result.stderr, /aucune clé de chiffrement dans backup-recipients\.txt$/m);
+});
+
+test("checkPqRecipients_missingFile_messageNamesFileWithoutHostPath", skipNoBash, () => {
+  const result = runPqSection("v1.4.0", null);
+
+  assert.match(result.stderr, /clé de chiffrement absente \(backup-recipients\.txt\)/);
+  assert.doesNotMatch(result.stderr, /bluegenji-pq-/);
 });
 
 test("checkPqRecipients_missingFile_refused", skipNoBash, () => {
@@ -198,7 +261,7 @@ function writeStubs(dir: string): void {
 }
 
 /** Exécute le script entier avec de faux binaires ; rend le statut JSON et les appels rclone. */
-function runFullBackup(version: string, recipients: string): { status: number | null; stderr: string; statusJson: { ok: boolean; error: string }; rcloneCalls: string } {
+function runFullBackup(version: string, recipients: string, envOverrides: (dir: string) => Record<string, string> = () => ({})): { status: number | null; stderr: string; statusJson: { ok: boolean; error: string }; rcloneCalls: string } {
   const dir = tempDir("bluegenji-pq-full-");
   try {
     fs.mkdirSync(`${dir}/bin`);
@@ -222,6 +285,7 @@ function runFullBackup(version: string, recipients: string): { status: number | 
         UPLOADS_DIR: "",
         AGE_STUB_VERSION: version,
         RCLONE_STUB_LOG: `${dir}/rclone.log`,
+        ...envOverrides(dir),
       },
     });
     return {
@@ -261,4 +325,28 @@ test("backupScript_pqSetup_archiveUploadedAndStatusOk", skipNoFullRun, () => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.statusJson.ok, true);
   assert.match(result.rcloneCalls, /^copy \S+\/bluegenji-\d{4}-\d{2}-\d{2}\.tar\.age distant:BlueGenji\/backups /m);
+});
+
+test("backupScript_classicRecipient_statusErrorCarriesNoHostPath", skipNoFullRun, () => {
+  // Le statut est relu par /backup-check et le rapport du lundi, sur Discord.
+  const result = runFullBackup("v1.4.0", `${CLASSIC_KEY}\n`);
+
+  assert.match(result.statusJson.error, /\(recipients\.txt, ligne 1\)/);
+  assert.doesNotMatch(result.statusJson.error, /bluegenji-pq-full-/);
+});
+
+test("backupScript_missingDatabase_statusErrorNamesFileWithoutPath", skipNoFullRun, () => {
+  const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`, (dir) => ({ BDD_PATH: `${dir}/absente.sqlite` }));
+
+  assert.equal(result.statusJson.ok, false);
+  assert.match(result.statusJson.error, /base SQLite introuvable \(absente\.sqlite\)/);
+  assert.doesNotMatch(result.statusJson.error, /bluegenji-pq-full-/);
+});
+
+test("backupScript_missingMysqlDefaults_statusErrorNamesFileWithoutPath", skipNoFullRun, () => {
+  const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`, (dir) => ({ MYSQL_DEFAULTS_FILE: `${dir}/my.cnf`, DB_DATABASE: "site" }));
+
+  assert.equal(result.statusJson.ok, false);
+  assert.match(result.statusJson.error, /fichier d'identifiants MySQL introuvable \(my\.cnf\)/);
+  assert.doesNotMatch(result.statusJson.error, /bluegenji-pq-full-/);
 });

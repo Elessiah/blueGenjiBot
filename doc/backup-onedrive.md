@@ -165,19 +165,24 @@ sudo apt update && sudo apt install -y sqlite3 mariadb-client gnupg golang-go
 ```
 
 `gnupg` vérifie la signature de `rclone`, `golang-go` sert seulement à
-installer `sigsum-verify`, qui vérifie celle d'`age` (ci-dessous).
+installer `sigsum-verify`, qui vérifie celle d'`age` (ci-dessous). Il faut
+**Go 1.23 au moins** (`go version`) : Debian 13 le livre ; sous Debian 12 /
+Raspberry Pi OS Bookworm (Go 1.19), prendre celui des rétroportages —
+`sudo apt install -y -t bookworm-backports golang-1.23-go` (dépôt
+`bookworm-backports` activé), puis remplacer `go` par `/usr/lib/go-1.23/bin/go`
+dans la commande `go install` du § 1 bis.
 
 **`rclone` ne doit pas venir d'APT** : Debian livre une version de 2022, trop
 ancienne pour certains fournisseurs (sur OneDrive, elle échoue à l'envoi en
 `401 Unauthorized` alors que la lecture fonctionne — symptôme trompeur).
-Installe le binaire officiel à côté du paquet :
+On installe donc le binaire officiel.
 
 La somme `SHA256SUMS` vient du même serveur que le binaire : seule, elle ne
 prouve rien contre un miroir compromis, qui servirait les deux. Elle est donc
 d'abord vérifiée par sa **signature PGP**, contre l'empreinte de la clé de
 publication de rclone, **figée ici** (`FBF737ECE9F8AB18604BD2AC93935E02FF3B54FA`,
 publiée sur <https://rclone.org/release_signing/> et dans le DNS :
-`dig +short key.rclone.org txt`) :
+`dig +short key.rclone.org txt`). Les commandes :
 
 ```bash
 cd "$(mktemp -d)"
@@ -451,9 +456,12 @@ fichiers classiques sont gardés à côté, pour le retour arrière.
 
    ```bash
    cp -p ~/.bluegenji-backup.key ~/.bluegenji-backup-classique.key
-   cat ~/.bluegenji-backup-pq.key ~/.bluegenji-backup-classique.key > ~/.bluegenji-backup.key.new
-   install -m 600 ~/.bluegenji-backup.key.new ~/.bluegenji-backup.key && rm ~/.bluegenji-backup.key.new
+   cat ~/.bluegenji-backup-pq.key ~/.bluegenji-backup-classique.key | install -m 600 /dev/stdin ~/.bluegenji-backup.key
+   grep -c '^AGE-SECRET-KEY-' ~/.bluegenji-backup.key   # 2
    ```
+
+   Les deux clés privées passent directement dans le fichier final, déjà en
+   `600` : aucun fichier intermédiaire lisible par un autre compte.
 
 4. **Remplacer les destinataires** — la nouvelle clé seule, plus une clé de
    secours **post-quantique** s'il y en avait une (à régénérer avec
@@ -491,22 +499,27 @@ fichiers classiques sont gardés à côté, pour le retour arrière.
    et détruire la copie hors ligne de l'ancienne clé. `/backup-check` doit
    toujours rendre trois « ✅ ».
 
-**Retour arrière.**
+**Retour arrière.** Le fichier d'identités du bot (`~/.bluegenji-backup.key`)
+**garde ses deux clés** dans tous les cas : dès l'étape 4, une sauvegarde peut
+déjà être partie chiffrée pour la clé post-quantique (le cron de 23 h 49 lit
+`backup-recipients.txt`, même avec l'ancienne version du bot), et
+`/restore-backup` comme `/backup-check` ne la reliraient plus sans elle. Seuls
+les destinataires reviennent en arrière.
 
-- **Avant l'étape 5** (rien n'est encore déployé) : remettre les fichiers
-  classiques —
-  `install -m 600 ~/.bluegenji-backup-classique.key ~/.bluegenji-backup.key`
-  et `cp -p scripts/backup-recipients-classique.txt scripts/backup-recipients.txt`.
-  L'`age` officiel peut rester : il chiffre et déchiffre aussi les clés
-  classiques.
+- **Avant l'étape 5** (rien n'est encore déployé) : remettre les destinataires
+  classiques — `cp -p scripts/backup-recipients-classique.txt
+  scripts/backup-recipients.txt`. L'`age` officiel peut rester : il chiffre et
+  déchiffre aussi les clés classiques.
 - **Après l'étape 5** : le contrôle n'a **aucun réglage** pour revenir aux clés
   classiques. Une sauvegarde qui échoue se répare (le statut dit pourquoi :
   version d'`age`, ou numéro de la ligne refusée de `backup-recipients.txt`) ;
   à défaut, redéployer la version précédente du bot **et** remettre les
-  fichiers classiques comme ci-dessus.
-- **Une archive post-quantique déjà envoyée** reste lisible tant que
-  `~/.bluegenji-backup-pq.key` (ou sa copie) existe : ne jamais l'effacer lors
-  d'un retour arrière.
+  destinataires classiques comme ci-dessus.
+- **Une archive post-quantique déjà envoyée** reste lisible tant que la clé
+  post-quantique existe : ne jamais la retirer de `~/.bluegenji-backup.key` ni
+  effacer `~/.bluegenji-backup-pq.key` (ou sa copie hors ligne) lors d'un retour
+  arrière, ni avant la purge de la dernière archive post-quantique
+  (`RETENTION_DAYS`, corbeille et versions comprises).
 
 ### Changement de fournisseur
 

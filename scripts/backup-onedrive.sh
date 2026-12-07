@@ -264,17 +264,19 @@ done
 AGE_PQ_MIN_VERSION="1.3.0"
 
 # `age --version` rend « v1.4.0 » (binaire officiel) ; une version illisible
-# (paquet de distribution « (devel) », sortie vide) est refusée.
+# (paquet de distribution « (devel) », sortie vide) est refusée, comme une
+# préversion (« v1.3.0-rc.1 ») : seul le format définitif des clés est sûr.
 age_version_supports_pq() {
   local version="${1#v}"
-  [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+ ]] || return 1
+  [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+$ ]] || return 1
   local major=$((10#${BASH_REMATCH[1]})) minor=$((10#${BASH_REMATCH[2]}))
   (( major > 1 || (major == 1 && minor >= 3) ))
 }
 
 # Chaque ligne utile du fichier des destinataires doit être une clé `age1pq1…`
 # (alphabet bech32) ; commentaires (`#`) et lignes vides sont ignorés, comme par
-# age. Le refus cite le numéro de la ligne, jamais son contenu.
+# age. Le refus cite le numéro de la ligne, jamais son contenu, et le nom du
+# fichier sans son chemin : le statut part tel quel sur Discord.
 check_pq_recipients() {
   local line number=0 count=0
   while IFS= read -r line || [[ -n "$line" ]]; do
@@ -282,21 +284,21 @@ check_pq_recipients() {
     line="${line%$'\r'}"
     [[ -z "$line" || "$line" == "#"* ]] && continue
     [[ "$line" =~ ^age1pq1[02-9ac-hj-np-z]+$ ]] \
-      || fail "destinataire non post-quantique ($AGE_RECIPIENTS_FILE, ligne $number) : seules les clés age1pq1 sont acceptées — voir doc/backup-onedrive.md"
+      || fail "destinataire non post-quantique (${AGE_RECIPIENTS_FILE##*/}, ligne $number) : seules les clés age1pq1 sont acceptées — voir doc/backup-onedrive.md"
     count=$((count + 1))
   done < "$AGE_RECIPIENTS_FILE"
-  (( count > 0 )) || fail "aucune clé de chiffrement dans $AGE_RECIPIENTS_FILE"
+  (( count > 0 )) || fail "aucune clé de chiffrement dans ${AGE_RECIPIENTS_FILE##*/}"
 }
 
 AGE_VERSION="$(age --version 2>/dev/null | head -n 1 | tr -d '\r' | cut -c 1-40)" || AGE_VERSION=""
 age_version_supports_pq "$AGE_VERSION" \
   || fail "age ${AGE_VERSION:-de version illisible} refusé : $AGE_PQ_MIN_VERSION au moins pour les clés post-quantiques — voir doc/backup-onedrive.md"
-[[ -f "$AGE_RECIPIENTS_FILE" ]] || fail "clé de chiffrement absente ($AGE_RECIPIENTS_FILE)"
+[[ -f "$AGE_RECIPIENTS_FILE" ]] || fail "clé de chiffrement absente (${AGE_RECIPIENTS_FILE##*/})"
 check_pq_recipients
 
 # --- 1. Snapshot SQLite -------------------------------------------------------
 # `.backup` (et non une copie fichier) : la base est lue pendant que le bot écrit.
-[[ -f "$BDD_PATH" ]] || fail "base SQLite introuvable ($BDD_PATH)"
+[[ -f "$BDD_PATH" ]] || fail "base SQLite introuvable (${BDD_PATH##*/})"
 sqlite3 "$BDD_PATH" ".backup '$WORK_DIR/database.sqlite'" \
   || fail "snapshot SQLite impossible"
 STATUS_PARTS="sqlite"
@@ -304,7 +306,7 @@ STATUS_PARTS="sqlite"
 # --- 2. Dump MySQL du site ----------------------------------------------------
 # Optionnel : sans identifiants configurés, la sauvegarde du bot part quand même.
 if [[ -n "$MYSQL_DEFAULTS_FILE" && -n "$DB_DATABASE" ]]; then
-  [[ -f "$MYSQL_DEFAULTS_FILE" ]] || fail "fichier d'identifiants MySQL introuvable ($MYSQL_DEFAULTS_FILE)"
+  [[ -f "$MYSQL_DEFAULTS_FILE" ]] || fail "fichier d'identifiants MySQL introuvable (${MYSQL_DEFAULTS_FILE##*/})"
   # --single-transaction : dump cohérent sans verrouiller le site en écriture.
   mysqldump --defaults-extra-file="$MYSQL_DEFAULTS_FILE" \
     --single-transaction --quick --routines --events \
