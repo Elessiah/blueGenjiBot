@@ -56,8 +56,9 @@ export const SEND_CODE_PER_MINUTE = 150;
  * divisé par le nombre de serveurs BlueGenji (trente recherches par minute
  * avec les deux serveurs de l'association), bien sous ce que la file du site
  * peut demander (128) — une rafale de tags, inventés ou non, au-delà se voit
- * refuser `BOT_RESOLVE_BUSY` le reste de la minute, pour tous ; l'identifiant
- * numérique et le bouton Discord, qui ne cherchent rien, restent ouverts. Facturés serveur par serveur sur un budget
+ * refuser `BOT_RESOLVE_BUSY` le reste de la minute, pour tous ; le bouton
+ * Discord, et l'identifiant numérique tant que le quota de
+ * {@link RESOLVE_PER_MINUTE} appels n'est pas atteint, restent ouverts. Facturés serveur par serveur sur un budget
  * commun, un tag inconnu (tous les serveurs) coûtait bien plus qu'un membre
  * (un seul) : qui épuisait le budget à quelques places près lisait au message
  * reçu, ou non, par son propre compte si le tag essayé juste avant était
@@ -77,8 +78,12 @@ export const GATEWAY_HOME_SEARCHES_PER_MINUTE = 60;
  * serveur laissait une seule recherche, le bot étant dans plus de trente
  * partenaires, vider le budget à mi-chemin — un joueur des seuls derniers
  * partenaires n'était jamais trouvé, un tag inconnu jamais « introuvable ».
- * Plus de partenaires que le budget : la recherche passe quand la minute est
- * vide (une seule par minute), plutôt que jamais.
+ * Capacité : trente divisé par le nombre de partenaires recherches par minute
+ * (une seule dès seize partenaires). Plus de partenaires que le budget : la
+ * recherche passe quand la minute est vide, plutôt que jamais — et envoie
+ * alors, cette minute-là, une requête par partenaire qu'elle atteint avant son
+ * échéance, au-delà des trente (discord.js met en file ce qui dépasse la
+ * limite de la passerelle).
  */
 export const GATEWAY_PARTNER_SEARCHES_PER_MINUTE = 30;
 
@@ -110,13 +115,13 @@ interface BulkWindowBudget { take(count: number, now: number): boolean }
  * @returns Un budget vide.
  */
 function createBulkWindowBudget(capacity: number, windowMs: number): BulkWindowBudget {
-  // Une date par place prise, dans l'ordre : au plus `max(capacity, count)`.
+  // Une date par place prise : au plus `max(capacity, count)`. Filtrées une à
+  // une, sans supposer l'ordre : une horloge qui recule ne fausse pas le compte.
   let stamps: number[] = [];
   return {
     take(count, now) {
       if (count <= 0) { return true; }
-      const firstLive = stamps.findIndex((at) => at > now - windowMs);
-      stamps = firstLive < 0 ? [] : stamps.slice(firstLive);
+      stamps = stamps.filter((at) => at > now - windowMs);
       if (stamps.length > 0 && stamps.length + count > capacity) { return false; }
       for (let i = 0; i < count; i++) { stamps.push(now); }
       return true;

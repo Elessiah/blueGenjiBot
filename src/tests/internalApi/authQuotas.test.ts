@@ -160,6 +160,14 @@ test("takeGatewayPartnerSearches_afterMinute_allowedAgain", () => {
   assert.equal(takeGatewayPartnerSearches(1, T0 + 60 * 1000), true);
 });
 
+test("takeGatewayPartnerSearches_clockStepsBack_expiredPlacesStillFreed", () => {
+  // L'horloge recule de 2 s entre deux réservations : les places les plus
+  // anciennes, prises « après » les autres, expirent quand même à leur heure.
+  takeGatewayPartnerSearches(10, T0);
+  takeGatewayPartnerSearches(10, T0 - 2000);
+  assert.equal(takeGatewayPartnerSearches(11, T0 + 59_000), true);
+});
+
 test("internalApiTokenCutsSite_blank_true", () => {
   assert.equal(internalApiTokenCutsSite("blank", "127.0.0.1"), true);
 });

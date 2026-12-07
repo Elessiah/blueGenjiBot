@@ -17,7 +17,7 @@ import express, { type Request, type Response, type NextFunction } from "express
 import type { Client } from "discord.js";
 import { getBddInstance } from "./bdd/Bdd.js";
 import { sendAlert, sendLog, sendLogConfirmed, type LogKind } from "./safe/sendLog.js";
-import { describeError, safeErrorDetail } from "./safe/errorGuards.js";
+import { describeError, discordJsonCode, safeErrorDetail } from "./safe/errorGuards.js";
 import { recordEvent, getBacklog, subscribe } from "./feed/feedBus.js";
 import { getSnapshotsBetween } from "./snapshots/dailySnapshot.js";
 import { listModules, isValidModule, setModuleEnabled, MODULE_KEYS, type ModuleKey } from "./modules/moduleGuard.js";
@@ -634,20 +634,27 @@ export function startInternalApi(client: Client) {
     // envoi refusé par le quota ne gonfle pas le signal « site revenu en arrière ».
     if (isLegacyLoginCode(code)) { warnLegacyLoginCode(); }
 
+    // Vrai une fois l'envoi lancé : un échec avant ne peut rien avoir écrit.
+    let sending = false;
     try {
       const user = await client.users.fetch(discordId);
       // Langue du compte du site quand il existe ; sans elle (pas de compte,
       // site plus ancien qui ne l'envoie pas), un message bilingue. `purpose`
       // distingue un code de tag (certification, changement) d'une connexion.
+      sending = true;
       await user.send(loginCodeMessage(code, parseDmLocale(req.body?.locale), parseCodePurpose(req.body?.purpose)));
       await recordEvent(client, 'auth', 'Code DM envoye a un joueur');
       res.json({ success: true });
     } catch (error) {
-      // Rien n'est parti : la place du destinataire est rendue (le site efface
-      // lui aussi le défi). Celle du quota global, non : il compte les appels
-      // à Discord, et des envois ratés en boucle (messages privés fermés,
-      // identifiants inventés) usent le budget de requêtes invalides du bot.
-      slot.refund();
+      // Rien n'est parti — échec avant l'envoi, ou refus explicite de Discord
+      // (code JSON : messages privés fermés…) : la place du destinataire est
+      // rendue (le site efface lui aussi le défi). Un envoi coupé en route
+      // (délai, réseau, 5xx) a pu écrire le message : la place reste prise,
+      // sans quoi un même compte recevrait plus que les codes que la politique
+      // du bot annonce. Celle du quota global n'est jamais rendue : il compte
+      // les appels à Discord, et des envois ratés en boucle (messages privés
+      // fermés, identifiants inventés) usent le budget de requêtes invalides.
+      if (!sending || discordJsonCode(error) !== null) { slot.refund(); }
       // Jamais l'identifiant Discord du joueur ni le code : le salon de logs est
       // un message Discord (« un joueur », RGPD_LOGS_AND_VISITS du site). Seul
       // le code d'erreur part, le texte de Discord pouvant citer la valeur reçue.

@@ -66,6 +66,7 @@ const state = {
   dms: [] as string[],
   unknownUsers: new Set<string>(),
   closedDms: new Set<string>(),
+  abortedDms: new Set<string>(),
   /** Membres des serveurs « maison » (notify/dm), par identifiant. */
   homeMembers: new Map<string, FakeMember>(),
   /** La recherche par pseudo ne répond jamais (expiration). */
@@ -138,7 +139,8 @@ const fakeClient = {
       return {
         id,
         send: async (raw: string | { content: string }) => { const text = typeof raw === "string" ? raw : raw.content;
-          if (state.closedDms.has(id)) { throw new Error("Cannot send messages to this user"); }
+          if (state.closedDms.has(id)) { throw Object.assign(new Error("Cannot send messages to this user"), { code: 50007 }); }
+          if (state.abortedDms.has(id)) { throw Object.assign(new Error("This operation was aborted"), { name: "AbortError" }); }
           state.dms.push(`${id}: ${text}`);
           return { id: "dm" };
         },
@@ -205,6 +207,7 @@ test.beforeEach(() => {
   state.dms.length = 0;
   state.unknownUsers.clear();
   state.closedDms.clear();
+  state.abortedDms.clear();
   state.homeMembers.clear();
   state.searchHangs = false;
   state.onSearch = () => {};
@@ -983,9 +986,34 @@ test("sendCode_discordErrorWithCode_logsCodeOnly", async () => {
 });
 
 test("sendCode_errorWithoutCode_logsUnknownCode", async () => {
-  state.closedDms.add("123456789012345678");
+  state.abortedDms.add("123456789012345678");
   await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "111111" } });
-  assert.ok(state.logs.includes("Failed to send auth code to a player: Error, code inconnu"), JSON.stringify(state.logs));
+  assert.ok(state.logs.some((l) => l.startsWith("Failed to send auth code to a player: AbortError")), JSON.stringify(state.logs));
+});
+
+test("sendCode_sendAborted_keepsRecipientSlot", async () => {
+  // Coupé en route, le message a pu partir : la place reste prise, et un même
+  // compte ne reçoit pas plus de SEND_CODE_PER_ACCOUNT codes par quart d'heure.
+  const body = { discordId: "123456789012345678", code: "7K3QX9MD" };
+  state.abortedDms.add(body.discordId);
+  for (let i = 0; i < SEND_CODE_PER_ACCOUNT; i++) {
+    const res = await call("/internal/auth/send-code", { body });
+    assert.equal(res.status, 500);
+  }
+  state.abortedDms.delete(body.discordId);
+  const res = await call("/internal/auth/send-code", { body });
+  assert.equal(res.status, 429);
+  assert.deepEqual(res.body, { error: "TOO_MANY_CODE_REQUESTS" });
+});
+
+test("sendCode_fetchFailsBeforeSend_refundsSlot", async () => {
+  // Échec avant l'envoi (utilisateur introuvable) : rien n'est parti, la place est rendue.
+  const body = { discordId: "123456789012345678", code: "7K3QX9MD" };
+  state.unknownUsers.add(body.discordId);
+  for (let i = 0; i < SEND_CODE_PER_ACCOUNT; i++) { await call("/internal/auth/send-code", { body }); }
+  state.unknownUsers.delete(body.discordId);
+  const res = await call("/internal/auth/send-code", { body });
+  assert.equal(res.status, 200);
 });
 
 test("/internal/auth/send-code : MP fermés, 500 DISCORD_DM_FAILED", async () => {

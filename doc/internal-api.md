@@ -69,8 +69,10 @@ Au démarrage et à chaque nouvelle session Discord, le bot relit l'historique d
     puis 10 codes par destinataire et par quart d'heure, au-delà **429**
     `TOO_MANY_CODE_REQUESTS` (en mémoire, rien n'est écrit ; le quota global
     borne aussi le nombre de destinataires suivis). Un message privé qui
-    n'est pas parti (`DISCORD_DM_FAILED`) rend sa place **du destinataire** ;
-    celle du quota global reste prise, car elle compte les appels à Discord
+    n'est sûrement pas parti — échec avant l'envoi, ou refus explicite de
+    Discord (code d'erreur JSON) — rend sa place **du destinataire** ; un envoi
+    coupé en route (délai, réseau, `5xx`), qui a pu écrire le message, la garde
+    (`DISCORD_DM_FAILED` dans les deux cas). Celle du quota global reste prise, car elle compte les appels à Discord
     (des échecs en boucle useraient le budget de requêtes invalides du bot).
     Le code à 6 chiffres n'est signalé que pour un envoi admis par le quota.
   - Envoie un DM Discord avec ce code, **rédigé par le bot**.
@@ -133,27 +135,39 @@ Au démarrage et à chaque nouvelle session Discord, le bot relit l'historique d
     confondus, au-delà **503** `BOT_RESOLVE_BUSY` (chaque recherche balaie les
     serveurs). Au-dessus de ce que le site peut demander (sa file en lance 128
     par minute au plus). La borne utile est celle de la passerelle : chaque
-    serveur interrogé coûte une requête de membres, et les recherches en
-    envoient 90 par minute au plus (la passerelle en admet 120 par shard, tout
-    le bot confondu) : 60 vers les serveurs BlueGenji, 30 vers les
-    partenaires. Chaque recherche réserve **d'un coup** tous les serveurs
-    BlueGenji, que le joueur y soit ou non (sinon **503** `BOT_RESOLVE_BUSY`
-    sans rien interroger) : son coût en budget des serveurs BlueGenji ne
-    dépend pas du joueur. Capacité réelle : 60 divisé par le nombre de serveurs
-    BlueGenji, soit 30 recherches par pseudo par minute avec les deux serveurs
-    de l'association, tags inventés compris — une rafale au-delà, quelle
-    qu'elle soit, rend `BOT_RESOLVE_BUSY` à tous le reste de la minute
-    (l'identifiant numérique, qui ne cherche rien, passe toujours). Un tag que
+    serveur interrogé coûte une requête de membres (la passerelle en admet 120
+    par shard, tout le bot confondu). Budgets : 60 par minute vers les serveurs
+    BlueGenji, 30 vers les partenaires — soit 90 au plus, sauf la minute où une
+    recherche balaie plus de 30 partenaires (voir plus bas). Chaque recherche
+    réserve **d'un coup** tous les serveurs BlueGenji, que le joueur y soit ou
+    non (sinon **503** `BOT_RESOLVE_BUSY` sans rien interroger) : son coût en
+    budget des serveurs BlueGenji ne dépend pas du joueur. Capacité réelle : 60
+    divisé par le nombre de serveurs BlueGenji, soit 30 recherches par pseudo
+    par minute avec les deux serveurs de l'association, tags inventés compris
+    — une rafale au-delà, quelle qu'elle soit, rend `BOT_RESOLVE_BUSY` à tous
+    le reste de la minute (l'identifiant numérique, qui ne cherche rien, passe
+    tant que le quota de 300 appels par minute n'est pas atteint). Un tag que
     les serveurs BlueGenji n'ont pas rendu à temps réserve ensuite, d'un coup,
-    **tous** les partenaires (toutes les places ou aucune) ; plus de
-    partenaires que les 30 places : la recherche passe quand la minute est
-    vide, une par minute. Limite connue : le recours au budget des partenaires
-    et la durée de la réponse (une vague contre deux) disent encore si le tag
-    est sur un serveur BlueGenji — une appartenance que rejoindre le serveur
-    rend publique, et que la demande de code du site ne laisse pas voir (elle
-    répond avant de chercher). Budget refusé, sans avoir trouvé le joueur :
-    **503** `BOT_RESOLVE_BUSY`, jamais 404 — un serveur non interrogé n'a rien
-    constaté.
+    **tous** les partenaires (toutes les places ou aucune) : 30 divisé par le
+    nombre de partenaires recherches par minute, une seule dès 16 partenaires.
+    Plus de partenaires que les 30 places : la recherche passe quand la minute
+    est vide, une par minute, et envoie alors cette minute-là une requête par
+    partenaire atteint avant son échéance, au-delà des 30 (discord.js met en
+    file ce qui dépasse la limite de la passerelle).
+  - Limites connues :
+    - Une recherche par minute vers les partenaires suffit à leur fermer la
+      connexion par tag : un joueur qui n'est que sur un partenaire passe alors
+      par son identifiant numérique ou le bouton Discord.
+    - Le recours au budget des partenaires et la durée de la réponse (une vague
+      contre deux) disent si le tag est sur un serveur BlueGenji — une
+      appartenance que rejoindre le serveur rend publique. La demande de code
+      du site répond avant de chercher, mais ne ferme pas ce canal : qui envoie
+      un tag puis le sien, compte d'un seul partenaire, lit au message privé
+      reçu ou non si le premier a pris le budget des partenaires. Les parcours
+      connectés du site qui résolvent un tag avant de répondre (certification,
+      changement de tag) disent, eux, si un tag est sur un serveur du bot.
+    - Budget refusé, sans avoir trouvé le joueur : **503** `BOT_RESOLVE_BUSY`,
+      jamais 404 — un serveur non interrogé n'a rien constaté.
   - Retourne `{ "discordId": "...", "matchedBy": "id" | "tag" }`, ou 404
     (`DISCORD_USER_NOT_FOUND`) si aucun membre des serveurs du bot ne
     correspond. Seul le `username` est comparé : `globalName` et le surnom de
