@@ -13,6 +13,7 @@ import {safeErrorDetail} from "../../safe/errorGuards.js";
 import {isBlueGenjiGuild} from "../admin/setTournamentLink.js";
 import {langOf, type Lang} from "../../tournament/staffMessageView.js";
 import type {PermissionCheck} from "../../check/requireStaff.js";
+import {warnRefusalOnce} from "../../check/refusalWarn.js";
 
 /** Refus de `/ban-list`, dans les deux langues du bot. */
 export const BANLIST_REFUSAL: Record<Lang, string> = {
@@ -45,6 +46,59 @@ const BANLIST_NAME_MAX = 40;
  */
 export function inlineCodeSafe(text: string, max: number): string {
     return cutText(text.replaceAll("`", "'").replace(/\s+/g, " ").trim(), max);
+}
+
+/** Nombre de lignes décrites en parallèle (lectures Discord de pseudos et de motifs). */
+export const BANLIST_CONCURRENCY = 5;
+
+/**
+ * Temps accordé aux lectures Discord : le jeton d'une réponse différée expire
+ * au bout de 15 minutes. Passé ce délai, les lignes restantes sortent sans
+ * pseudo ni motif (date et identifiant Discord, ce qui suffit à `/unban`).
+ */
+export const BANLIST_LOOKUP_BUDGET_MS = 10 * 60 * 1000;
+
+/**
+ * État partagé par les lignes d'une même liste : pseudos déjà lus (un
+ * modérateur qui a posé cent exclusions n'est lu qu'une fois, un compte
+ * introuvable n'est pas redemandé), motifs illisibles comptés pour **un seul**
+ * message de journal, et l'heure limite des lectures.
+ */
+export interface BanLookups {
+    /** Pseudo (ou `null` si illisible) par identifiant, sous forme de promesse partagée. */
+    names: Map<string, Promise<string | null>>;
+    /** Nombre de motifs que le salon n'a pas pu rendre. */
+    reasonFailures: number;
+    /** Instant (ms) après lequel plus aucune lecture Discord n'est lancée. */
+    deadline: number;
+}
+
+/**
+ * @param now Instant de départ, en millisecondes (défaut : maintenant).
+ * @returns Un état de lecture neuf, vide.
+ */
+export function newBanLookups(now: number = Date.now()): BanLookups {
+    return { names: new Map(), reasonFailures: 0, deadline: now + BANLIST_LOOKUP_BUDGET_MS };
+}
+
+/**
+ * Exécute `task` sur chaque élément, `limit` à la fois, en gardant l'ordre.
+ * @param items Éléments.
+ * @param limit Parallélisme maximal.
+ * @param task Travail par élément (ne doit pas lever).
+ * @returns Les résultats, dans l'ordre des éléments.
+ */
+export async function mapWithConcurrency<T, R>(items: readonly T[], limit: number, task: (item: T) => Promise<R>): Promise<R[]> {
+    const results: R[] = new Array<R>(items.length);
+    let next = 0;
+    const worker = async (): Promise<void> => {
+        while (next < items.length) {
+            const index = next++;
+            results[index] = await task(items[index]);
+        }
+    };
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+    return results;
 }
 
 /**
@@ -87,7 +141,7 @@ async function banlist(client: Client,
     // privé, le nom des bannis et celui des modérateurs.
     const lang: Lang = langOf(interaction.locale);
     if (!(await canReadBanList(interaction))) {
-        console.warn(`[ban-list] refus pour le compte ${interaction.user.id}`);
+        warnRefusalOnce("ban-list", interaction.user.id, `[ban-list] refus pour le compte ${interaction.user.id}`);
         await safeReply(interaction, BANLIST_REFUSAL[lang]);
         return;
     }
@@ -124,8 +178,12 @@ async function banlist(client: Client,
         await sendLog(client, "Log channel was not found !");
     }
     let msg: string = lang === "en" ? "Banned users:\n" : "Joueurs exclus :\n";
-    for (const user of ban_users) {
-        msg += await describeBan(client, logChannel, user, lang);
+    const lookups = newBanLookups();
+    const lines = await mapWithConcurrency(ban_users, BANLIST_CONCURRENCY,
+        (user) => describeBan(client, logChannel, user, lang, lookups));
+    msg += lines.join("");
+    if (lookups.reasonFailures > 0) {
+        await sendLog(client, `ban-list: ${lookups.reasonFailures} motif(s) illisible(s) dans le salon de journal.`);
     }
     const chunks = splitForDiscord(msg);
     await safeReply(interaction, chunks[0], true, true);
@@ -140,30 +198,33 @@ async function banlist(client: Client,
  * @param logChannel Salon qui porte les motifs, ou `null` s'il est illisible.
  * @param user Exclusion à décrire.
  * @param lang Langue du lecteur.
+ * @param lookups État partagé de la liste (cache de pseudos, échecs, heure limite).
  * @returns La ligne, terminée par un saut de ligne.
  */
-async function describeBan(client: Client, logChannel: TextChannel | null, user: Ban, lang: Lang): Promise<string> {
-    let banned: string;
-    let moderator: string;
+async function describeBan(client: Client, logChannel: TextChannel | null, user: Ban, lang: Lang,
+                           lookups: BanLookups = newBanLookups()): Promise<string> {
+    const readName = (id: string): Promise<string | null> => {
+        let cached = lookups.names.get(id);
+        if (!cached) {
+            cached = Date.now() > lookups.deadline
+                ? Promise.resolve(null)
+                : client.users.fetch(id).then((account) => account.username, () => null);
+            lookups.names.set(id, cached);
+        }
+        return cached;
+    };
+    const [bannedName, moderatorName] = await Promise.all([readName(user.id_user), readName(user.id_moderator)]);
+    let banned: string = bannedName ?? "Unknown User";
+    let moderator: string = moderatorName ?? "Unknown Moderator";
     let reason: string;
-    try {
-        banned = (await client.users.fetch(user.id_user)).username;
-    } catch {
-        banned = "Unknown User";
-    }
-    try {
-        moderator = (await client.users.fetch(user.id_moderator)).username;
-    } catch {
-        moderator = "Unknown Moderator";
-    }
-    if (!logChannel) {
+    if (!logChannel || Date.now() > lookups.deadline) {
         reason = "Unknown Reason";
     } else {
         try {
             reason = (await logChannel.messages.fetch(user.id_reason)).content;
-        } catch (e) {
+        } catch {
             reason = "UnknownReason";
-            await sendLog(client, "Error while retrieving ban reason : " + (e as TypeError).message);
+            lookups.reasonFailures++;
         }
     }
     banned = inlineCodeSafe(banned, BANLIST_NAME_MAX);

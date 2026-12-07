@@ -267,3 +267,36 @@ test("resetBddInstance_openInFlight_closesItBeforeNextOpen", async () => {
 
   assert.notEqual(next, await inFlight);
 });
+
+test("restoreDatabase_secondRestoreWhileFirstRuns_refusedAndFirstUnharmed", async () => {
+  await getBddInstance();
+  const first = await makeSqliteFile("premiere");
+  const second = await makeSqliteFile("seconde");
+  const vraieCopie = fs.promises.copyFile;
+  let secondResult: Awaited<ReturnType<typeof restoreDatabase>> | undefined;
+  (fs.promises as { copyFile: typeof vraieCopie }).copyFile = async (...args) => {
+    secondResult ??= await restoreDatabase(second, process.env.BDD_PATH!);
+    return vraieCopie(...(args as Parameters<typeof vraieCopie>));
+  };
+
+  let result;
+  try {
+    result = await restoreDatabase(first, process.env.BDD_PATH!);
+  } finally {
+    (fs.promises as { copyFile: typeof vraieCopie }).copyFile = vraieCopie;
+  }
+
+  assert.equal(secondResult?.success, false);
+  assert.match(secondResult?.message ?? "", /déjà en cours/);
+  assert.equal(result.success, true);
+  assert.equal(await readMarker(process.env.BDD_PATH!), "premiere");
+});
+
+test("restoreDatabase_afterFirstFinished_nextRestoreAccepted", async () => {
+  await getBddInstance();
+  const candidate = await makeSqliteFile("suivante");
+
+  const result = await restoreDatabase(candidate, process.env.BDD_PATH!);
+
+  assert.equal(result.success, true);
+});

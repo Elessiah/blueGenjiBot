@@ -196,6 +196,36 @@ export async function restoreDatabase(
   candidatePath: string,
   dbPath: string = resolveBddPath(),
 ): Promise<RestoreResult> {
+  // Le verrou de la base n'a pas de propriétaire : deux restaurations qui se
+  // chevauchent lèveraient chacune le verrou de l'autre en cours de copie.
+  if (restoreInFlight) {
+    return {
+      success: false,
+      message: "Restauration refusée : une autre restauration est déjà en cours.",
+      summary: "Restauration refusée : une autre restauration est déjà en cours.",
+    };
+  }
+  restoreInFlight = true;
+  try {
+    return await restoreDatabaseExclusive(candidatePath, dbPath);
+  } finally {
+    restoreInFlight = false;
+  }
+}
+
+/** Vrai pendant qu'une restauration tourne (voir {@link restoreDatabase}). */
+let restoreInFlight = false;
+
+/**
+ * Corps de {@link restoreDatabase}, exécuté seul à la fois.
+ * @param candidatePath Fichier de sauvegarde déjà validé et téléchargé.
+ * @param dbPath Chemin de la base de production à remplacer.
+ * @returns Le résultat de la restauration.
+ */
+async function restoreDatabaseExclusive(
+  candidatePath: string,
+  dbPath: string,
+): Promise<RestoreResult> {
   const invalid = await validateSqliteFile(candidatePath);
   if (invalid) {
     return {

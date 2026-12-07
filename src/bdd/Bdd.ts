@@ -5,6 +5,7 @@ import type {Database} from 'sqlite';
 import sqlite3 from 'sqlite3';
 
 import type {status, Query} from "../types.js";
+import {BDD_RESTORING_ERROR} from './restoringError.js';
 import {ranks, services} from '../utils/globals.js';
 import {toSQLiteDate} from '../utils/toSQLiteDatetime.js';
 import {RECRUIT_ROLE_CHOICES, SCRIM_LEVEL_CHOICES, normalizeLegacyChoice} from '../config/searchChoices.js';
@@ -34,6 +35,8 @@ import {
     REFEREE_ROLE_TABLE,
     ROLE_ADMIN_TABLE,
     SCRIM_TABLE,
+    SCRIM_AUTHOR_INDEX,
+    RECRUTE_AUTHOR_INDEX,
     SECURE_DELETE_PRAGMA,
     SERVER_INVITE_TABLE,
     SERVER_MODULE_TABLE,
@@ -70,8 +73,6 @@ let restoring = false;
 /** Ouverture du singleton en cours, partagée par tous les appelants. */
 let opening: Promise<Bdd> | null = null;
 
-/** Message de l'erreur levée par `getBddInstance()` pendant une restauration. */
-const BDD_RESTORING_ERROR = 'database restore in progress';
 
 /**
  * Pose ou lève le verrou de restauration (voir `restoring`).
@@ -393,6 +394,8 @@ class Bdd {
       ["DailySnapshot error: ", DAILY_SNAPSHOT_TABLE],
       ["Scrim error: ", SCRIM_TABLE],
       ["Recrute error: ", RECRUTE_TABLE],
+      ["Scrim author index error: ", SCRIM_AUTHOR_INDEX],
+      ["Recrute author index error: ", RECRUTE_AUTHOR_INDEX],
       ["UserLink error: ", DROP_USER_LINK],
       ["ServerModule oauth cleanup error: ", PURGE_RETIRED_MODULES],
       ["ServerInvite error: ", SERVER_INVITE_TABLE],

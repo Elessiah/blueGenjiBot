@@ -13,8 +13,12 @@
  * En mémoire seulement : un redémarrage remet les compteurs à zéro, ce qui
  * reste acceptable pour une limite de confort (rien n'est écrit en base).
  * La clé (identifiant Discord de l'auteur) est oubliée dès que son dernier
- * usage sort de la fenêtre, par une minuterie posée à chaque usage : elle
- * n'est pas gardée au-delà de `windowMs`, même si l'auteur ne revient pas.
+ * usage sort de la fenêtre, par une minuterie : elle n'est pas gardée
+ * au-delà de `windowMs`, même si l'auteur ne revient pas. Une seule
+ * minuterie par clé, posée à son premier usage ; si l'auteur est revenu
+ * entre-temps, elle se repose pour le temps restant au lieu d'être
+ * remplacée à chaque appel, sur l'horloge des appels (`now`) (un compte qui martèle la commande ne coûte ni
+ * `clearTimeout` ni `setTimeout` par essai).
  */
 
 /** Verdict d'une demande de quota. */
@@ -48,6 +52,9 @@ export interface RateLimiter {
  * Node le ramène à 1 ms, et la clé serait oubliée aussitôt après chaque usage.
  */
 const MAX_WINDOW_MS = 2_147_483_647;
+
+/** Délai minimal entre deux balayages complets (le balayage parcourt toute la table). */
+const SWEEP_MIN_INTERVAL_MS = 60 * 1000;
 
 /** Nombre de clés au-delà duquel les fenêtres échues sont purgées d'un coup. */
 const SWEEP_THRESHOLD = 1000;
@@ -84,26 +91,40 @@ export function createRateLimiter(limit: number, windowMs: number): RateLimiter 
     }
 
     /**
-     * Pose (ou repose) la minuterie qui oublie la clé quand son dernier usage
-     * sort de la fenêtre. `unref` : elle ne retient pas l'arrêt du processus.
+     * Pose la minuterie qui oublie la clé quand son dernier usage sort de la
+     * fenêtre, sauf si elle existe déjà. À l'échéance, si la clé a servi
+     * depuis, la minuterie se repose pour le temps restant. `unref` : elle ne
+     * retient pas l'arrêt du processus.
      */
-    function scheduleExpiry(key: string, times: number[], now: number): void {
-        const previous = expiries.get(key);
-        if (previous !== undefined) {
-            clearTimeout(previous);
+    function scheduleExpiry(key: string, delay: number, armedAt: number): void {
+        if (expiries.has(key)) {
+            return;
         }
-        const delay = Math.max(0, times[times.length - 1] + windowMs - now);
         const timer = setTimeout(() => {
             try {
                 expiries.delete(key);
-                usages.delete(key);
+                const times = usages.get(key);
+                if (!times || times.length === 0) {
+                    usages.delete(key);
+                    return;
+                }
+                const firedAt = armedAt + delay;
+                const remaining = times[times.length - 1] + windowMs - firedAt;
+                if (remaining > 0) {
+                    scheduleExpiry(key, Math.min(remaining, MAX_WINDOW_MS), firedAt);
+                } else {
+                    usages.delete(key);
+                }
             } catch (err) {
                 console.error("[rateLimit] oubli d'une clé échoué :", err);
             }
-        }, delay);
+        }, Math.max(0, Math.min(delay, MAX_WINDOW_MS)));
         timer.unref?.();
         expiries.set(key, timer);
     }
+
+    /** Dernier balayage complet (millisecondes) : il n'est pas rejoué à chaque appel. */
+    let lastSweep = 0;
 
     /** Retire les clés dont tous les usages sont sortis de la fenêtre. */
     function sweep(now: number): void {
@@ -116,18 +137,19 @@ export function createRateLimiter(limit: number, windowMs: number): RateLimiter 
 
     return {
         take(key: string, now: number = Date.now()): RateLimitVerdict {
-            if (usages.size >= SWEEP_THRESHOLD) {
+            if (usages.size >= SWEEP_THRESHOLD && now - lastSweep >= Math.min(windowMs, SWEEP_MIN_INTERVAL_MS)) {
+                lastSweep = now;
                 sweep(now);
             }
             const recent = (usages.get(key) ?? []).filter((time) => time > now - windowMs);
             if (recent.length >= limit) {
                 usages.set(key, recent);
-                scheduleExpiry(key, recent, now);
+                scheduleExpiry(key, recent[recent.length - 1] + windowMs - now, now);
                 return { allowed: false, retryAfterMs: recent[0] + windowMs - now };
             }
             recent.push(now);
             usages.set(key, recent);
-            scheduleExpiry(key, recent, now);
+            scheduleExpiry(key, windowMs, now);
             return { allowed: true };
         },
         refund(key: string, at: number): void {

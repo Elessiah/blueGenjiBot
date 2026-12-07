@@ -134,3 +134,34 @@ test("take_keyUsedAgain_expiryPushedBack", () => {
     mock.timers.reset();
   }
 });
+
+test("take_refusedAttemptsRepeated_armOneTimerOnly", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const setTimeoutSpy = mock.method(globalThis, "setTimeout");
+    const limiter = createRateLimiter(1, WINDOW);
+
+    limiter.take("a", 0);
+    for (let i = 1; i <= 50; i++) {
+      limiter.take("a", i);
+    }
+
+    assert.equal(setTimeoutSpy.mock.callCount(), 1);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("take_sweepJustRan_notReplayedWithinInterval", () => {
+  const limiter = createRateLimiter(1, 100_000);
+  for (let i = 0; i < 1000; i++) {
+    limiter.take("k" + i, 70_000);
+  }
+  // Premier balayage (rien d'échu) à 70 000 ; les clés échoient à 170 000.
+  limiter.take("probe", 170_001);
+  const afterFirstSweep = limiter.size();
+  limiter.take("again", 170_002);
+
+  assert.equal(afterFirstSweep, 1);
+  assert.equal(limiter.size(), 2);
+});

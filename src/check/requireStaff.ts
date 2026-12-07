@@ -12,13 +12,15 @@
  * un identifiant ni un pseudo (règle de vie privée des messages Discord), et
  * au plus une ligne par commande toutes les {@link REFUSAL_LOG_COOLDOWN_MS}
  * millisecondes, pour qu'un script qui martèle la commande n'inonde pas le
- * salon.
+ * salon ; la ligne pm2 est elle aussi limitée (une par compte et par commande
+ * et par minute, `refusalWarn.ts`).
  */
 
 import type { ChatInputCommandInteraction, Client } from "discord.js";
 import { checkPermissions } from "./checkPermissions.js";
 import { safeReply } from "../safe/safeReply.js";
 import { sendLog } from "../safe/sendLog.js";
+import { warnRefusalOnce } from "./refusalWarn.js";
 import { langOf, type Lang } from "../tournament/staffMessageView.js";
 
 /** Refus d'une commande réservée au staff, dans les deux langues du bot. */
@@ -52,7 +54,7 @@ export async function requireStaff(client: Client,
     if (await check(interaction)) {
         return true;
     }
-    console.warn(`[staff-gate] /${command} refusée au compte ${interaction.user.id}`);
+    warnRefusalOnce(command, interaction.user.id, `[staff-gate] /${command} refusée au compte ${interaction.user.id}`, now);
     await safeReply(interaction, STAFF_ONLY_REFUSAL[langOf(interaction.locale)], true);
     const last = lastRefusalLog.get(command);
     if (last === undefined || now - last >= REFUSAL_LOG_COOLDOWN_MS) {
