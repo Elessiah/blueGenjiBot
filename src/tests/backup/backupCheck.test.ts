@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import fs from "node:fs";
@@ -14,10 +15,12 @@ import {
   checkRecipientKey,
   checkUploadsMirror,
   formatBackupChecks,
+  formatPublicKeyLine,
   parseEnvFile,
   parseRecipients,
   parseTarListing,
   pipelineFailureText,
+  PUBLIC_KEY_DISPLAY_MAX,
   resolveScriptPath,
   runPipeline,
   type BackupCheckConfig,
@@ -669,4 +672,63 @@ test("un autre échec garde la phrase d'origine", async () => {
   assert.equal(mirror.detail, "remote chiffré illisible");
   const key = await checkRecipientKey(config(), { run: failing, readFile: () => "", log: () => {} });
   assert.equal(key.result.detail, "clé privée du bot illisible");
+});
+
+/** Clé publique post-quantique factice : préfixe `age1pq1`, longueur d'une vraie (~2 000 caractères). */
+const PQ_KEY = "age1pq1" + "q".repeat(1950);
+
+test("formatPublicKeyLine_classicKey_shownInFull", () => {
+  const line = formatPublicKeyLine(KEY);
+
+  assert.match(line, new RegExp(`\`${KEY}\``));
+  assert.match(line, /`age-keygen -y <copie>` doit afficher exactement cette clé/);
+});
+
+test("formatPublicKeyLine_keyAtDisplayMax_shownInFull", () => {
+  const key = "age1" + "q".repeat(PUBLIC_KEY_DISPLAY_MAX - 4);
+
+  const line = formatPublicKeyLine(key);
+
+  assert.match(line, new RegExp(`\`${key}\``));
+  assert.doesNotMatch(line, /Empreinte/);
+});
+
+test("formatPublicKeyLine_keyOverDisplayMax_fingerprintInsteadOfKey", () => {
+  const key = "age1" + "q".repeat(PUBLIC_KEY_DISPLAY_MAX - 3);
+
+  const line = formatPublicKeyLine(key);
+
+  assert.match(line, /Empreinte SHA-256/);
+  assert.equal(line.includes(key), false);
+});
+
+test("formatPublicKeyLine_pqKey_sha256OfKeyAndNewline", () => {
+  // Ce que `age-keygen -y <copie> | sha256sum` calcule sur une ligne.
+  const expected = createHash("sha256").update(PQ_KEY + "\n").digest("hex");
+
+  const line = formatPublicKeyLine(PQ_KEY);
+
+  assert.match(line, new RegExp(`\`${expected}\``));
+  assert.match(line, /sha256sum/);
+  assert.equal(line.includes(PQ_KEY), false);
+});
+
+test("formatBackupChecks_pqKeyWithFailures_fitsInOneDiscordMessage", () => {
+  const report = {
+    checks: [
+      { label: "Archive la plus récente", ok: false, detail: "archive illisible" },
+      { label: "Miroir des images", ok: false, detail: "remote chiffré illisible" },
+      { label: "Clé de déchiffrement", ok: false, detail: "🚨 la clé du bot n'est PAS dans backup-recipients.txt : les sauvegardes sont chiffrées pour une autre clé" },
+    ],
+    publicKey: PQ_KEY,
+  };
+
+  const text = formatBackupChecks(report);
+
+  assert.ok(text.length < 1500, `longueur ${text.length}`);
+  assert.match(text, /- ÉCHEC CLÉ DE DÉCHIFFREMENT/);
+});
+
+test("parseRecipients_pqKey_kept", () => {
+  assert.deepEqual(parseRecipients(`# clé post-quantique\n${PQ_KEY}\n`), [PQ_KEY]);
 });

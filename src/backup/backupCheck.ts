@@ -18,7 +18,8 @@
  *    figurer dans `backup-recipients.txt`, sans quoi les sauvegardes sont
  *    chiffrées pour une clé que le bot ne détient pas. Elle est **montrée**
  *    (une clé publique n'est pas un secret) pour que le propriétaire la
- *    compare à sa copie hors ligne.
+ *    compare à sa copie hors ligne — par son empreinte SHA-256 quand elle est
+ *    post-quantique (`age1pq1…`, trop longue pour un message Discord).
  *
  * Ce qui part sur Discord ne contient ni chemin, ni nom d'hôte, ni nom de
  * remote, ni sortie d'erreur d'une commande (qui en porterait) : seulement un
@@ -42,6 +43,7 @@
  */
 
 import type { ChildProcess, SpawnOptions } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -648,6 +650,35 @@ export function backupChecksPassed(report: BackupCheckReport): boolean {
 }
 
 /**
+ * Longueur au-delà de laquelle la clé publique est montrée par son empreinte.
+ * Une clé classique (`age1…`) en fait une soixantaine ; une clé post-quantique
+ * (`age1pq1…`) près de 2 000, soit à elle seule la limite d'un message Discord :
+ * le rapport ne partirait plus.
+ */
+export const PUBLIC_KEY_DISPLAY_MAX = 100;
+
+/**
+ * Ligne de la clé publique du rapport : la clé elle-même si elle est courte,
+ * sinon son empreinte SHA-256 (de la clé suivie d'un saut de ligne, ce que
+ * `sha256sum` calcule sur une ligne de `age-keygen -y`).
+ * @param publicKey Clé publique, ou `null`.
+ * @returns Le texte, sur deux lignes au plus.
+ */
+export function formatPublicKeyLine(publicKey: string | null): string {
+  if (!publicKey) {
+    return "🔑 Clé publique des sauvegardes : indisponible.";
+  }
+  if (publicKey.length <= PUBLIC_KEY_DISPLAY_MAX) {
+    return `🔑 Clé publique des sauvegardes : \`${publicKey}\`\n` +
+      "Compare-la à ta copie hors ligne : `age-keygen -y <copie>` doit afficher exactement cette clé.";
+  }
+  const fingerprint = createHash("sha256").update(publicKey + "\n").digest("hex");
+  return `🔑 Empreinte SHA-256 de la clé publique des sauvegardes : \`${fingerprint}\`\n` +
+    "Compare-la à ta copie hors ligne : `age-keygen -y <copie> | while read -r k; do printf '%s\\n' \"$k\" | sha256sum; done` " +
+    "doit afficher exactement cette empreinte.";
+}
+
+/**
  * Met le rapport en forme pour Discord. Les échecs sont dans un bloc `diff`,
  * où Discord rend en **rouge** les lignes qui commencent par `-` : un échec
  * doit se voir sans lire.
@@ -657,10 +688,7 @@ export function backupChecksPassed(report: BackupCheckReport): boolean {
 export function formatBackupChecks(report: BackupCheckReport): string {
   const lines = report.checks.map((check) => `${check.ok ? "✅" : "❌"} ${check.label} : ${check.detail}`);
   const failures = report.checks.filter((check) => !check.ok);
-  const keyLine = report.publicKey
-    ? `🔑 Clé publique des sauvegardes : \`${report.publicKey}\`\n` +
-      "Compare-la à ta copie hors ligne : `age-keygen -y <copie>` doit afficher exactement cette clé."
-    : "🔑 Clé publique des sauvegardes : indisponible.";
+  const keyLine = formatPublicKeyLine(report.publicKey);
   const failureLines = failures.map((check) => "- ÉCHEC " + check.label.toUpperCase()).join("\n");
   const block = failures.length > 0 ? `\n\`\`\`diff\n${failureLines}\n\`\`\`` : "";
   return `Vérification de restauration :\n${lines.join("\n")}${block}\n${keyLine}`;
