@@ -6,8 +6,7 @@ import {
   internalApiTokenCutsSite,
   internalApiTokenWarning,
   INTERNAL_API_TOKEN_MIN_LENGTH,
-  INTERNAL_API_TOKEN_MIN_LENGTH_BASE64,
-  internalApiTokenMinLength,
+  internalApiTokenBits,
 } from "../../internalApi.js";
 
 /**
@@ -121,9 +120,60 @@ test("internalApiToken_42CharBase64_weakShort", () => {
   assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: "Z".repeat(42) }), { state: "weak", reason: "short", length: 42 });
 });
 
-test("internalApiTokenMinLength_hexOrBase64_64Or43", () => {
-  assert.equal(internalApiTokenMinLength("0123456789abcdefABCDEF"), INTERNAL_API_TOKEN_MIN_LENGTH);
-  assert.equal(internalApiTokenMinLength("Zm9v/+_-"), INTERNAL_API_TOKEN_MIN_LENGTH_BASE64);
+test("internalApiTokenBits_hexWithDashGroups_countsDigitsOnly", () => {
+  // 40 chiffres hexadécimaux en groupes de 4 : 160 bits, 49 caractères.
+  const grouped = "0123-4567-89ab-cdef-0123-4567-89ab-cdef-0123-4567";
+  assert.equal(internalApiTokenBits(grouped), 160);
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: grouped }), { state: "weak", reason: "short", length: 49 });
+});
+
+test("internalApiToken_lowercaseWordsAndDigits43_weakShort", () => {
+  const value = "jeton-de-test-0123456789abcdef0123456789abc";
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "weak", reason: "short", length: 43 });
+});
+
+test("internalApiToken_base32Uppercase52_set", () => {
+  const value = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRST";
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "set", value });
+});
+
+test("internalApiToken_base32Uppercase51_weakShort", () => {
+  const value = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRS";
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "weak", reason: "short", length: 51 });
+});
+
+test("internalApiToken_base64Padded44_set", () => {
+  const value = "Zm9vYmFyYmF6cXV4K0FCQ0RFRkdISUpLTE1OT1BRUlM=";
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "set", value });
+});
+
+test("internalApiToken_base64Core42Padded_weakShort", () => {
+  const value = "Zm9vYmFyYmF6cXV4K0FCQ0RFRkdISUpLTE1OT1BRUl==";
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "weak", reason: "short", length: 44 });
+});
+
+test("internalApiToken_otherAlphabet64_set", () => {
+  const value = "Ab1!".repeat(16);
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "set", value });
+});
+
+test("internalApiToken_otherAlphabet63_weakShort", () => {
+  const value = "Ab1!".repeat(16).slice(1);
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "weak", reason: "short", length: 63 });
+});
+
+test("internalApiTokenBits_separatorsOnly_belowFloor", () => {
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: "-".repeat(64) }), { state: "weak", reason: "short", length: 64 });
+});
+
+test("internalApiTokenWarning_absentOptInWithoutNodeEnv_saysOptionIgnored", () => {
+  const actual = internalApiTokenWarning({ state: "absent" }, "127.0.0.1", { INTERNAL_API_ALLOW_NO_TOKEN: "1" });
+  assert.match(actual ?? "", /INTERNAL_API_ALLOW_NO_TOKEN=1 est ignoré sans NODE_ENV=development/);
+});
+
+test("internalApiTokenWarning_absentNoOptIn_plainRefusal", () => {
+  const actual = internalApiTokenWarning({ state: "absent" }, "127.0.0.1", {});
+  assert.equal(actual, "INTERNAL_API_TOKEN absent : toutes les routes internes sont refusées (503).");
 });
 
 test("internalApiNoTokenAllowed_optInWithoutNodeEnv_false", () => {

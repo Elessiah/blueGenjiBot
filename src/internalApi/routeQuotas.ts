@@ -75,12 +75,31 @@ export const MAX_FEED_STREAMS = 64;
 
 /**
  * Routes dont la réponse est **mise en cache** par le bot : leur coût est
- * borné par le cache, pas par le nombre d'appels, et elles échappent aux
- * quotas de requêtes. `GET /internal/stats` suit la page publique `/bot` du
- * site, plafonnée par IP seulement : un refus 429 y ouvrirait le coupe-circuit
- * du site et ferait sauter les rappels de match d'un simple afflux de visiteurs.
+ * borné par le cache, et elles échappent aux quotas ordinaires (global et par
+ * route). `GET /internal/stats` suit la page publique `/bot` du site, plafonnée
+ * par IP seulement : un refus 429 au quota ordinaire y ouvrirait le
+ * coupe-circuit du site et ferait sauter les rappels de match d'un simple
+ * afflux de visiteurs. Elles gardent un plafond propre, très haut
+ * ({@link CACHED_ROUTE_REQUESTS_PER_MINUTE}) : une boucle ou un jeton fuité
+ * reste borné.
  */
 export const CACHED_ROUTES: ReadonlySet<string> = new Set(["GET /internal/stats"]);
+
+/**
+ * Requêtes par minute sur une route mise en cache ({@link CACHED_ROUTES}),
+ * dans un compteur à part qui ne prend rien au quota global : dix fois le
+ * plafond ordinaire, soit 100 par seconde soutenues — au-delà de ce que le
+ * site sert lui-même, un afflux réel de visiteurs ne l'atteint pas.
+ */
+export const CACHED_ROUTE_REQUESTS_PER_MINUTE = DEFAULT_ROUTE_REQUESTS_PER_MINUTE * 10;
+
+/**
+ * Routes à paramètre non numérique, ramenées à leur motif : une valeur par
+ * appel (`moduleKey`) ne doit pas ouvrir un quota neuf à chaque fois.
+ */
+const PARAMETERIZED_ROUTES: readonly (readonly [RegExp, string])[] = [
+  [/^\/internal\/servers\/:id\/modules\/[^/]+$/, "/internal/servers/:id/modules/:modulekey"],
+];
 
 /** Code de refus, le seul porté par la réponse. */
 export const RATE_LIMITED = "RATE_LIMITED";
@@ -88,6 +107,7 @@ export const RATE_LIMITED = "RATE_LIMITED";
 const ALL_ROUTES = "*";
 
 let globalLimiter: RateLimiter = createRateLimiter(INTERNAL_REQUESTS_PER_MINUTE, ROUTE_WINDOW_MS);
+let cachedRouteLimiter: RateLimiter = createRateLimiter(CACHED_ROUTE_REQUESTS_PER_MINUTE, ROUTE_WINDOW_MS);
 let routeLimiters = new Map<number, RateLimiter>();
 let dmRecipientsBudget: BulkWindowBudget = createBulkWindowBudget(DM_RECIPIENTS_PER_WINDOW, DM_RECIPIENTS_WINDOW_MS);
 let openFeedStreams = 0;
@@ -97,7 +117,9 @@ let openFeedStreams = 0;
  * chiffres (identifiant Discord) ramené à `:id`, la barre finale retirée — un
  * salon vocal par appel ne fait pas un quota par salon. Le chemin est mis en
  * minuscules et `HEAD` compté comme `GET`, comme Express les route : une
- * variante de casse ne doit pas ouvrir un quota neuf sur la même route.
+ * variante de casse ne doit pas ouvrir un quota neuf sur la même route. Les
+ * routes à paramètre non numérique sont ramenées à leur motif
+ * ({@link PARAMETERIZED_ROUTES}).
  * @param method Méthode HTTP.
  * @param path Chemin demandé (sans la chaîne de requête).
  * @returns La clé, par exemple `POST /internal/voice/channels/:id/release`.
@@ -109,8 +131,9 @@ export function routeQuotaKey(method: string, path: string): string {
     .map((segment) => (/^\d+$/.test(segment) ? ":id" : segment))
     .join("/")
     .replace(/\/+$/, "");
+  const pattern = PARAMETERIZED_ROUTES.find(([shape]) => shape.test(normalized));
   const verb = method.toUpperCase();
-  return `${verb === "HEAD" ? "GET" : verb} ${normalized || "/"}`;
+  return `${verb === "HEAD" ? "GET" : verb} ${pattern ? pattern[1] : normalized || "/"}`;
 }
 
 /**
@@ -209,6 +232,18 @@ export function refuseRateLimited(res: Response, retryAfterMs: number): void {
 }
 
 /**
+ * Chemin d'une requête **tel qu'Express le route** : `baseUrl` + `path`, tirés
+ * du chemin analysé — une cible en forme absolue
+ * (`POST http://127.0.0.1:4400/internal/...`), qu'Express route comme la forme
+ * ordinaire, ne doit pas ouvrir un quota neuf par écriture de l'hôte.
+ * @param req Requête.
+ * @returns Le chemin, sans hôte ni chaîne de requête.
+ */
+export function routedPath(req: Pick<Request, "baseUrl" | "path">): string {
+  return `${req.baseUrl ?? ""}${req.path ?? ""}`;
+}
+
+/**
  * Middleware Express : quota par route, après la vérification du jeton et
  * **avant** la lecture du corps — une requête refusée n'est jamais analysée.
  * @param req Requête.
@@ -216,12 +251,8 @@ export function refuseRateLimited(res: Response, retryAfterMs: number): void {
  * @param next Suite de la chaîne.
  */
 export function limitInternalRoutes(req: Request, res: Response, next: NextFunction): void {
-  const key = routeQuotaKey(req.method, req.originalUrl.split("?")[0] ?? "");
-  if (CACHED_ROUTES.has(key)) {
-    next();
-    return;
-  }
-  const verdict = takeRouteSlot(key);
+  const key = routeQuotaKey(req.method, routedPath(req));
+  const verdict = CACHED_ROUTES.has(key) ? cachedRouteLimiter.take(key, Date.now()) : takeRouteSlot(key);
   if (!verdict.allowed) {
     refuseRateLimited(res, verdict.retryAfterMs);
     return;
@@ -232,6 +263,7 @@ export function limitInternalRoutes(req: Request, res: Response, next: NextFunct
 /** Remet tous les quotas par route à zéro (tests). */
 export function resetRouteQuotas(): void {
   globalLimiter = createRateLimiter(INTERNAL_REQUESTS_PER_MINUTE, ROUTE_WINDOW_MS);
+  cachedRouteLimiter = createRateLimiter(CACHED_ROUTE_REQUESTS_PER_MINUTE, ROUTE_WINDOW_MS);
   routeLimiters = new Map();
   dmRecipientsBudget = createBulkWindowBudget(DM_RECIPIENTS_PER_WINDOW, DM_RECIPIENTS_WINDOW_MS);
   openFeedStreams = 0;

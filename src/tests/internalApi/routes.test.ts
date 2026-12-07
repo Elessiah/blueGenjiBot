@@ -423,6 +423,41 @@ test("limitInternalRoutes_overLimit_returns429RateLimitedWithRetryAfter", async 
   assert.ok(Number(res.headers.get("retry-after")) >= 1);
 });
 
+/** Requête en forme absolue (`POST http://hôte/chemin`), qu'Express route comme la forme ordinaire. */
+function callAbsoluteForm(route: string, body: unknown): Promise<number> {
+  const payload = JSON.stringify(body);
+  return new Promise((resolve, reject) => {
+    const req = http.request(baseUrl, {
+      method: "POST",
+      path: `http://localhost${route}`,
+      headers: { "x-internal-token": TOKEN, "content-type": "application/json" },
+      agent: false,
+    }, (res) => {
+      res.resume();
+      res.on("end", () => resolve(res.statusCode ?? 0));
+    });
+    req.on("error", reject);
+    req.end(payload);
+  });
+}
+
+test("limitInternalRoutes_absoluteFormTarget_sharesRouteQuota", async () => {
+  const limit = ROUTE_LIMITS["POST /internal/announce/live"] ?? 0;
+  for (let i = 0; i < limit; i++) { await call("/internal/announce/live", { body: {} }); }
+  assert.equal(await callAbsoluteForm("/internal/announce/live", {}), 429);
+});
+
+test("notifyDm_deliveredWithUnresolved_budgetNotRefunded", async () => {
+  // Une place restante, prise par un envoi qui a abouti (destinataire introuvable) :
+  // elle n'est pas rendue.
+  takeDmRecipients(DM_RECIPIENTS_PER_WINDOW - 1);
+  const delivered = await call("/internal/notify/dm", { body: { message: "x", recipients: [{ discordId: "444444444444444444" }] } });
+  assert.equal(delivered.status, 200);
+  assert.deepEqual(delivered.body, { sent: 0, unresolved: ["444444444444444444"], failed: [] });
+  const next = await call("/internal/notify/dm", { body: { message: "x", recipients: [{ discordId: "444444444444444444" }] } });
+  assert.equal(next.status, 429);
+});
+
 test("auth : sans INTERNAL_API_TOKEN, l'annonce @everyone est refusée même sur la boucle locale", async () => {
   delete process.env.INTERNAL_API_TOKEN;
   // Option de développement ouverte : c'est la garde de la route qui refuse.

@@ -4,6 +4,7 @@ import type { Request, Response } from "express";
 import { createBulkWindowBudget } from "../../internalApi/authQuotas.js";
 import {
   CACHED_ROUTES,
+  CACHED_ROUTE_REQUESTS_PER_MINUTE,
   DEFAULT_ROUTE_REQUESTS_PER_MINUTE,
   DM_RECIPIENTS_PER_WINDOW,
   DM_RECIPIENTS_WINDOW_MS,
@@ -16,6 +17,7 @@ import {
   resetRouteQuotas,
   routeLimitFor,
   routeQuotaKey,
+  routedPath,
   takeDmRecipients,
   takeRouteSlot,
 } from "../../internalApi/routeQuotas.js";
@@ -145,11 +147,51 @@ test("routeQuotaKey_headMethod_countedAsGet", () => {
 test("limitInternalRoutes_cachedRoute_skipsQuotas", () => {
   useRoute(STATS, DEFAULT_ROUTE_REQUESTS_PER_MINUTE, Date.now());
   let nextCalls = 0;
-  const req = { method: "GET", originalUrl: "/internal/stats?x=1" } as Request;
+  const req = { method: "GET", baseUrl: "/internal", path: "/stats" } as Request;
   const res = { setHeader: () => res, status: () => res, json: () => res } as unknown as Response;
   limitInternalRoutes(req, res, () => { nextCalls += 1; });
   assert.equal(nextCalls, 1);
   assert.ok(CACHED_ROUTES.has(STATS));
+});
+
+/** Réponse factice qui retient le statut posé. */
+function fakeResponse(): { res: Response; status: () => number } {
+  let status = 0;
+  const res = {
+    setHeader: () => res,
+    status: (code: number) => { status = code; return res; },
+    json: () => res,
+  } as unknown as Response;
+  return { res, status: () => status };
+}
+
+test("limitInternalRoutes_cachedRouteOverOwnCeiling_returns429", () => {
+  const req = { method: "GET", baseUrl: "/internal", path: "/stats" } as Request;
+  let nextCalls = 0;
+  for (let i = 0; i < CACHED_ROUTE_REQUESTS_PER_MINUTE; i++) {
+    limitInternalRoutes(req, fakeResponse().res, () => { nextCalls += 1; });
+  }
+  const refused = fakeResponse();
+  limitInternalRoutes(req, refused.res, () => { nextCalls += 1; });
+  assert.equal(nextCalls, CACHED_ROUTE_REQUESTS_PER_MINUTE);
+  assert.equal(refused.status(), 429);
+});
+
+test("limitInternalRoutes_cachedRoute_takesNoGlobalSlot", () => {
+  const now = Date.now();
+  useRoute("GET /internal/invite", INTERNAL_REQUESTS_PER_MINUTE - 1, now);
+  const req = { method: "GET", baseUrl: "/internal", path: "/stats" } as Request;
+  limitInternalRoutes(req, fakeResponse().res, () => undefined);
+  assert.equal(takeRouteSlot("GET /internal/servers", now).allowed, true);
+});
+
+test("routeQuotaKey_moduleKeyValues_shareOnePattern", () => {
+  assert.equal(routeQuotaKey("PUT", "/internal/servers/123456789012345678/modules/feed"), "PUT /internal/servers/:id/modules/:modulekey");
+  assert.equal(routeQuotaKey("PUT", "/internal/servers/123456789012345678/modules/other"), "PUT /internal/servers/:id/modules/:modulekey");
+});
+
+test("routedPath_baseUrlAndPath_joined", () => {
+  assert.equal(routedPath({ baseUrl: "/internal", path: "/announce/live" }), "/internal/announce/live");
 });
 
 test("acquireFeedStream_belowMax_returnsRelease", () => {

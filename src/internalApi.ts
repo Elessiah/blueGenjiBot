@@ -84,18 +84,38 @@ export const INTERNAL_API_TOKEN_MIN_LENGTH = 64;
  */
 export const INTERNAL_API_TOKEN_MIN_LENGTH_BASE64 = 43;
 
+/** Force exigée d'`INTERNAL_API_TOKEN`, en bits ({@link internalApiTokenBits}). */
+export const INTERNAL_API_TOKEN_MIN_BITS = 256;
+
 /**
+ * Force **au mieux** d'un jeton, d'après le plus petit alphabet qui l'écrit —
+ * une borne haute : un jeton fait de mots ou répété n'en a pas tant, mais un
+ * jeton qui ne l'atteint pas ne peut pas être un secret de 256 bits.
+ *
+ * - Le remplissage `=` final ne compte pas ; des séparateurs seuls, rien.
+ * - Séparateurs (`-`, `_`, `.`, `:`) retirés, que de l'hexadécimal : 4 bits
+ *   par chiffre (`openssl rand -hex 32` ; des groupes tirets n'ajoutent rien).
+ * - Séparateurs retirés, lettres d'une seule casse et chiffres (base32,
+ *   base36, mots en minuscules) : 5 bits par caractère.
+ * - Sinon base64 / base64url (`openssl rand -base64 32`) : 6 bits par caractère,
+ *   séparateurs compris (ils en font partie).
+ * - Tout autre alphabet : 4 bits par caractère (64 caractères exigés).
  * @param value Jeton lu, sans espaces autour.
- * @returns Longueur exigée de ce jeton : 64 s'il n'est fait que de chiffres
- *   hexadécimaux (4 bits par caractère), 43 sinon (base64, 6 bits par caractère).
+ * @returns Le nombre de bits que la forme du jeton permet au plus.
  */
-export function internalApiTokenMinLength(value: string): number {
-  return /^[0-9a-f]*$/i.test(value) ? INTERNAL_API_TOKEN_MIN_LENGTH : INTERNAL_API_TOKEN_MIN_LENGTH_BASE64;
+export function internalApiTokenBits(value: string): number {
+  const core = value.replace(/=+$/, "");
+  const compact = core.replace(/[-_.:]/g, "");
+  if (compact === "") { return 0; }
+  if (/^[0-9a-f]+$/i.test(compact)) { return compact.length * 4; }
+  if (/^[0-9a-z]+$/.test(compact) || /^[0-9A-Z]+$/.test(compact)) { return compact.length * 5; }
+  if (/^[A-Za-z0-9+/_-]+$/.test(core)) { return core.length * 6; }
+  return core.length * 4;
 }
 
 /**
  * État d'`INTERNAL_API_TOKEN` : absent, défini mais vide (espaces seulement),
- * trop faible (`short` : plus court que {@link internalApiTokenMinLength} ;
+ * trop faible (`short` : moins de {@link INTERNAL_API_TOKEN_MIN_BITS} bits selon {@link internalApiTokenBits} ;
  * `shared` : égal à `SITE_INTERNAL_TOKEN`, le jeton de l'autre
  * sens), ou sa valeur.
  */
@@ -123,7 +143,7 @@ export function internalApiToken(env: NodeJS.ProcessEnv = process.env): Internal
   if (raw === undefined || raw === "") { return { state: "absent" }; }
   const value = raw.trim();
   if (value === "") { return { state: "blank" }; }
-  if (value.length < internalApiTokenMinLength(value)) { return { state: "weak", reason: "short", length: value.length }; }
+  if (internalApiTokenBits(value) < INTERNAL_API_TOKEN_MIN_BITS) { return { state: "weak", reason: "short", length: value.length }; }
   if (value === env.SITE_INTERNAL_TOKEN?.trim()) { return { state: "weak", reason: "shared", length: value.length }; }
   return { state: "set", value };
 }
@@ -318,11 +338,14 @@ export function internalApiTokenWarning(
       return "INTERNAL_API_TOKEN : défini mais vide (espaces seulement), toutes les routes internes sont refusées (503).";
     case "weak":
       return state.reason === "short"
-        ? `INTERNAL_API_TOKEN : ${state.length} caractères, ${INTERNAL_API_TOKEN_MIN_LENGTH} au moins exigés en hexadécimal (openssl rand -hex 32), ${INTERNAL_API_TOKEN_MIN_LENGTH_BASE64} en base64 : toutes les routes internes sont refusées (503).`
+        ? `INTERNAL_API_TOKEN : ${state.length} caractères, moins de ${INTERNAL_API_TOKEN_MIN_BITS} bits (${INTERNAL_API_TOKEN_MIN_LENGTH} au moins en hexadécimal, openssl rand -hex 32 ; ${INTERNAL_API_TOKEN_MIN_LENGTH_BASE64} en base64 aléatoire) : toutes les routes internes sont refusées (503).`
         : "INTERNAL_API_TOKEN : égal à SITE_INTERNAL_TOKEN, chaque sens doit avoir son jeton : toutes les routes internes sont refusées (503).";
     case "absent":
-      return internalApiNoTokenAllowed(host, env)
-        ? "INTERNAL_API_TOKEN absent : API interne ouverte sans jeton sur la boucle locale (INTERNAL_API_ALLOW_NO_TOKEN=1, NODE_ENV=development)."
+      if (internalApiNoTokenAllowed(host, env)) {
+        return "INTERNAL_API_TOKEN absent : API interne ouverte sans jeton sur la boucle locale (INTERNAL_API_ALLOW_NO_TOKEN=1, NODE_ENV=development).";
+      }
+      return env.INTERNAL_API_ALLOW_NO_TOKEN?.trim() === "1"
+        ? "INTERNAL_API_TOKEN absent : toutes les routes internes sont refusées (503) ; INTERNAL_API_ALLOW_NO_TOKEN=1 est ignoré sans NODE_ENV=development et une écoute en boucle locale."
         : "INTERNAL_API_TOKEN absent : toutes les routes internes sont refusées (503).";
   }
 }
@@ -868,19 +891,16 @@ export function startInternalApi(client: Client) {
       return;
     }
 
+    let report: Awaited<ReturnType<typeof deliverDirectMessages>>;
     try {
-      const report = await deliverDirectMessages(client, request.message, request.recipients);
-      if (report.unresolved.length > 0 || report.failed.length > 0) {
-        await sendLog(
-          client,
-          `[AppBlueGenji] ${request.context}: ${report.sent} envoye(s), ` +
-          `${report.unresolved.length} introuvable(s), ${report.failed.length} injoignable(s).`,
-        );
-      }
-      res.json(report);
+      // Seule la distribution est gardée : elle ne lève qu'avant le premier
+      // envoi (serveurs BlueGenji introuvables), chaque destinataire raté
+      // étant compté dans le bilan. Une erreur levée après (journal) ne doit
+      // pas rendre le budget de messages déjà partis.
+      report = await deliverDirectMessages(client, request.message, request.recipients);
     } catch (error) {
-      // Configuration absente : rien n'est parti, et le dire autrement qu'en
-      // bilan est ce qui permet au site de réessayer (voir l'erreur).
+      // Rien n'est parti, et le dire autrement qu'en bilan est ce qui permet
+      // au site de réessayer (voir l'erreur).
       recipientsSlot.refund();
       if (error instanceof HomeGuildUnavailableError) {
         res.status(503).json({ error: "HOME_GUILD_UNAVAILABLE" });
@@ -889,7 +909,21 @@ export function startInternalApi(client: Client) {
       // Aucun message n'est parti : l'échec notifie.
       await reportRouteFailure(client, "notify/dm error", safeErrorDetail(error), { context: request.context, alert: true });
       res.status(500).json({ error: "NOTIFICATION_DELIVERY_FAILED" });
+      return;
     }
+    if (report.unresolved.length > 0 || report.failed.length > 0) {
+      try {
+        await sendLog(
+          client,
+          `[AppBlueGenji] ${request.context}: ${report.sent} envoye(s), ` +
+          `${report.unresolved.length} introuvable(s), ${report.failed.length} injoignable(s).`,
+        );
+      } catch {
+        // Journal de supervision en panne : le bilan part quand même, les
+        // messages sont déjà envoyés (un 500 ferait réessayer le site).
+      }
+    }
+    res.json(report);
   }));
 
   /**
