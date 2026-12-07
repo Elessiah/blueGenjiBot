@@ -222,13 +222,15 @@ export function clearRegisteredRouteKeys(): void {
 }
 
 function computeRouteQuotaKey(method: string, path: string): string {
-  const normalized = path
+  const joined = path
     .toLowerCase()
     .split("/")
     // Identifiant numérique, ou paramètre Express (`:channelId`) d'une route déclarée.
     .map((segment) => (/^\d+$/.test(segment) || segment.startsWith(":") ? ":id" : segment))
-    .join("/")
-    .replace(/\/+$/, "");
+    .join("/");
+  let end = joined.length;
+  while (end > 0 && joined[end - 1] === "/") { end -= 1; }
+  const normalized = joined.slice(0, end);
   const pattern = PARAMETERIZED_ROUTES.find(([shape]) => shape.test(normalized));
   const verb = method.toUpperCase();
   return `${verb === "HEAD" ? "GET" : verb} ${pattern ? pattern[1] : normalized || "/"}`;

@@ -153,7 +153,9 @@ function smallestPeriod(text: string): number {
  * @returns Le nombre de bits que la forme du jeton permet au plus.
  */
 export function internalApiTokenBits(value: string): number {
-  const core = value.replace(/=+$/, "");
+  let end = value.length;
+  while (end > 0 && value[end - 1] === "=") { end -= 1; }
+  const core = value.slice(0, end);
   const compact = core.replace(/[-_.:]/g, "");
   if (compact === "") { return 0; }
   // Répétition : un début repris à la fin sur au moins
