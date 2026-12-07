@@ -574,3 +574,37 @@ export function wrapUnwrappedRoutes(app: Express): string[] {
   scanRoutes(stack, "", true, found);
   return found;
 }
+
+/**
+ * Routes déclarées de l'application, en `MÉTHODE chemin` tel qu'écrit
+ * (`POST /internal/voice/channels/:channelId/release`), routeurs montés
+ * compris. Sert à réserver leur quota propre (`registerRouteKeys`) : une
+ * route réelle ne doit jamais tomber dans le quota commun des routes
+ * inventées. Les chemins non textuels (expressions, tableaux) sont ignorés.
+ *
+ * @param app Application Express, routes montées.
+ * @returns Les routes, une entrée par méthode ; vide si la pile est introuvable.
+ */
+export function appRouteKeys(app: Express): string[] {
+  const stack = appStack(app);
+  if (!stack) { return []; }
+  const keys: string[] = [];
+  collectRouteKeys(stack, "", keys);
+  return keys;
+}
+
+function collectRouteKeys(stack: RouterLayer[], prefix: string, keys: string[]): void {
+  for (const layer of stack) {
+    if (layer.route) {
+      const path = layer.route.path;
+      if (typeof path !== "string") { continue; }
+      for (const method of Object.keys(layer.route.methods ?? {})) {
+        if (method === "_all") { continue; }
+        keys.push(`${method.toUpperCase()} ${prefix}${path}`);
+      }
+      continue;
+    }
+    const nested = routerStack(layer.handle);
+    if (nested) { collectRouteKeys(nested, prefix + mountPrefix(layer), keys); }
+  }
+}

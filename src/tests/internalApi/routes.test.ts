@@ -43,7 +43,7 @@ function allowNoTokenForDev(): void {
 }
 import { clearStatsCache, internalErrorThrottleKey, resetInternalErrorReports, resetLegacyLoginCodeWarning, shouldReportInternalError, startInternalApi, startupUnwrappedRoutes } from "../../internalApi.js";
 import { GATEWAY_PARTNER_SEARCHES_PER_MINUTE, MAX_HANDLE_LENGTH, RESOLVE_PER_MINUTE, SEND_CODE_PER_ACCOUNT, SEND_CODE_PER_MINUTE, resetAuthQuotas, takeGatewayPartnerSearches } from "../../internalApi/authQuotas.js";
-import { DEFAULT_ROUTE_REQUESTS_PER_MINUTE, DM_RECIPIENTS_PER_WINDOW, DM_RECIPIENTS_WINDOW_MS, MAX_FEED_STREAMS, ROUTE_LIMITS, acquireFeedStream, resetRouteQuotas, takeDmRecipients, takeRouteSlot } from "../../internalApi/routeQuotas.js";
+import { DEFAULT_ROUTE_REQUESTS_PER_MINUTE, DM_RECIPIENTS_PER_WINDOW, DM_RECIPIENTS_WINDOW_MS, FAILED_AUTH_PER_MINUTE, MAX_FEED_STREAMS, OTHER_ROUTES_REQUESTS_PER_MINUTE, ROUTE_LIMITS, STAFF_ALERT_DMS_PER_WINDOW, acquireFeedStream, chargeStaffAlertDms, resetRouteQuotas, takeDmRecipients, takeFailedAuthSlot, takeRouteSlot } from "../../internalApi/routeQuotas.js";
 import { getBddInstance, resetBddInstance } from "../../bdd/Bdd.js";
 import { recordEvent } from "../../feed/feedBus.js";
 import { readSiteVisitStats } from "../../siteVisits/siteVisits.js";
@@ -447,15 +447,60 @@ test("limitInternalRoutes_absoluteFormTarget_sharesRouteQuota", async () => {
   assert.equal(await callAbsoluteForm("/internal/announce/live", {}), 429);
 });
 
-test("notifyDm_deliveredWithUnresolved_budgetNotRefunded", async () => {
-  // Une place restante, prise par un envoi qui a abouti (destinataire introuvable) :
-  // elle n'est pas rendue.
+test("notifyDm_nothingSent_budgetRefunded", async () => {
+  // Une place restante, prise par un envoi dont rien n'est parti (destinataire
+  // introuvable) : elle est rendue, un nouvel essai passe.
   takeDmRecipients(DM_RECIPIENTS_PER_WINDOW - 1);
   const delivered = await call("/internal/notify/dm", { body: { message: "x", recipients: [{ discordId: "444444444444444444" }] } });
   assert.equal(delivered.status, 200);
   assert.deepEqual(delivered.body, { sent: 0, unresolved: ["444444444444444444"], failed: [] });
   const next = await call("/internal/notify/dm", { body: { message: "x", recipients: [{ discordId: "444444444444444444" }] } });
-  assert.equal(next.status, 429);
+  assert.equal(next.status, 200);
+});
+
+test("authorize_wrongTokenBeyondFailedAuthLimit_returns429", async () => {
+  for (let i = 0; i < FAILED_AUTH_PER_MINUTE; i++) { takeFailedAuthSlot(); }
+  const res = await call("/internal/invite", { token: "jeton-faux" });
+  assert.equal(res.status, 429);
+  assert.deepEqual(res.body, { error: "RATE_LIMITED" });
+});
+
+test("authorize_rightTokenWhileFailedAuthLimitFull_allowed", async () => {
+  for (let i = 0; i < FAILED_AUTH_PER_MINUTE; i++) { takeFailedAuthSlot(); }
+  const res = await call("/internal/invite");
+  assert.equal(res.status, 200);
+});
+
+test("authorize_wrongTokenBelowFailedAuthLimit_returns401", async () => {
+  const res = await call("/internal/invite", { token: "jeton-faux" });
+  assert.equal(res.status, 401);
+  assert.deepEqual(res.body, { error: "UNAUTHORIZED" });
+});
+
+test("notifyReferees_staffBudgetExhausted_returns429NoAlert", async () => {
+  chargeStaffAlertDms(STAFF_ALERT_DMS_PER_WINDOW);
+  const res = await call("/internal/notify/referees", { body: { message: "x", context: "test" } });
+  assert.equal(res.status, 429);
+  assert.deepEqual(res.body, { error: "RATE_LIMITED" });
+  assert.deepEqual(state.logs, []);
+});
+
+test("notifyLeadership_staffBudgetExhausted_returns429", async () => {
+  chargeStaffAlertDms(STAFF_ALERT_DMS_PER_WINDOW);
+  const res = await call("/internal/notify/leadership", { body: { message: "x", context: "test" } });
+  assert.equal(res.status, 429);
+});
+
+test("limitInternalRoutes_unknownRoutes_shareOneBucketWithoutStarvingRealRoutes", async () => {
+  for (let i = 0; i < OTHER_ROUTES_REQUESTS_PER_MINUTE; i++) {
+    const res = await call(`/internal/route-inventee-${i}`);
+    assert.equal(res.status, 404);
+  }
+  const refused = await call("/internal/route-inventee-neuve");
+  assert.equal(refused.status, 429);
+  // Une vraie route jamais appelée garde son quota propre.
+  const real = await call("/internal/invite");
+  assert.equal(real.status, 200);
 });
 
 test("auth : sans INTERNAL_API_TOKEN, l'annonce @everyone est refusée même sur la boucle locale", async () => {

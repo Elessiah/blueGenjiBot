@@ -24,9 +24,10 @@ export interface ResponseCache<T> {
 /**
  * @param ttlMs Durée de vie d'une valeur (ms).
  * @param failureTtlMs Durée pendant laquelle un échec est rendu tel quel (ms, 0 : jamais).
+ * @param clock Horloge qui mesure la durée d'un calcul (tests).
  * @returns Un cache vide.
  */
-export function createResponseCache<T>(ttlMs: number, failureTtlMs = 0): ResponseCache<T> {
+export function createResponseCache<T>(ttlMs: number, failureTtlMs = 0, clock: () => number = Date.now): ResponseCache<T> {
   let value: { at: number; data: T } | null = null;
   let failure: { at: number; error: unknown } | null = null;
   let inFlight: Promise<T> | null = null;
@@ -38,13 +39,17 @@ export function createResponseCache<T>(ttlMs: number, failureTtlMs = 0): Respons
       if (failure && now >= failure.at && now - failure.at < failureTtlMs) { return Promise.reject(failure.error); }
       if (inFlight) { return inFlight; }
       const started = generation;
+      // Daté à l'issue du calcul, pas à la demande : un calcul lent (base
+      // verrouillée) ne doit pas rendre un résultat déjà périmé à sa mise en cache.
+      const startedAt = clock();
+      const settledAt = () => now + Math.max(0, clock() - startedAt);
       const pending = load().then(
         (data) => {
-          if (started === generation) { value = { at: now, data }; }
+          if (started === generation) { value = { at: settledAt(), data }; }
           return data;
         },
         (error: unknown) => {
-          if (started === generation && failureTtlMs > 0) { failure = { at: now, error }; }
+          if (started === generation && failureTtlMs > 0) { failure = { at: settledAt(), error }; }
           throw error;
         },
       ).finally(() => {

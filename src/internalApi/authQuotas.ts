@@ -109,6 +109,8 @@ let gatewayHomeLimiter: RateLimiter = createRateLimiter(GATEWAY_HOME_SEARCHES_PE
  */
 export interface BulkWindowBudget {
   take(count: number, now: number): boolean;
+  /** Impute `count` places sans condition (usage constaté après coup) ; la fenêtre peut alors déborder. */
+  charge(count: number, now: number): void;
   /** Rend `count` places prises à `takenAt` (un envoi dont rien n'est parti). */
   refund(count: number, takenAt: number): void;
   /** Délai (ms) avant que `count` places tiennent dans la fenêtre ; 0 si elles tiennent déjà. */
@@ -144,6 +146,13 @@ export function createBulkWindowBudget(capacity: number, windowMs: number): Bulk
       if (last && last.at === now) { last.n += count; } else { buckets.push({ at: now, n: count }); }
       used += count;
       return true;
+    },
+    charge(count, now) {
+      if (count <= 0) { return; }
+      prune(now);
+      const last = buckets[buckets.length - 1];
+      if (last && last.at === now) { last.n += count; } else { buckets.push({ at: now, n: count }); }
+      used += count;
     },
     refund(count, takenAt) {
       let left = count;

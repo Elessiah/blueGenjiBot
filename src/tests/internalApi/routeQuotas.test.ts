@@ -12,8 +12,16 @@ import {
   MAX_FEED_STREAMS,
   OTHER_ROUTES_KEY,
   ROUTE_WINDOW_MS,
+  FAILED_AUTH_PER_MINUTE,
+  OTHER_ROUTES_REQUESTS_PER_MINUTE,
+  STAFF_ALERT_DMS_PER_WINDOW,
   acquireFeedStream,
+  chargeStaffAlertDms,
+  checkStaffAlertDms,
+  clearRegisteredRouteKeys,
   limitInternalRoutes,
+  registerRouteKeys,
+  takeFailedAuthSlot,
   openFeedStreamCount,
   resetRouteQuotas,
   routeLimitFor,
@@ -36,6 +44,7 @@ function useRoute(key: string, count: number, now: number): void {
 
 test.beforeEach(() => {
   resetRouteQuotas();
+  clearRegisteredRouteKeys();
 });
 
 test("routeQuotaKey_numericSegments_replacedByIdAndTrailingSlashDropped", () => {
@@ -240,4 +249,72 @@ test("bulkBudget_sameInstantCallsAndPartialRefund_countsPlaces", () => {
   assert.equal(budget.take(5, 100), false);
   assert.equal(budget.retryAfterMs(5, 200), 900);
   assert.equal(budget.take(5, 1100), true);
+});
+
+test("routeQuotaKey_registeredRoutes_unknownPathGoesToOther", () => {
+  registerRouteKeys(["GET /internal/invite"]);
+  assert.equal(routeQuotaKey("GET", "/internal/invite"), "GET /internal/invite");
+  assert.equal(routeQuotaKey("GET", "/internal/inventee"), OTHER_ROUTES_KEY);
+});
+
+test("routeQuotaKey_registeredExpressParam_matchesNumericRequest", () => {
+  registerRouteKeys(["POST /internal/voice/channels/:channelId/release"]);
+  assert.equal(routeQuotaKey("POST", "/internal/voice/channels/123456789012345678/release"), "POST /internal/voice/channels/:id/release");
+});
+
+test("routeQuotaKey_registeredModuleRoute_matchesAnyModuleKey", () => {
+  registerRouteKeys(["PUT /internal/servers/:id/modules/:moduleKey"]);
+  assert.equal(routeQuotaKey("PUT", "/internal/servers/123456789012345678/modules/feed"), "PUT /internal/servers/:id/modules/:modulekey");
+});
+
+test("routeQuotaKey_staticKeyAfterTrackedCapFilled_keepsOwnKey", () => {
+  for (let i = 0; i < 256; i++) { routeQuotaKey("GET", `/internal/junk${i}x`); }
+  assert.equal(routeQuotaKey("POST", "/internal/notify/dm"), DM);
+  assert.equal(routeQuotaKey("GET", "/internal/stats"), STATS);
+});
+
+test("limitInternalRoutes_otherBucket_takesNoGlobalSlot", () => {
+  registerRouteKeys(["GET /internal/invite"]);
+  const now = Date.now();
+  useRoute("GET /internal/invite", INTERNAL_REQUESTS_PER_MINUTE - 1, now);
+  const req = { method: "GET", baseUrl: "/internal", path: "/inventee" } as Request;
+  limitInternalRoutes(req, fakeResponse().res, () => undefined);
+  assert.equal(takeRouteSlot("GET /internal/servers", now).allowed, true);
+});
+
+test("limitInternalRoutes_otherBucketOverLimit_returns429", () => {
+  registerRouteKeys(["GET /internal/invite"]);
+  const req = { method: "GET", baseUrl: "/internal", path: "/inventee" } as Request;
+  for (let i = 0; i < OTHER_ROUTES_REQUESTS_PER_MINUTE; i++) { limitInternalRoutes(req, fakeResponse().res, () => undefined); }
+  const refused = fakeResponse();
+  limitInternalRoutes(req, refused.res, () => undefined);
+  assert.equal(refused.status(), 429);
+});
+
+test("routeLimitFor_voiceChannelsAndLog_ownLimits", () => {
+  assert.equal(routeLimitFor("POST /internal/voice/channels"), 240);
+  assert.equal(routeLimitFor("POST /internal/log"), 300);
+});
+
+test("takeFailedAuthSlot_overLimit_refused", () => {
+  for (let i = 0; i < FAILED_AUTH_PER_MINUTE; i++) { takeFailedAuthSlot(T0); }
+  assert.equal(takeFailedAuthSlot(T0).allowed, false);
+});
+
+test("checkStaffAlertDms_budgetCharged_refusedUntilWindowElapsed", () => {
+  chargeStaffAlertDms(STAFF_ALERT_DMS_PER_WINDOW, T0);
+  assert.equal(checkStaffAlertDms(T0).allowed, false);
+  assert.equal(checkStaffAlertDms(T0 + DM_RECIPIENTS_WINDOW_MS).allowed, true);
+});
+
+test("checkStaffAlertDms_belowBudget_allowed", () => {
+  chargeStaffAlertDms(STAFF_ALERT_DMS_PER_WINDOW - 1, T0);
+  assert.equal(checkStaffAlertDms(T0).allowed, true);
+});
+
+test("bulkBudget_chargeOverCapacity_refusesTake", () => {
+  const budget = createBulkWindowBudget(10, 1000);
+  budget.charge(15, T0);
+  assert.equal(budget.take(1, T0), false);
+  assert.equal(budget.retryAfterMs(1, T0), 1000);
 });

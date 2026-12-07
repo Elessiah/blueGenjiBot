@@ -15,8 +15,10 @@ import {
  * développement local qui demande explicitement l'absence de jeton.
  */
 
-const STRONG = "a".repeat(INTERNAL_API_TOKEN_MIN_LENGTH);
-const SHORT = "a".repeat(INTERNAL_API_TOKEN_MIN_LENGTH - 1);
+// Valeurs tirées au hasard (`openssl rand -hex 32`), jamais un motif répété :
+// un jeton répété est faible ({@link internalApiTokenBits}).
+const STRONG = "1b2828522843383a99260e428c378b9f654f8fa4c986d0befd6c454ecc4b1e78";
+const SHORT = STRONG.slice(1);
 const OPT_IN: NodeJS.ProcessEnv = { INTERNAL_API_ALLOW_NO_TOKEN: "1", NODE_ENV: "development" };
 
 test("internalApiToken_absentOrEmpty_absent", () => {
@@ -29,7 +31,8 @@ test("internalApiToken_spacesOnly_blank", () => {
 });
 
 test("internalApiToken_63Chars_weakShort", () => {
-  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: SHORT }), { state: "weak", reason: "short", length: 63 });
+  assert.equal(SHORT.length, INTERNAL_API_TOKEN_MIN_LENGTH - 1);
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: SHORT }), { state: "weak", reason: "short", length: 63, bits: 252 });
 });
 
 test("internalApiToken_64CharsWithNewline_setTrimmed", () => {
@@ -67,7 +70,7 @@ test("internalApiTokenWarning_set_null", () => {
 });
 
 test("internalApiTokenWarning_weakShort_lengthNotValue", () => {
-  const line = internalApiTokenWarning({ state: "weak", reason: "short", length: 63 });
+  const line = internalApiTokenWarning({ state: "weak", reason: "short", length: 63, bits: 252 });
   assert.ok(line?.includes("63 caractères") && line.includes("503"), line ?? "");
 });
 
@@ -112,34 +115,34 @@ test("internalApiTokenCutsSite_absentOptIn_false", () => {
 });
 
 test("internalApiToken_43CharBase64_set", () => {
-  const value = "A".repeat(42) + "+";
+  const value = "4AIYPIPnVTXv8ull/Q4NA6/XubgbDTpr/qQag3xS8fw";
   assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "set", value });
 });
 
 test("internalApiToken_42CharBase64_weakShort", () => {
-  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: "Z".repeat(42) }), { state: "weak", reason: "short", length: 42 });
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: "4AIYPIPnVTXv8ull/Q4NA6/XubgbDTpr/qQag3xS8f" }), { state: "weak", reason: "short", length: 42, bits: 252 });
 });
 
 test("internalApiTokenBits_hexWithDashGroups_countsDigitsOnly", () => {
   // 40 chiffres hexadécimaux en groupes de 4 : 160 bits, 49 caractères.
-  const grouped = "0123-4567-89ab-cdef-0123-4567-89ab-cdef-0123-4567";
+  const grouped = "1b28-2852-2843-383a-9926-0e42-8c37-8b9f-654f-8fa4";
   assert.equal(internalApiTokenBits(grouped), 160);
-  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: grouped }), { state: "weak", reason: "short", length: 49 });
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: grouped }), { state: "weak", reason: "short", length: 49, bits: 160 });
 });
 
 test("internalApiToken_lowercaseWordsAndDigits43_weakShort", () => {
   const value = "jeton-de-test-0123456789abcdef0123456789abc";
-  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "weak", reason: "short", length: 43 });
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "weak", reason: "short", length: 43, bits: 200 });
 });
 
 test("internalApiToken_base32Uppercase52_set", () => {
-  const value = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRST";
+  const value = "R7TKTC7FSF4LXPNCSVC3FS45T6SSDBLB3LO6AJOXALYAMDLOTTRT";
   assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "set", value });
 });
 
 test("internalApiToken_base32Uppercase51_weakShort", () => {
-  const value = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRS";
-  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "weak", reason: "short", length: 51 });
+  const value = "R7TKTC7FSF4LXPNCSVC3FS45T6SSDBLB3LO6AJOXALYAMDLOTTR";
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "weak", reason: "short", length: 51, bits: 255 });
 });
 
 test("internalApiToken_base64Padded44_set", () => {
@@ -149,21 +152,21 @@ test("internalApiToken_base64Padded44_set", () => {
 
 test("internalApiToken_base64Core42Padded_weakShort", () => {
   const value = "Zm9vYmFyYmF6cXV4K0FCQ0RFRkdISUpLTE1OT1BRUl==";
-  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "weak", reason: "short", length: 44 });
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "weak", reason: "short", length: 44, bits: 252 });
 });
 
 test("internalApiToken_otherAlphabet64_set", () => {
-  const value = "Ab1!".repeat(16);
+  const value = "lnPV5#*SDYmHPXGz&lVW8iK@gN!eqwlhak3glNfOfouML#ozKYtj5psQxF*T6HjA";
   assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "set", value });
 });
 
 test("internalApiToken_otherAlphabet63_weakShort", () => {
-  const value = "Ab1!".repeat(16).slice(1);
-  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "weak", reason: "short", length: 63 });
+  const value = "nPV5#*SDYmHPXGz&lVW8iK@gN!eqwlhak3glNfOfouML#ozKYtj5psQxF*T6HjA";
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "weak", reason: "short", length: 63, bits: 252 });
 });
 
 test("internalApiTokenBits_separatorsOnly_belowFloor", () => {
-  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: "-".repeat(64) }), { state: "weak", reason: "short", length: 64 });
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: "-".repeat(64) }), { state: "weak", reason: "short", length: 64, bits: 0 });
 });
 
 test("internalApiTokenWarning_absentOptInWithoutNodeEnv_saysOptionIgnored", () => {
@@ -186,10 +189,68 @@ test("internalApiNoTokenAllowed_optInNodeEnvTest_false", () => {
 });
 
 test("internalApiToken_envChanged_recomputesAfterMemo", () => {
-  const env = { INTERNAL_API_TOKEN: "a".repeat(64) } as NodeJS.ProcessEnv;
+  const env = { INTERNAL_API_TOKEN: STRONG } as NodeJS.ProcessEnv;
   assert.equal(internalApiToken(env).state, "set");
   assert.equal(internalApiToken(env).state, "set");
   assert.equal(internalApiToken({ INTERNAL_API_TOKEN: "short" } as NodeJS.ProcessEnv).state, "weak");
-  assert.equal(internalApiToken({ INTERNAL_API_TOKEN: "a".repeat(64), SITE_INTERNAL_TOKEN: "a".repeat(64) } as NodeJS.ProcessEnv).state, "weak");
+  assert.equal(internalApiToken({ INTERNAL_API_TOKEN: STRONG, SITE_INTERNAL_TOKEN: STRONG } as NodeJS.ProcessEnv).state, "weak");
   assert.equal(internalApiToken(env).state, "set");
+});
+
+test("internalApiTokenBits_randomHex64_returns256", () => {
+  assert.equal(internalApiTokenBits(STRONG), 256);
+});
+
+test("internalApiTokenBits_repeatedSingleChar_returns0", () => {
+  assert.equal(internalApiTokenBits("a".repeat(64)), 0);
+});
+
+test("internalApiTokenBits_repeatedMotif_countsMotifOnly", () => {
+  // 16 caractères distincts répétés quatre fois : le motif seul compte.
+  assert.equal(internalApiTokenBits("0123456789abcdef".repeat(4)), 64);
+});
+
+test("internalApiTokenBits_lettersOnlyPassphraseWithSeparators_belowFloor", () => {
+  const actual = internalApiToken({ INTERNAL_API_TOKEN: "My_Secret_Password_For_The_Bot_Internal_Api" });
+  assert.deepEqual(actual, { state: "weak", reason: "short", length: 43, bits: 72 });
+});
+
+test("internalApiTokenBits_camelCaseLettersOnly_belowFloor", () => {
+  assert.equal(internalApiTokenBits("MySecretPasswordForTheBotInternalApiKeyValue"), 88);
+});
+
+test("internalApiTokenBits_fewDistinctHexChars_cappedByDistinct", () => {
+  // 64 caractères, cinq distincts, sans période : au plus log2(5) bits chacun.
+  const value = "deadbeefdeadbeaddeafbeefdaedbeefdeadbeefdeadbeafdeadfeebdeadbeee";
+  assert.equal(value.length, 64);
+  assert.equal(internalApiTokenBits(value), 148);
+});
+
+test("internalApiToken_randomBase64Padded_set", () => {
+  const value = "NVHYcgDu09IYAhwoVzcZseB74vAxNSMUmXRSXMKZWMw=";
+  assert.deepEqual(internalApiToken({ INTERNAL_API_TOKEN: value }), { state: "set", value });
+});
+
+test("internalApiTokenWarning_weakShort_showsBits", () => {
+  const line = internalApiTokenWarning({ state: "weak", reason: "short", length: 64, bits: 128 });
+  assert.ok(line?.includes("64 caractères") && line.includes("128 bits au plus"), line ?? "");
+});
+
+test("internalApiTokenBits_randomHexFirstCharEqualsLast_returns256", () => {
+  // Premier et dernier caractères égaux (une chance sur seize) : pas une répétition.
+  const value = "a3f09c1d77e2b4859d0c6e1fa2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4da";
+  assert.equal(value.length, 64);
+  assert.equal(internalApiTokenBits(value), 256);
+});
+
+test("internalApiTokenBits_motifPartlyRepeated_countsMotifOnly", () => {
+  // Motif de 32 caractères repris sur 20 : seul le motif compte (32 × 5).
+  const value = "R7TKTC7FSF4LXPNCSVC3FS45T6SSDBLB" + "R7TKTC7FSF4LXPNCSVC3";
+  assert.equal(internalApiTokenBits(value), 160);
+});
+
+test("internalApiTokenBits_shortBorder_notTreatedAsRepetition", () => {
+  // Début repris sur 7 caractères seulement : pas une répétition.
+  const value = "R7TKTC7FSF4LXPNCSVC3FS45T6SSDBLBQ2MZ6WEH5NUJ3PYKA4R7TKTC7";
+  assert.equal(internalApiTokenBits(value), value.length * 5);
 });

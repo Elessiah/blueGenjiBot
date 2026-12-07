@@ -20,6 +20,7 @@ import {
   createLineThrottle,
   LINE_THROTTLE_MEMORY,
   logProcessError,
+  appRouteKeys,
 } from "../../internalApi/helpers.js";
 import type { AddressInfo } from "node:net";
 
@@ -726,4 +727,22 @@ test("logProcessError_customWrite_receivesTheLine", () => {
 
   assert.deepEqual(warned, ["[internalApi] refus"]);
   resetProcessLogThrottle();
+});
+
+test("appRouteKeys_appAndMountedRouter_listsMethodsAndPaths", () => {
+  const app = express();
+  app.get("/internal/invite", asyncRoute((_req: Request, res: Response) => { res.end(); }));
+  app.post("/internal/voice/channels/:channelId/release", asyncRoute((_req: Request, res: Response) => { res.end(); }));
+  const router = express.Router();
+  router.put("/servers/:id", asyncRoute((_req: Request, res: Response) => { res.end(); }));
+  app.use("/internal", router);
+  assert.deepEqual(appRouteKeys(app), [
+    "GET /internal/invite",
+    "POST /internal/voice/channels/:channelId/release",
+    "PUT /internal/servers/:id",
+  ]);
+});
+
+test("appRouteKeys_noRoutes_empty", () => {
+  assert.deepEqual(appRouteKeys(express()), []);
 });

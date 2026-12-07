@@ -54,7 +54,28 @@ export const ROUTE_LIMITS: Readonly<Record<string, number>> = Object.freeze({
   "POST /internal/sancturai/notify": 60,
   // `@everyone` dans #live : quelques annonces par soirée.
   "POST /internal/announce/live": 30,
+  // Salons vocaux d'équipe (deux par match, 15 min avant) : un salon Discord
+  // créé par appel, et un serveur en tient 500 au plus.
+  "POST /internal/voice/channels": 240,
+  // Journal du staff : le site regroupe déjà ses lignes (`bot-log-batcher`).
+  "POST /internal/log": 300,
 });
+
+/**
+ * Messages privés des alertes au staff (`/internal/notify/referees` : jusqu'à
+ * 25 arbitres par serveur ; `/internal/notify/leadership` : deux), par
+ * {@link DM_RECIPIENTS_WINDOW_MS}, budget **à part** de celui des rappels de
+ * match : des alertes en boucle n'écrivent pas aux mêmes personnes sans fin,
+ * et les rappels ne prennent rien aux alertes.
+ */
+export const STAFF_ALERT_DMS_PER_WINDOW = 1500;
+
+/**
+ * Requêtes par minute vers des routes **inconnues** ({@link OTHER_ROUTES_KEY}),
+ * dans un compteur à part qui ne prend rien au quota global : des chemins
+ * inventés ne peuvent pas affamer les vraies routes.
+ */
+export const OTHER_ROUTES_REQUESTS_PER_MINUTE = 120;
 
 /**
  * Destinataires de messages privés (`/internal/notify/dm`) par
@@ -101,6 +122,14 @@ const PARAMETERIZED_ROUTES: readonly (readonly [RegExp, string])[] = [
   [/^\/internal\/servers\/:id\/modules\/[^/]+$/, "/internal/servers/:id/modules/:modulekey"],
 ];
 
+/**
+ * Requêtes refusées pour jeton faux (401) par minute, toutes routes
+ * confondues ; au-delà, 429 `RATE_LIMITED`. Le vrai rempart est la force du
+ * jeton (256 bits) : ce compteur borne le travail qu'un appelant sans jeton
+ * fait faire au bot, il ne prend rien aux requêtes authentifiées.
+ */
+export const FAILED_AUTH_PER_MINUTE = 120;
+
 /** Code de refus, le seul porté par la réponse. */
 export const RATE_LIMITED = "RATE_LIMITED";
 
@@ -109,7 +138,10 @@ const ALL_ROUTES = "*";
 let globalLimiter: RateLimiter = createRateLimiter(INTERNAL_REQUESTS_PER_MINUTE, ROUTE_WINDOW_MS);
 let cachedRouteLimiter: RateLimiter = createRateLimiter(CACHED_ROUTE_REQUESTS_PER_MINUTE, ROUTE_WINDOW_MS);
 let routeLimiters = new Map<number, RateLimiter>();
+let otherRoutesLimiter: RateLimiter = createRateLimiter(OTHER_ROUTES_REQUESTS_PER_MINUTE, ROUTE_WINDOW_MS);
+let failedAuthLimiter: RateLimiter = createRateLimiter(FAILED_AUTH_PER_MINUTE, ROUTE_WINDOW_MS);
 let dmRecipientsBudget: BulkWindowBudget = createBulkWindowBudget(DM_RECIPIENTS_PER_WINDOW, DM_RECIPIENTS_WINDOW_MS);
+let staffAlertDmBudget: BulkWindowBudget = createBulkWindowBudget(STAFF_ALERT_DMS_PER_WINDOW, DM_RECIPIENTS_WINDOW_MS);
 let openFeedStreams = 0;
 
 /**
@@ -131,10 +163,18 @@ export function routeQuotaKey(method: string, path: string): string {
   const cached = keyCache.get(cacheKey);
   if (cached !== undefined) { return cached; }
   const key = computeRouteQuotaKey(method, path);
-  // Les clés distinctes suivies sont bornées : au-delà, les routes inventées
-  // partagent un seul quota (les vraies routes sont une cinquantaine).
-  const resolved = knownKeys.has(key) || knownKeys.size < MAX_TRACKED_ROUTE_KEYS ? key : OTHER_ROUTES_KEY;
-  if (resolved !== OTHER_ROUTES_KEY) { knownKeys.add(resolved); }
+  // Routes réelles réservées ({@link registerRouteKeys}) : toute autre clé
+  // tombe dans le quota commun des routes inventées. Sans liste enregistrée
+  // (tests), les clés distinctes suivies sont bornées : au-delà, les routes
+  // inventées partagent un seul quota — mais une route à borne propre ou en
+  // cache garde toujours la sienne.
+  let resolved: string;
+  if (registeredKeys.size > 0) {
+    resolved = registeredKeys.has(key) || STATIC_KEYS.has(key) ? key : OTHER_ROUTES_KEY;
+  } else {
+    resolved = STATIC_KEYS.has(key) || knownKeys.has(key) || knownKeys.size < MAX_TRACKED_ROUTE_KEYS ? key : OTHER_ROUTES_KEY;
+    if (resolved !== OTHER_ROUTES_KEY && !STATIC_KEYS.has(resolved)) { knownKeys.add(resolved); }
+  }
   if (keyCache.size >= MAX_KEY_CACHE) { keyCache.clear(); }
   keyCache.set(cacheKey, resolved);
   return resolved;
@@ -151,12 +191,42 @@ export const OTHER_ROUTES_KEY = "* /internal/other";
 
 let keyCache = new Map<string, string>();
 let knownKeys = new Set<string>();
+/** Routes réelles de l'application ({@link registerRouteKeys}), en clés de quota. */
+let registeredKeys = new Set<string>();
+/** Clés à borne propre ou en cache : jamais versées au quota commun. */
+const STATIC_KEYS: ReadonlySet<string> = new Set([...Object.keys(ROUTE_LIMITS), ...CACHED_ROUTES]);
+
+/**
+ * Réserve leur quota propre aux routes réelles de l'application
+ * (`appRouteKeys`) : dès lors, tout chemin qui n'en est pas une partage le
+ * quota commun {@link OTHER_ROUTES_KEY}, et des chemins inventés ne peuvent
+ * plus ni ouvrir des clés ni verser une vraie route dans ce quota commun.
+ * Appelé par `startInternalApi` une fois les routes montées.
+ * @param routes Routes en `MÉTHODE chemin`, paramètres Express (`:channelId`) compris.
+ */
+export function registerRouteKeys(routes: Iterable<string>): void {
+  const keys = new Set<string>();
+  for (const route of routes) {
+    const space = route.indexOf(" ");
+    if (space <= 0) { continue; }
+    keys.add(computeRouteQuotaKey(route.slice(0, space), route.slice(space + 1)));
+  }
+  registeredKeys = keys;
+  keyCache = new Map();
+}
+
+/** Oublie les routes enregistrées (tests). */
+export function clearRegisteredRouteKeys(): void {
+  registeredKeys = new Set();
+  keyCache = new Map();
+}
 
 function computeRouteQuotaKey(method: string, path: string): string {
   const normalized = path
     .toLowerCase()
     .split("/")
-    .map((segment) => (/^\d+$/.test(segment) ? ":id" : segment))
+    // Identifiant numérique, ou paramètre Express (`:channelId`) d'une route déclarée.
+    .map((segment) => (/^\d+$/.test(segment) || segment.startsWith(":") ? ":id" : segment))
     .join("/")
     .replace(/\/+$/, "");
   const pattern = PARAMETERIZED_ROUTES.find(([shape]) => shape.test(normalized));
@@ -200,6 +270,38 @@ export function takeRouteSlot(key: string, now: number = Date.now()): RouteQuota
     return route;
   }
   return { allowed: true };
+}
+
+/**
+ * Requête refusée pour jeton faux : `true` tant que le compteur
+ * ({@link FAILED_AUTH_PER_MINUTE}) n'est pas plein (réponse 401), `false`
+ * au-delà (réponse 429).
+ * @param now Instant de la demande (tests).
+ * @returns Le verdict.
+ */
+export function takeFailedAuthSlot(now: number = Date.now()): RouteQuotaVerdict {
+  return failedAuthLimiter.take(ALL_ROUTES, now);
+}
+
+/**
+ * Alerte au staff : refusée quand le budget de messages privés des alertes
+ * ({@link STAFF_ALERT_DMS_PER_WINDOW}) est plein. Le nombre de destinataires
+ * n'est connu qu'après l'envoi : il est imputé ensuite ({@link chargeStaffAlertDms}).
+ * @param now Instant de la demande (tests).
+ * @returns Le verdict.
+ */
+export function checkStaffAlertDms(now: number = Date.now()): RouteQuotaVerdict {
+  const wait = staffAlertDmBudget.retryAfterMs(1, now);
+  return wait > 0 ? { allowed: false, retryAfterMs: wait } : { allowed: true };
+}
+
+/**
+ * Impute au budget des alertes les messages privés réellement envoyés.
+ * @param sent Messages envoyés par l'alerte.
+ * @param now Instant de l'imputation (tests).
+ */
+export function chargeStaffAlertDms(sent: number, now: number = Date.now()): void {
+  staffAlertDmBudget.charge(sent, now);
 }
 
 /** Réservation de destinataires : à rendre si rien n'est parti. */
@@ -280,7 +382,15 @@ export function routedPath(req: Pick<Request, "baseUrl" | "path">): string {
  */
 export function limitInternalRoutes(req: Request, res: Response, next: NextFunction): void {
   const key = routeQuotaKey(req.method, routedPath(req));
-  const verdict = CACHED_ROUTES.has(key) ? cachedRouteLimiter.take(key, Date.now()) : takeRouteSlot(key);
+  let verdict: RouteQuotaVerdict;
+  if (CACHED_ROUTES.has(key)) {
+    verdict = cachedRouteLimiter.take(key, Date.now());
+  } else if (key === OTHER_ROUTES_KEY) {
+    // Routes inconnues : leur compteur à part, aucune place du quota global.
+    verdict = otherRoutesLimiter.take(key, Date.now());
+  } else {
+    verdict = takeRouteSlot(key);
+  }
   if (!verdict.allowed) {
     refuseRateLimited(res, verdict.retryAfterMs);
     return;
@@ -295,6 +405,9 @@ export function resetRouteQuotas(): void {
   routeLimiters = new Map();
   keyCache = new Map();
   knownKeys = new Set();
+  otherRoutesLimiter = createRateLimiter(OTHER_ROUTES_REQUESTS_PER_MINUTE, ROUTE_WINDOW_MS);
+  failedAuthLimiter = createRateLimiter(FAILED_AUTH_PER_MINUTE, ROUTE_WINDOW_MS);
   dmRecipientsBudget = createBulkWindowBudget(DM_RECIPIENTS_PER_WINDOW, DM_RECIPIENTS_WINDOW_MS);
+  staffAlertDmBudget = createBulkWindowBudget(STAFF_ALERT_DMS_PER_WINDOW, DM_RECIPIENTS_WINDOW_MS);
   openFeedStreams = 0;
 }

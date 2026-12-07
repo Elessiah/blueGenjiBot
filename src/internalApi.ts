@@ -36,6 +36,7 @@ import {
   internalErrorHandler,
   asyncRoute,
   wrapUnwrappedRoutes,
+  appRouteKeys,
   type RelayStatus,
 } from "./internalApi/helpers.js";
 import { parseSiteVisitStats, saveSiteVisitStats } from "./siteVisits/siteVisits.js";
@@ -48,7 +49,16 @@ import { formatNotify, parseNotify, sendOwnerDm } from "./internalApi/sancturai.
 import { registerVoiceRoutes } from "./voice/voiceRoutes.js";
 import { GATEWAY_SEARCH_BUDGET, MAX_HANDLE_LENGTH, takeResolveSlot, takeSendCodeSlot } from "./internalApi/authQuotas.js";
 import { createResponseCache, type ResponseCache } from "./internalApi/responseCache.js";
-import { acquireFeedStream, limitInternalRoutes, refuseRateLimited, takeDmRecipients } from "./internalApi/routeQuotas.js";
+import {
+  acquireFeedStream,
+  chargeStaffAlertDms,
+  checkStaffAlertDms,
+  limitInternalRoutes,
+  refuseRateLimited,
+  registerRouteKeys,
+  takeDmRecipients,
+  takeFailedAuthSlot,
+} from "./internalApi/routeQuotas.js";
 import {
   announceLive,
   isLiveIssueFinal,
@@ -88,18 +98,57 @@ export const INTERNAL_API_TOKEN_MIN_LENGTH_BASE64 = 43;
 export const INTERNAL_API_TOKEN_MIN_BITS = 256;
 
 /**
+ * Caractères distincts en deçà desquels la force d'un jeton est bornée par
+ * leur nombre (`log2(distincts)` bits par caractère) : 64 chiffres
+ * hexadécimaux tirés au hasard en comptent 16 (moins de 10 : une chance sur
+ * mille milliards), `aaaa…` ou `deadbeef…` un à six.
+ */
+const TOKEN_MIN_DISTINCT_CHARS = 10;
+
+/**
+ * Longueur de reprise (bord) à partir de laquelle un jeton est tenu pour un
+ * motif répété : un jeton aléatoire hexadécimal n'en a une de 8 qu'une fois
+ * sur quatre milliards.
+ */
+const TOKEN_MIN_REPEATED_CHARS = 8;
+
+/** Bits comptés par caractère d'un jeton fait de lettres seules (texte, phrase de passe). */
+const TOKEN_TEXT_BITS_PER_CHAR = 2;
+
+/**
+ * Plus petite période d'une chaîne (`s[i] === s[i + p]` partout) : sa
+ * longueur si elle ne se répète pas.
+ */
+function smallestPeriod(text: string): number {
+  // Fonction d'échec de Knuth-Morris-Pratt : la période est n - bord.
+  const failure = new Array<number>(text.length).fill(0);
+  for (let i = 1, k = 0; i < text.length; i++) {
+    while (k > 0 && text[i] !== text[k]) { k = failure[k - 1]; }
+    if (text[i] === text[k]) { k += 1; }
+    failure[i] = k;
+  }
+  return text.length - failure[text.length - 1];
+}
+
+/**
  * Force **au mieux** d'un jeton, d'après le plus petit alphabet qui l'écrit —
- * une borne haute : un jeton fait de mots ou répété n'en a pas tant, mais un
- * jeton qui ne l'atteint pas ne peut pas être un secret de 256 bits.
+ * une borne haute : un jeton qui ne l'atteint pas ne peut pas être un secret
+ * de 256 bits. Les formes visiblement faibles sont comptées pour ce qu'elles
+ * valent.
  *
  * - Le remplissage `=` final ne compte pas ; des séparateurs seuls, rien.
+ * - Un motif répété (`abab…`, `Ab1!Ab1!…`) ne vaut que son motif.
  * - Séparateurs (`-`, `_`, `.`, `:`) retirés, que de l'hexadécimal : 4 bits
  *   par chiffre (`openssl rand -hex 32` ; des groupes tirets n'ajoutent rien).
+ * - Séparateurs retirés, que des lettres (une phrase, `Mon_Secret_…`,
+ *   `MonSecret…`) : {@link TOKEN_TEXT_BITS_PER_CHAR} bits par lettre.
  * - Séparateurs retirés, lettres d'une seule casse et chiffres (base32,
- *   base36, mots en minuscules) : 5 bits par caractère.
+ *   base36) : 5 bits par caractère.
  * - Sinon base64 / base64url (`openssl rand -base64 32`) : 6 bits par caractère,
  *   séparateurs compris (ils en font partie).
  * - Tout autre alphabet : 4 bits par caractère (64 caractères exigés).
+ * - Moins de {@link TOKEN_MIN_DISTINCT_CHARS} caractères distincts : au plus
+ *   `log2(distincts)` bits par caractère.
  * @param value Jeton lu, sans espaces autour.
  * @returns Le nombre de bits que la forme du jeton permet au plus.
  */
@@ -107,7 +156,22 @@ export function internalApiTokenBits(value: string): number {
   const core = value.replace(/=+$/, "");
   const compact = core.replace(/[-_.:]/g, "");
   if (compact === "") { return 0; }
+  // Répétition : un début repris à la fin sur au moins
+  // {@link TOKEN_MIN_REPEATED_CHARS} caractères. Plus court, ce n'en est pas
+  // une — un premier caractère égal au dernier, qu'un jeton aléatoire sur
+  // seize a, fait déjà une « période » de n - 1.
+  const period = smallestPeriod(compact);
+  if (compact.length - period >= TOKEN_MIN_REPEATED_CHARS) { return internalApiTokenBits(compact.slice(0, period)); }
+  const bits = alphabetBits(core, compact);
+  const distinct = new Set(compact).size;
+  if (distinct >= TOKEN_MIN_DISTINCT_CHARS) { return bits; }
+  return Math.min(bits, Math.floor(compact.length * Math.log2(distinct)));
+}
+
+/** Bits d'un jeton d'après son alphabet ({@link internalApiTokenBits}). */
+function alphabetBits(core: string, compact: string): number {
   if (/^[0-9a-f]+$/i.test(compact)) { return compact.length * 4; }
+  if (/^[A-Za-z]+$/.test(compact)) { return compact.length * TOKEN_TEXT_BITS_PER_CHAR; }
   if (/^[0-9a-z]+$/.test(compact) || /^[0-9A-Z]+$/.test(compact)) { return compact.length * 5; }
   if (/^[A-Za-z0-9+/_-]+$/.test(core)) { return core.length * 6; }
   return core.length * 4;
@@ -122,7 +186,8 @@ export function internalApiTokenBits(value: string): number {
 export type InternalApiTokenState =
   | { state: "absent" }
   | { state: "blank" }
-  | { state: "weak"; reason: "short" | "shared"; length: number }
+  | { state: "weak"; reason: "short"; length: number; bits: number }
+  | { state: "weak"; reason: "shared"; length: number }
   | { state: "set"; value: string };
 
 /**
@@ -156,7 +221,8 @@ function evaluateInternalApiToken(raw: string | undefined, siteRaw: string | und
   if (raw === undefined || raw === "") { return { state: "absent" }; }
   const value = raw.trim();
   if (value === "") { return { state: "blank" }; }
-  if (internalApiTokenBits(value) < INTERNAL_API_TOKEN_MIN_BITS) { return { state: "weak", reason: "short", length: value.length }; }
+  const bits = internalApiTokenBits(value);
+  if (bits < INTERNAL_API_TOKEN_MIN_BITS) { return { state: "weak", reason: "short", length: value.length, bits }; }
   if (value === siteRaw?.trim()) { return { state: "weak", reason: "shared", length: value.length }; }
   return { state: "set", value };
 }
@@ -203,11 +269,26 @@ function authorize(req: Request, res: Response, next: NextFunction): void {
   }
 
   if (!matchesToken(req.header("x-internal-token"), token.value)) {
-    res.status(401).json({ error: "UNAUTHORIZED" });
+    refuseUnauthorized(res);
     return;
   }
 
   next();
+}
+
+/**
+ * Refus d'un jeton faux : 401 `UNAUTHORIZED`, ou 429 `RATE_LIMITED` une fois
+ * le compteur des refus plein (`FAILED_AUTH_PER_MINUTE`, toutes routes
+ * confondues) — rien n'est journalisé, ni le jeton reçu.
+ * @param res Réponse Express.
+ */
+function refuseUnauthorized(res: Response): void {
+  const verdict = takeFailedAuthSlot();
+  if (!verdict.allowed) {
+    refuseRateLimited(res, verdict.retryAfterMs);
+    return;
+  }
+  res.status(401).json({ error: "UNAUTHORIZED" });
 }
 
 const STARTUP_TS = Date.now();
@@ -354,7 +435,7 @@ export function internalApiTokenWarning(
       return "INTERNAL_API_TOKEN : défini mais vide (espaces seulement), toutes les routes internes sont refusées (503).";
     case "weak":
       return state.reason === "short"
-        ? `INTERNAL_API_TOKEN : ${state.length} caractères, moins de ${INTERNAL_API_TOKEN_MIN_BITS} bits (${INTERNAL_API_TOKEN_MIN_LENGTH} au moins en hexadécimal, openssl rand -hex 32 ; ${INTERNAL_API_TOKEN_MIN_LENGTH_BASE64} en base64 aléatoire) : toutes les routes internes sont refusées (503).`
+        ? `INTERNAL_API_TOKEN : ${state.length} caractères, ${state.bits} bits au plus selon sa forme, moins de ${INTERNAL_API_TOKEN_MIN_BITS} (${INTERNAL_API_TOKEN_MIN_LENGTH} au moins en hexadécimal, openssl rand -hex 32 ; ${INTERNAL_API_TOKEN_MIN_LENGTH_BASE64} en base64 aléatoire) : toutes les routes internes sont refusées (503).`
         : "INTERNAL_API_TOKEN : égal à SITE_INTERNAL_TOKEN, chaque sens doit avoir son jeton : toutes les routes internes sont refusées (503).";
     case "absent":
       if (internalApiNoTokenAllowed(host, env)) {
@@ -858,7 +939,7 @@ export function startInternalApi(client: Client) {
       return;
     }
     if (!matchesToken(req.header("x-internal-token"), expected.value)) {
-      res.status(401).json({ error: "UNAUTHORIZED" });
+      refuseUnauthorized(res);
       return;
     }
     const notify = parseNotify(req.body);
@@ -933,6 +1014,9 @@ export function startInternalApi(client: Client) {
       res.status(500).json({ error: "NOTIFICATION_DELIVERY_FAILED" });
       return;
     }
+    // Aucun message parti (tous introuvables ou injoignables, Discord en
+    // panne) : le budget est rendu, les essais du site ne l'usent pas.
+    if (report.sent === 0) { recipientsSlot.refund(); }
     if (report.unresolved.length > 0 || report.failed.length > 0) {
       try {
         await sendLog(
@@ -959,8 +1043,16 @@ export function startInternalApi(client: Client) {
       return;
     }
 
+    // Messages privés des alertes bornés par fenêtre (budget à part des rappels).
+    const staffBudget = checkStaffAlertDms();
+    if (!staffBudget.allowed) {
+      refuseRateLimited(res, staffBudget.retryAfterMs);
+      return;
+    }
+
     try {
       const report = await alertReferees(client, `[AppBlueGenji] ${request.message}`, dmCopy(request));
+      chargeStaffAlertDms(report.sent);
       res.json(report);
     } catch (error) {
       // L'alerte n'est pas partie : l'échec notifie, lui.
@@ -981,8 +1073,16 @@ export function startInternalApi(client: Client) {
       return;
     }
 
+    // Messages privés des alertes bornés par fenêtre (budget à part des rappels).
+    const staffBudget = checkStaffAlertDms();
+    if (!staffBudget.allowed) {
+      refuseRateLimited(res, staffBudget.retryAfterMs);
+      return;
+    }
+
     try {
       const report = await alertLeadership(client, `[AppBlueGenji] ${request.message}`, dmCopy(request));
+      chargeStaffAlertDms(report.sent);
       res.json(report);
     } catch (error) {
       // L'alerte n'est pas partie : l'échec notifie, lui.
@@ -1337,6 +1437,9 @@ export function startInternalApi(client: Client) {
   // Une route ajoutée sans `asyncRoute` laisserait la requête sans réponse sur un rejet :
   // elle est enveloppée d'office, et signalée pour être corrigée (les tests l'exigent).
   const unwrapped = wrapUnwrappedRoutes(app);
+  // Quota propre réservé à chaque route réelle : un chemin inventé ne peut ni
+  // ouvrir une clé ni verser une vraie route dans le quota commun.
+  registerRouteKeys(appRouteKeys(app));
   startupUnwrappedRoutes = unwrapped;
   if (unwrapped.length > 0) { console.error(`[internalApi] routes sans asyncRoute, enveloppées au démarrage : ${unwrapped.join(" ; ")}`); }
 
