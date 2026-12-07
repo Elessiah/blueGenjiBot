@@ -26,7 +26,7 @@ chiffrées, et le fournisseur du stockage n'a aucun moyen de les lire. Ils se
 gardent **hors de la machine** (gestionnaire de mots de passe, clé USB rangée
 hors ligne), **jamais dans un dépôt git** :
 
-- **Clé privée `age`** (`~/.bluegenji-backup.key`) : seule clé qui déchiffre les archives des bases.
+- **Clé privée `age`** (`~/.bluegenji-backup.key`) : seule clé qui déchiffre les archives des bases. Post-quantique (`AGE-SECRET-KEY-PQ-1…`) ; après le passage aux clés post-quantiques, le fichier porte aussi l'ancienne clé classique, seule à ouvrir les archives d'avant, au moins 31 jours après la **dernière** sauvegarde chiffrée pour elle (un retour arrière repousse d'autant ce délai ; `backup-onedrive.md`, « Passage aux clés post-quantiques », étape 7) : garder la copie **des deux** jusqu'à la purge de la dernière archive classique, corbeille et versions du stockage comprises.
 - **`rclone.conf`** (`~/.config/rclone/rclone.conf` ; `rclone config file` donne le chemin exact) : accès au stockage distant (`distant`) et au remote chiffré des images (`distant-crypt`).
 - **Les deux mots de passe du remote `crypt`** (mot de passe et sel), en clair : `rclone.conf` ne les garde qu'obscurcis, et sans eux une copie perdue de `rclone.conf` rend les images irrécupérables.
 - **`.env` du bot** (`<bot>/.env`) : jeton du bot, `OWNER_ID`, `INTERNAL_API_TOKEN`, variables `BACKUP_*`.
@@ -42,7 +42,10 @@ Deux pièges à connaître :
 
 **Contrôle périodique** (une fois par trimestre, et après tout changement de
 clé ou de remote), depuis une machine qui n'est **pas** la production, avec les
-seules copies hors ligne :
+seules copies hors ligne — et un `age` **1.3.0 au moins** (`age --version`) :
+une version plus ancienne ne déchiffre pas une archive post-quantique et répond
+`no identity matched any of the recipients`, ce qui ferait croire à une
+mauvaise clé :
 
 ```bash
 rclone --config /chemin/vers/copie/rclone.conf lsf distant:BlueGenji/backups
@@ -83,14 +86,18 @@ découvrir.
 
 **Teste ta copie hors ligne de la clé** contre la clé publique que donne le bot.
 Le rapport hebdomadaire en message privé (et `/backup-check`, à la demande)
-affiche la clé publique des sauvegardes, tirée de la clé privée du bot ;
+affiche la clé publique des sauvegardes, tirée de la clé privée du bot — en
+entier pour une clé classique, par son **empreinte SHA-256** pour une clé
+post-quantique (près de 2 000 caractères, trop pour un message Discord) ;
 depuis ta copie :
 
 ```bash
-age-keygen -y /chemin/vers/copie/.bluegenji-backup.key
+age-keygen -y /chemin/vers/copie/.bluegenji-backup.key                 # clé classique
+age-keygen -y /chemin/vers/copie/.bluegenji-backup.key \
+  | while read -r k; do printf '%s\n' "$k" | sha256sum; done          # clé post-quantique
 ```
 
-doit afficher **exactement** la clé du rapport. Une clé différente veut dire que
+doit afficher **exactement** la clé (ou l'une des empreintes) du rapport. Une clé différente veut dire que
 ta copie n'ouvre pas les archives : refais-la depuis la machine **tant qu'elle
 existe**. Le rapport vérifie de son côté, chaque semaine, que la dernière archive
 se déchiffre en flux sur la production (sans rien écrire en clair sur le disque),
@@ -106,10 +113,10 @@ ne remplace pas ce contrôle-ci, qui est le seul à éprouver **tes copies**.
 - **MariaDB 11.8** — la production tourne sous MariaDB, pas sous MySQL. **Pas une version plus ancienne** : un dump de MariaDB 11.8 nomme par défaut la collation `utf8mb4_uca1400_ai_ci`, que MariaDB 10.11 (Debian 12 / Raspberry Pi OS Bookworm) ne connaît pas — l'import de l'étape 4 échouerait en `Unknown collation`. Debian 13 livre la 11.8 ; sur une version plus ancienne, passer par le dépôt officiel de MariaDB.
 - **pm2**, installé globalement (`npm install -g pm2`), puis `pm2 startup` pour qu'il redémarre avec la machine — lancé sans `sudo`, il n'installe rien et **affiche** une commande `sudo …` qu'il faut copier et exécuter —, et **`pm2 install pm2-logrotate`** : sans lui, les journaux pm2 grossissent jusqu'à remplir le disque (ne jamais les effacer à la main : `pm2 flush`, voir `docs/DEPLOYMENT.md` du site).
 - **nginx** (reverse proxy du site).
-- **`age`**, **`sqlite3`** et **`mariadb-client`** depuis APT, **`rclone` depuis le binaire officiel** (pas d'APT, trop ancien) : section « 1. Outils » de `backup-onedrive.md`, commandes comprises.
+- **`sqlite3`** et **`mariadb-client`** depuis APT ; **`rclone`** et **`age`** depuis leurs binaires officiels, **jamais d'APT** (trop anciens : l'`age` de Debian ne connaît pas les clés post-quantiques, que les archives exigent depuis 2026-12) — `rclone` vérifié par sa signature PGP, `age` (v1.4.0, figée) par sa somme et sa preuve Sigsum, contre des clés figées dans `backup-onedrive.md`, sections « 1. Outils » et « 1 bis », commandes comprises (`golang-go` sert à `sigsum-verify` : Go 1.23 au moins, voir « 1. Outils » pour Debian 12). Sans `age` 1.3.0 au moins, aucune archive ne se déchiffre (étapes 3 et 4).
 
 ```bash
-sudo apt update && sudo apt install -y age sqlite3 mariadb-client nginx
+sudo apt update && sudo apt install -y sqlite3 mariadb-client nginx gnupg golang-go
 command -v mysqldump    # le script de sauvegarde appelle ce nom
 ```
 

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import fs from "node:fs";
@@ -12,12 +13,15 @@ import {
   backupChecksPassed,
   checkLatestArchive,
   checkRecipientKey,
+  countNonPostQuantumRecipients,
   checkUploadsMirror,
   formatBackupChecks,
+  formatPublicKeyLine,
   parseEnvFile,
   parseRecipients,
   parseTarListing,
   pipelineFailureText,
+  PUBLIC_KEY_DISPLAY_MAX,
   resolveScriptPath,
   runPipeline,
   type BackupCheckConfig,
@@ -26,7 +30,7 @@ import {
 import { answerBackupCheck } from "../../commandsHandlers/admin/backupCheck.js";
 import { MissingCommandError, type CommandRunner } from "../../backup/archiveSource.js";
 
-const KEY = "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq";
+const KEY = "age1pq1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq";
 
 /**
  * Faux binaires : chaque commande devient un petit script Node qui lit stdin
@@ -312,6 +316,45 @@ test("checkRecipientKey compare la clé dérivée au fichier des destinataires",
   });
   assert.equal(unreadable.publicKey, null);
   assert.doesNotMatch(unreadable.result.detail, /\/k\//);
+});
+
+test("checkRecipientKey échoue si le fichier garde un destinataire non post-quantique", async () => {
+  const run = fakeRun({ "age-keygen -y": `${KEY}\n` });
+  const classic = "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq";
+
+  const mixed = await checkRecipientKey(config(), { run, readFile: () => `${KEY}\n${classic}\n` });
+  assert.equal(mixed.result.ok, false);
+  assert.match(mixed.result.detail, /non post-quantique/);
+  assert.doesNotMatch(mixed.result.detail, new RegExp(classic));
+  assert.equal(mixed.publicKey, KEY);
+
+  const garbage = await checkRecipientKey(config(), { run, readFile: () => `${KEY}\nn'importe quoi\n` });
+  assert.equal(garbage.result.ok, false);
+
+  const commented = await checkRecipientKey(config(), { run, readFile: () => `# ${classic}\n\r\n${KEY}\r\n` });
+  assert.equal(commented.result.ok, true);
+});
+
+test("countNonPostQuantumRecipients ignore commentaires et lignes vides", () => {
+  assert.equal(countNonPostQuantumRecipients(`# note\n\n${KEY}\n`), 0);
+  assert.equal(countNonPostQuantumRecipients(`${KEY}\nage1abc\nage1pq1ABC\n`), 2);
+  assert.equal(countNonPostQuantumRecipients(""), 0);
+});
+
+test("countNonPostQuantumRecipients lit les lignes comme le script (pas de trim)", () => {
+  assert.equal(countNonPostQuantumRecipients(`${KEY}\r\n# note\r\n`), 0);
+  assert.equal(countNonPostQuantumRecipients(`${KEY} \n`), 1);
+  assert.equal(countNonPostQuantumRecipients(` ${KEY}\n`), 1);
+  assert.equal(countNonPostQuantumRecipients(`\uFEFF${KEY}\n`), 1);
+  assert.equal(countNonPostQuantumRecipients(`  # note\n${KEY}\n`), 1);
+  assert.equal(countNonPostQuantumRecipients(`\t\n${KEY}\n`), 1);
+});
+
+test("checkRecipientKey refuse une clé suivie d'un espace, que la nuit refuserait", async () => {
+  const run = fakeRun({ "age-keygen -y": `${KEY}\n` });
+  const padded = await checkRecipientKey(config(), { run, readFile: () => `${KEY} \n` });
+  assert.equal(padded.result.ok, false);
+  assert.match(padded.result.detail, /non post-quantique/);
 });
 
 test("parseRecipients et parseEnvFile ignorent commentaires et lignes vides", () => {
@@ -669,4 +712,63 @@ test("un autre échec garde la phrase d'origine", async () => {
   assert.equal(mirror.detail, "remote chiffré illisible");
   const key = await checkRecipientKey(config(), { run: failing, readFile: () => "", log: () => {} });
   assert.equal(key.result.detail, "clé privée du bot illisible");
+});
+
+/** Clé publique post-quantique factice : préfixe `age1pq1`, longueur d'une vraie (~2 000 caractères). */
+const PQ_KEY = "age1pq1" + "q".repeat(1950);
+
+test("formatPublicKeyLine_classicKey_shownInFull", () => {
+  const line = formatPublicKeyLine(KEY);
+
+  assert.match(line, new RegExp(`\`${KEY}\``));
+  assert.match(line, /`age-keygen -y <copie>` doit afficher exactement cette clé/);
+});
+
+test("formatPublicKeyLine_keyAtDisplayMax_shownInFull", () => {
+  const key = "age1" + "q".repeat(PUBLIC_KEY_DISPLAY_MAX - 4);
+
+  const line = formatPublicKeyLine(key);
+
+  assert.match(line, new RegExp(`\`${key}\``));
+  assert.doesNotMatch(line, /Empreinte/);
+});
+
+test("formatPublicKeyLine_keyOverDisplayMax_fingerprintInsteadOfKey", () => {
+  const key = "age1" + "q".repeat(PUBLIC_KEY_DISPLAY_MAX - 3);
+
+  const line = formatPublicKeyLine(key);
+
+  assert.match(line, /Empreinte SHA-256/);
+  assert.equal(line.includes(key), false);
+});
+
+test("formatPublicKeyLine_pqKey_sha256OfKeyAndNewline", () => {
+  // Ce que `age-keygen -y <copie> | sha256sum` calcule sur une ligne.
+  const expected = createHash("sha256").update(PQ_KEY + "\n").digest("hex");
+
+  const line = formatPublicKeyLine(PQ_KEY);
+
+  assert.match(line, new RegExp(`\`${expected}\``));
+  assert.match(line, /sha256sum/);
+  assert.equal(line.includes(PQ_KEY), false);
+});
+
+test("formatBackupChecks_pqKeyWithFailures_fitsInOneDiscordMessage", () => {
+  const report = {
+    checks: [
+      { label: "Archive la plus récente", ok: false, detail: "archive illisible" },
+      { label: "Miroir des images", ok: false, detail: "remote chiffré illisible" },
+      { label: "Clé de déchiffrement", ok: false, detail: "🚨 la clé du bot n'est PAS dans backup-recipients.txt : les sauvegardes sont chiffrées pour une autre clé" },
+    ],
+    publicKey: PQ_KEY,
+  };
+
+  const text = formatBackupChecks(report);
+
+  assert.ok(text.length < 1500, `longueur ${text.length}`);
+  assert.match(text, /- ÉCHEC CLÉ DE DÉCHIFFREMENT/);
+});
+
+test("parseRecipients_pqKey_kept", () => {
+  assert.deepEqual(parseRecipients(`# clé post-quantique\n${PQ_KEY}\n`), [PQ_KEY]);
 });

@@ -334,10 +334,12 @@ test("la purge des archives n'est jamais lancée sur une configuration non lue",
 test("backupScript_fail_controlCharactersStrippedFromError", { skip: spawnSync("bash", ["-c", "true"]).status !== 0 && "bash absent" }, () => {
   // Une tabulation ou un retour chariot (sortie rclone) rendait la ligne
   // d'historique illisible : l'échec disparaissait du rapport du lundi.
-  const sanitize = BACKUP_SCRIPT.match(/^ {2}STATUS_ERROR="\$\(printf '%s' "\$1" \| [^\n]+$/m);
+  // `fail` passe la cause par `status_text`, rejouée ici telle que le script la définit.
+  const sanitize = BACKUP_SCRIPT.match(/^status_text\(\) \{\n[\s\S]*?\n\}\n/m);
   assert.ok(sanitize);
+  assert.match(BACKUP_SCRIPT, /^ {2}STATUS_ERROR="\$\(status_text "\$1"\)"$/m);
   // Citation ANSI-C : mêmes octets sous Git Bash et sous Ubuntu (printf y diffère).
-  const script = `set -- $'a\\tb\\rc\\nd"e\\\\h\\x0cf\\x01g'\n${sanitize[0]}\nprintf '{"error":"%s"}' "$STATUS_ERROR"`;
+  const script = `set -- $'a\\tb\\rc\\nd"e\\\\h\\x0cf\\x01g'\n${sanitize[0]}STATUS_ERROR="$(status_text "$1")"\nprintf '{"error":"%s"}' "$STATUS_ERROR"`;
   const result = spawnSync("bash", ["-c", script], { encoding: "utf8", timeout: BASH_TIMEOUT_MS });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), { error: "a b c dehfg" });
@@ -475,4 +477,16 @@ test("backupRunningMarker_releaseWithSymlinkedMarker_removesLinkKeepsTarget", { 
   assert.equal(status, 0);
   assert.equal(marker, null);
   assert.deepEqual(files, ["status.json.running.victim"]);
+});
+
+test("syncUploads_failureMessages_carryNoRemoteName", () => {
+  // Le texte d'un `die` remonte au statut de la sauvegarde, relu sur Discord :
+  // le nom du remote et la destination ne vont qu'au journal.
+  const dies = SCRIPT.split("\n").filter((line) => /\bdie "/.test(line));
+  for (const line of dies) {
+    assert.doesNotMatch(line.slice(line.indexOf('die "')), /\$\{?(UPLOADS_RCLONE_REMOTE|RCLONE_REMOTE|DEST|QUARANTINE_DEST|JOURNAL_DEST)\b/, line);
+  }
+  for (const destination of ["DEST", "QUARANTINE_DEST", "JOURNAL_DEST"]) {
+    assert.match(SCRIPT, new RegExp(`echo "\\[uploads\\] destination : \\$${destination}" >&2; die "`));
+  }
 });

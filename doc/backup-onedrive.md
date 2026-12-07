@@ -12,7 +12,8 @@ sans rétention, et qui ignorait la base MySQL du site). Elle est assurée par
 
 1. snapshot SQLite du bot (`.backup`, sûr pendant les écritures) ;
 2. `mysqldump --single-transaction` de la base du site ;
-3. archive `tar`, chiffrée avec `age` ;
+3. archive `tar`, chiffrée avec `age` pour une clé **post-quantique**
+   (hybride ML-KEM-768 + X25519, `age1pq1…`) ;
 4. envoi `rclone` vers le stockage distant et purge des archives de plus de
    **30 jours**, durée annoncée par la politique de confidentialité du site —
    les deux doivent bouger ensemble ;
@@ -55,6 +56,18 @@ chemin d'historique absolu en `.jsonl`, sans `..`, rangé dans le dossier du sta
 `rclone crypt` pour les images, les logos masqués et le journal des
 suppressions. Les clés restent chez l'hébergeur technique ; le fournisseur du
 stockage ne reçoit que des fichiers qu'il ne peut pas lire.
+
+Les archives portent le dump complet du site et dorment 30 jours chez un tiers :
+une copie volée aujourd'hui ne doit pas devenir lisible le jour où un ordinateur
+quantique casse X25519. Elles sont donc chiffrées pour des clés **hybrides
+post-quantiques** d'`age` (ML-KEM-768 + X25519, clés publiques `age1pq1…`,
+`age` 1.3.0 au moins). Le script **refuse**, sans exception, une ligne de
+`backup-recipients.txt` qui n'est pas une clé `age1pq1…` et un `age` plus ancien
+que 1.3.0 (ou dont la version est illisible) : la sauvegarde échoue avant tout
+travail, avec un statut d'échec lisible dans le rapport du lundi. Aucun réglage
+ne rouvre le chiffrement classique. Le remote `crypt` des images, lui, est un
+chiffrement symétrique de 256 bits, déjà hors de portée d'un ordinateur
+quantique.
 
 ## Suppression définitive : corbeille et versions
 
@@ -148,23 +161,139 @@ alors `sqlite+mysql+images`, et passe en échec si les images n'ont pas pu parti
 ### 1. Outils
 
 ```bash
-sudo apt update && sudo apt install -y age sqlite3 mariadb-client
+sudo apt update && sudo apt install -y sqlite3 mariadb-client gnupg golang-go
 ```
+
+`gnupg` vérifie la signature de `rclone`, `golang-go` sert seulement à
+installer `sigsum-verify`, qui vérifie celle d'`age` (ci-dessous). Il faut
+**Go 1.23 au moins** (`go version`) : Debian 13 le livre ; sous Debian 12 /
+Raspberry Pi OS Bookworm (Go 1.19), prendre celui des rétroportages Debian :
+
+```bash
+echo 'deb http://deb.debian.org/debian bookworm-backports main' \
+  | sudo tee /etc/apt/sources.list.d/bookworm-backports.list
+sudo apt update && sudo apt install -y -t bookworm-backports golang-1.23-go
+/usr/lib/go-1.23/bin/go version   # go1.23.x
+```
+
+puis remplacer `go` par `/usr/lib/go-1.23/bin/go` dans la commande `go install`
+du § 1 bis. Si `golang-1.23-go` a quitté les rétroportages (`apt` répond
+« Unable to locate package »), prendre le plus récent qui y reste
+(`apt-cache search '^golang-1\.2[3-9]-go$'`, même chemin avec son numéro) ; à
+défaut, vérifier la preuve Sigsum du § 1 bis sur une autre machine munie de
+Go 1.23 au moins (mêmes commandes, jusqu'à `PREUVE-OK`), puis copier l'archive
+vérifiée sur le Raspberry et y refaire le `sha256sum -c` avant de l'installer
+— jamais un Go téléchargé dont seule la page de téléchargement atteste la
+somme.
 
 **`rclone` ne doit pas venir d'APT** : Debian livre une version de 2022, trop
 ancienne pour certains fournisseurs (sur OneDrive, elle échoue à l'envoi en
 `401 Unauthorized` alors que la lecture fonctionne — symptôme trompeur).
-Installe le binaire officiel à côté du paquet :
+On installe donc le binaire officiel.
+
+La somme `SHA256SUMS` vient du même serveur que le binaire : seule, elle ne
+prouve rien contre un miroir compromis, qui servirait les deux. Elle est donc
+d'abord vérifiée par sa **signature PGP**, contre l'empreinte de la clé de
+publication de rclone, **figée ici** (`FBF737ECE9F8AB18604BD2AC93935E02FF3B54FA`,
+publiée sur <https://rclone.org/release_signing/> et dans le DNS :
+`dig +short key.rclone.org txt`). Les commandes, à coller **d'un seul
+tenant** (sous-shell `set -euo pipefail`) : une signature ou une somme fausse
+arrête tout **avant `sudo install`**, rien n'est installé.
 
 ```bash
-cd /tmp
-curl -fsSLO https://downloads.rclone.org/rclone-current-linux-arm64.zip
+(
+set -euo pipefail
+cd "$(mktemp -d)"
 VNUM=$(curl -fsSL https://downloads.rclone.org/version.txt | sed 's/^rclone //')
-curl -fsSL "https://downloads.rclone.org/$VNUM/SHA256SUMS" | grep linux-arm64.zip
-sha256sum rclone-current-linux-arm64.zip   # doit correspondre à la ligne ci-dessus
-unzip -q rclone-current-linux-arm64.zip
+curl -fsSLO "https://downloads.rclone.org/$VNUM/rclone-$VNUM-linux-arm64.zip"
+curl -fsSLO "https://downloads.rclone.org/$VNUM/SHA256SUMS"
+gpg --keyserver hkps://keys.openpgp.org --recv-keys FBF737ECE9F8AB18604BD2AC93935E02FF3B54FA
+# Signature valide ET faite par cette clé-là (ou l'une de ses sous-clés : la
+# clé principale est le dernier champ de VALIDSIG), sinon on s'arrête :
+gpg --status-fd 1 --verify SHA256SUMS 2>/dev/null \
+  | awk '$1 == "[GNUPG:]" && $2 == "VALIDSIG" && ($3 == "FBF737ECE9F8AB18604BD2AC93935E02FF3B54FA" || $NF == "FBF737ECE9F8AB18604BD2AC93935E02FF3B54FA") { ok = 1 } END { exit !ok }' \
+  || { echo "SIGNATURE INVALIDE : rien n'est installé"; exit 1; }
+echo SIGNATURE-OK
+# Puis la somme, lue dans le texte signé seulement :
+gpg --decrypt SHA256SUMS 2>/dev/null | grep " rclone-$VNUM-linux-arm64.zip\$" | sha256sum -c - \
+  || { echo "SOMME FAUSSE : rien n'est installé"; exit 1; }
+unzip -q "rclone-$VNUM-linux-arm64.zip"
 sudo install -m 755 rclone-*/rclone /usr/local/bin/rclone
+rclone version | head -n 1
+)
 ```
+
+Un message `INVALIDE` ou `FAUSSE` (rien n'est alors installé) : recommencer
+plus tard, ou ailleurs.
+
+### 1 bis. `age` (binaire officiel, post-quantique)
+
+**`age` ne doit plus venir d'APT** : Debian livre une version antérieure à
+1.3.0, sans clés post-quantiques, que le script refuse. On installe la version
+officielle **figée** ci-dessous (v1.4.0, du 2026-12-01), vérifiée deux fois :
+par sa somme SHA-256, figée ici, et par sa **preuve Sigsum** (une signature
+consignée dans un journal public, voir
+<https://github.com/FiloSottile/age/blob/main/SIGSUM.md>), contre les deux
+clés de publication du projet, figées ici aussi. Comme pour rclone, le
+premier bloc se colle d'un seul tenant : une somme ou une preuve fausse
+arrête tout **avant `sudo install`**.
+
+```bash
+(
+set -euo pipefail
+GOBIN="$HOME/.local/bin" go install sigsum.org/sigsum-go/cmd/sigsum-verify@v0.13.1
+cd "$(mktemp -d)"
+AGE_V=v1.4.0
+AGE_TGZ="age-$AGE_V-linux-arm64.tar.gz"
+curl -fsSLO "https://github.com/FiloSottile/age/releases/download/$AGE_V/$AGE_TGZ"
+curl -fsSLO "https://github.com/FiloSottile/age/releases/download/$AGE_V/$AGE_TGZ.proof"
+echo "2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436  $AGE_TGZ" | sha256sum -c - \
+  || { echo "SOMME FAUSSE : rien n'est installé"; exit 1; }
+cat > age-sigsum-key.pub <<'EOF'
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM1WpnEswJLPzvXJDiswowy48U+G+G1kmgwUE2eaRHZG
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAz2WM5CyPLqiNjk7CLl4roDXwKhQ0QExXLebukZEZFS
+EOF
+"$HOME/.local/bin/sigsum-verify" -k age-sigsum-key.pub -P sigsum-generic-2025-1 \
+  "$AGE_TGZ.proof" < "$AGE_TGZ" \
+  || { echo "PREUVE INVALIDE : rien n'est installé"; exit 1; }
+echo PREUVE-OK
+tar -xzf "$AGE_TGZ"
+sudo install -m 755 age/age age/age-keygen /usr/local/bin/
+)
+# Puis, age installé :
+if dpkg -s age >/dev/null 2>&1; then sudo apt remove -y age; fi   # l'ancien paquet, s'il est là
+# Go ne sert qu'à la vérification : retirer les paquets golang-* réellement
+# installés (leur nom change avec la version de Debian).
+dpkg-query -W -f '${Package} ${db:Status-Abbrev}\n' 'golang-*' 2>/dev/null \
+  | awk '$2 == "ii" { print $1 }' | xargs -r sudo apt remove -y
+sudo apt autoremove -y
+hash -r
+command -v age age-keygen       # /usr/local/bin/age et /usr/local/bin/age-keygen
+age --version                   # v1.4.0
+```
+
+Sur une machine x86 (`amd64`), prendre `age-v1.4.0-linux-amd64.tar.gz`, de
+somme `63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd`.
+Un message `FAUSSE` ou `INVALIDE` (rien n'est alors installé) : recommencer
+plus tard, ou ailleurs.
+La chaîne Go (plusieurs centaines de Mo) ne sert qu'à construire
+`sigsum-verify` : les lignes `dpkg-query … apt remove` retirent les paquets
+`golang-*` installés, quelle que soit la version de Debian (le binaire
+`sigsum-verify` reste dans `~/.local/bin`).
+
+`age` 1.4.0 **avertit** à chaque emploi d'une clé classique (X25519) : pendant
+les 31 jours de la transition, chaque ouverture d'une ancienne archive
+(`/restore-backup`, `/backup-check`, journaux de `pm2`) écrit un tel
+avertissement sur la sortie d'erreur. C'est attendu et sans gravité.
+
+Passer à une version plus récente d'`age` : reprendre ces commandes avec la
+nouvelle version et **sa** somme (lue sur la page de la publication GitHub),
+la preuve Sigsum restant vérifiée contre les mêmes clés — et mettre à jour
+ce document.
+
+La restauration a les mêmes besoins : **déchiffrer une archive post-quantique
+demande `age` 1.3.0 au moins**, sur le Raspberry comme sur toute machine de
+secours (`doc/disaster-recovery.md`).
 
 ### 2. Connexion au stockage distant
 
@@ -201,11 +330,15 @@ rclone lsd distant:
 ### 3. Clé de chiffrement
 
 ```bash
-age-keygen -o ~/.bluegenji-backup.key   # chmod 600, à sauvegarder AILLEURS
+age-keygen -pq -o ~/.bluegenji-backup.key   # chmod 600, à sauvegarder AILLEURS
+chmod 600 ~/.bluegenji-backup.key
 ```
 
 Le fichier produit contient deux choses : deux lignes de commentaire dont la
-clé **publique** (`age1…`), puis la clé **privée** (`AGE-SECRET-KEY-1…`).
+clé **publique** post-quantique (`age1pq1…`, près de 2 000 caractères), puis la
+clé **privée** (`AGE-SECRET-KEY-PQ-1…`). `-pq` est le défaut depuis `age` 1.4.0 ;
+il reste écrit pour qu'une version plus ancienne ne produise pas, en silence,
+une clé classique (`age1…` sans `pq1`) — que le script refuserait de toute façon.
 
 Le fichier des destinataires ne reçoit que la clé publique. `age-keygen -y` la
 redérive sans risque de recopier la mauvaise ligne :
@@ -224,7 +357,8 @@ age-keygen -y ~/.bluegenji-backup.key > scripts/backup-recipients.txt
 Le fichier accepte plusieurs destinataires, une clé publique par ligne : chaque
 archive devient alors déchiffrable par n'importe laquelle des clés privées
 correspondantes. Utile pour te donner une seconde clé de secours, rangée
-ailleurs que la première.
+ailleurs que la première — **post-quantique elle aussi** (`age-keygen -pq`) :
+une seule ligne qui n'est pas une clé `age1pq1…` fait échouer la sauvegarde.
 
 > **Sans la clé privée, les archives sont irrécupérables.** Garde une copie hors
 > du Raspberry (gestionnaire de mots de passe, clé USB) — sinon la sauvegarde ne
@@ -346,6 +480,188 @@ Les deux tâches partagent un verrou (`flock`) : la sauvegarde démarre à 23 h 
 à l'écart du passage horaire (minute 17), mais si elle dure assez pour le
 croiser, la seconde attend la première au lieu de synchroniser en même temps.
 
+### Passage aux clés post-quantiques (machine déjà en service)
+
+À faire **une fois**, sur le Raspberry, hors des heures de jeu. Rien ne
+s'efface : les fichiers classiques sont gardés à côté, pour le retour arrière.
+
+- **Étapes 1 à 3 : à tout moment avant le déploiement.** Elles ne changent rien
+  pour la version en service : les destinataires restent classiques.
+- **Étapes 4 et 5 : dans la même fenêtre, l'une juste après l'autre**, avant la
+  sauvegarde suivante de 23 h 49. La nouvelle version refuse les destinataires
+  classiques (la sauvegarde échouerait) ; l'ancienne affiche la clé publique
+  des destinataires **en entier** — une clé post-quantique (≈ 2 000 caractères)
+  ferait refuser par Discord le rapport du lundi et `/backup-check`. Elle ne doit
+  donc jamais tourner avec des destinataires post-quantiques.
+
+1. **Installer `age` 1.4.0** (§ 1 bis) ; `age --version` affiche `v1.4.0`.
+2. **Créer la clé post-quantique**, à côté de l'ancienne :
+
+   ```bash
+   age-keygen -pq -o ~/.bluegenji-backup-pq.key && chmod 600 ~/.bluegenji-backup-pq.key
+   ```
+
+   La recopier **hors de la machine**, avec l'ancienne
+   (`doc/disaster-recovery.md`, § 0).
+3. **Donner les deux clés au bot.** Un fichier d'identités `age` en accepte
+   plusieurs : la nouvelle ouvre les archives à venir, l'ancienne celles déjà
+   envoyées, que `/restore-backup` doit pouvoir relire jusqu'à leur purge.
+
+   ```bash
+   test ! -e ~/.bluegenji-backup-classique.key \
+     && grep -q '^AGE-SECRET-KEY-PQ-1' ~/.bluegenji-backup-pq.key \
+     && grep -q '^AGE-SECRET-KEY-1' ~/.bluegenji-backup.key \
+     && cp -p ~/.bluegenji-backup.key ~/.bluegenji-backup-classique.key \
+     && cmp ~/.bluegenji-backup.key ~/.bluegenji-backup-classique.key \
+     && (set -o pipefail; cat ~/.bluegenji-backup-classique.key ~/.bluegenji-backup-pq.key \
+           | install -m 600 /dev/stdin ~/.bluegenji-backup.key.new) \
+     && test "$(grep -c '^AGE-SECRET-KEY-' ~/.bluegenji-backup.key.new)" = 2 \
+     && mv ~/.bluegenji-backup.key.new ~/.bluegenji-backup.key \
+     && grep -c '^AGE-SECRET-KEY-' ~/.bluegenji-backup.key   # 2
+   ```
+
+   Si le bot tourne sous un autre compte que celui qui joue ces commandes,
+   garder le propriétaire et le groupe du fichier d'origine : ajouter
+   `&& sudo chown --reference=$HOME/.bluegenji-backup.key ~/.bluegenji-backup.key.new`
+   avant le `mv`, puis vérifier que `/backup-check` rend toujours « ✅ » pour
+   la clé de déchiffrement.
+
+   Chaque commande ne part que si la précédente a réussi : le fichier du bot
+   n'est remplacé (`mv`, d'un seul geste) qu'une fois le nouveau écrit en
+   entier avec ses deux clés, et la copie classique identique à l'original
+   (`cmp`) — un disque plein laisse donc `~/.bluegenji-backup.key` tel quel.
+   Les deux clés privées passent directement dans un fichier déjà en `600` :
+   aucun fichier intermédiaire lisible par un autre compte. La clé classique
+   reste **la première** du fichier : la version en service, qui cite en
+   entier la première clé de ce fichier quand une vérification échoue, n'y
+   lirait sinon que la clé post-quantique (≈ 2 000 caractères, refusée par
+   Discord). Le `test ! -e` empêche une seconde exécution d'écraser la copie
+   classique.
+
+   Sans le `2` final, ne pas continuer : l'ancien fichier est intact. Pour
+   recommencer (place libérée), retirer les restes, puis relancer le bloc :
+
+   ```bash
+   grep -q '^AGE-SECRET-KEY-1' ~/.bluegenji-backup.key \
+     && rm -f ~/.bluegenji-backup.key.new ~/.bluegenji-backup-classique.key
+   ```
+
+4. **Déployer** la version du bot qui porte le contrôle (bot d'abord, comme
+   toujours). Les destinataires sont encore classiques : passer **aussitôt** à
+   l'étape 5.
+5. **Remplacer les destinataires** — la nouvelle clé seule, plus une clé de
+   secours **post-quantique** s'il y en avait une (à régénérer avec
+   `age-keygen -pq` : l'ancienne ligne classique serait refusée) — puis
+   **essayer à la main**. **Avant** l'essai, noter la date de la **dernière
+   sauvegarde classique**, lue sur le stockage (les sauvegardes ne passent que
+   le dimanche et le mardi : ne pas la deviner) — l'étape 7 compte ses 31
+   jours à partir d'elle :
+
+   ```bash
+   rclone lsf distant:BlueGenji/backups --include 'bluegenji-*.tar.age' | sort | tail -n 1
+   # bluegenji-AAAA-MM-JJ.tar.age : AAAA-MM-JJ est la date à noter
+   ```
+
+   Puis :
+
+   ```bash
+   cd <bot>
+   { test -e scripts/backup-recipients-classique.txt \
+       || cp -p scripts/backup-recipients.txt scripts/backup-recipients-classique.txt; } \
+     && ! grep -q '^age1pq1' scripts/backup-recipients-classique.txt \
+     && age-keygen -y ~/.bluegenji-backup-pq.key > scripts/backup-recipients.txt.new \
+     && mv scripts/backup-recipients.txt.new scripts/backup-recipients.txt \
+     && grep -c '^age1pq1' scripts/backup-recipients.txt \
+     && ./scripts/backup-onedrive.sh
+   ```
+
+   `grep -c` affiche `1` ; une clé de secours post-quantique s'ajoute ensuite
+   à la fin du fichier (`2`). La copie classique n'est faite qu'une fois, et le
+   bloc s'arrête si elle porte déjà une clé post-quantique : le retour arrière
+   doit toujours y retrouver les destinataires classiques. Si l'essai échoue
+   (réseau, stockage), corriger puis relancer **seulement**
+   `./scripts/backup-onedrive.sh`.
+
+   Le script doit finir par `Sauvegarde … envoyée`, et `"ok": true` dans le
+   statut. Si l'essai tombe le jour même d'une sauvegarde classique, il
+   remplace l'archive de cette date : la date notée reste la bonne (le bloc de
+   l'étape 7 attend alors simplement la purge de cette archive).
+6. **Vérifier** : `/backup-check` rend trois « ✅ » ; l'empreinte affichée est
+   celle de ta copie hors ligne de la nouvelle clé (§ « Vérification de
+   restauration »). Puis, depuis une autre machine munie d'`age` 1.3.0 au
+   moins, déchiffrer la nouvelle archive avec la seule copie de
+   `~/.bluegenji-backup-pq.key` (contrôle périodique de
+   `doc/disaster-recovery.md`).
+7. **Retirer l'ancienne clé — pas avant 31 jours** après la **dernière**
+   sauvegarde chiffrée pour elle : celle d'avant l'étape 5 ou, après un retour
+   arrière, celle d'avant le nouveau passage (les archives faites pendant le
+   retour arrière ne s'ouvrent qu'avec elle). Attendre que `rclone lsf
+   distant:BlueGenji/backups` ne liste plus aucune archive datée d'avant ce
+   dernier passage (purge de `RETENTION_DAYS`), que le dossier local
+   `BACKUP_ARCHIVE_DIR` n'en garde plus, et que la corbeille et les versions du
+   stockage soient vides (section « Suppression définitive » ; chez Hetzner /
+   Nextcloud, depuis son interface). Alors seulement (le bloc ci-dessous refuse de s'exécuter avant 31 jours ou
+tant que le stockage liste encore une archive de cette date ou d'avant ;
+`distant:BlueGenji/backups` désigne `RCLONE_REMOTE:REMOTE_DIR`) :
+
+   ```bash
+   DERNIERE_CLASSIQUE=AAAA-MM-JJ   # date de la dernière sauvegarde chiffrée pour l'ancienne clé
+   LISTE=$(rclone lsf distant:BlueGenji/backups --include 'bluegenji-*.tar.age') \
+     && test "$(date +%s)" -ge "$(date -d "$DERNIERE_CLASSIQUE + 31 days" +%s)" \
+     && ! printf '%s\n' "$LISTE" \
+          | awk -v d="bluegenji-$DERNIERE_CLASSIQUE.tar.age" '$0 <= d' | grep -q . \
+     && install -m 600 ~/.bluegenji-backup-pq.key ~/.bluegenji-backup.key.new \
+     && cmp ~/.bluegenji-backup-pq.key ~/.bluegenji-backup.key.new \
+     && sudo chown --reference="$HOME/.bluegenji-backup.key" ~/.bluegenji-backup.key.new \
+     && mv ~/.bluegenji-backup.key.new ~/.bluegenji-backup.key \
+     && shred -u ~/.bluegenji-backup-classique.key ~/.bluegenji-backup-pq.key \
+     && rm scripts/backup-recipients-classique.txt
+   ```
+
+   Le `chown --reference` garde au fichier son propriétaire et son groupe
+   d'origine (cas d'un bot sous un autre compte, voir l'étape 3) : sans lui,
+   le bot ne lirait plus sa clé. `shred -u` écrase les clés privées avant de
+   les effacer ; sur une carte SD ou un SSD (répartition de l'usure), des
+   copies peuvent survivre dans des blocs libérés : une carte qui quitte la
+   machine (panne, remplacement) se détruit physiquement, ou s'efface en
+   entier (`blkdiscard`), jamais jetée telle quelle. Détruire de même la copie
+   hors ligne de l'ancienne clé : support effacé en entier ou détruit, papier
+   déchiqueté. `/backup-check` doit toujours rendre trois « ✅ ».
+
+**Retour arrière.** Le fichier d'identités du bot (`~/.bluegenji-backup.key`)
+**garde ses deux clés** dans tous les cas : dès l'étape 5, une sauvegarde peut
+déjà être partie chiffrée pour la clé post-quantique, et `/restore-backup`
+comme `/backup-check` ne la reliraient plus sans elle. Seuls les destinataires
+et la version du bot reviennent en arrière.
+
+- **Avant l'étape 4** (rien n'est déployé, destinataires classiques) : rien à
+  défaire. L'`age` officiel peut rester : il chiffre et déchiffre aussi les
+  clés classiques.
+- **Entre les étapes 4 et 5** : redéployer la version précédente du bot.
+- **Après l'étape 5** : le contrôle n'a **aucun réglage** pour revenir aux clés
+  classiques. Une sauvegarde qui échoue se répare (le statut dit pourquoi :
+  version d'`age`, ou numéro de la ligne refusée de `backup-recipients.txt`) ;
+  à défaut, dans la même fenêtre et dans cet ordre : **d'abord** remettre les
+  destinataires classiques (`cp -p scripts/backup-recipients-classique.txt
+  scripts/backup-recipients.txt`), **puis** redéployer la version précédente
+  du bot — jamais l'ancienne version avec des destinataires post-quantiques
+  (rapport du lundi refusé, voir plus haut). Un nouveau passage reprend aux
+  étapes 4 et 5, et repousse d'autant l'étape 7.
+- **Une archive post-quantique déjà envoyée** reste lisible tant que la clé
+  post-quantique existe : ne jamais la retirer de `~/.bluegenji-backup.key` ni
+  effacer `~/.bluegenji-backup-pq.key` (ou sa copie hors ligne) lors d'un retour
+  arrière, ni avant la purge de la dernière archive post-quantique
+  (`RETENTION_DAYS`, corbeille et versions comprises).
+- **Plus tard, quelle qu'en soit la raison** (régression sans rapport, retour
+  à une étiquette plus ancienne) : une fois les destinataires post-quantiques
+  en place — et à coup sûr après l'étape 7, où le fichier d'identités ne
+  garde plus que la clé post-quantique — **ne jamais redéployer une version
+  du bot antérieure à celle-ci**. Elle afficherait la clé en entier
+  (≈ 2 000 caractères) : Discord refuserait le rapport du lundi et
+  `/backup-check`, et la surveillance des sauvegardes se tairait. Corriger
+  vers l'avant ; avant l'étape 7 seulement, le retour arrière ci-dessus
+  (destinataires classiques d'abord) reste possible.
+
 ### Changement de fournisseur
 
 Pour passer d'un stockage à un autre : créer les deux nouveaux remotes (2 et
@@ -440,6 +756,10 @@ age --decrypt -i ~/.bluegenji-backup.key bluegenji-2026-09-08.tar.age | tar -x
 # -> database.sqlite (bot) et appbluegenji.sql (site)
 ```
 
+`age` **1.3.0 au moins** (§ 1 bis) : une version plus ancienne ne sait pas
+déchiffrer une archive post-quantique et répond `no identity matched any of the
+recipients` — l'archive n'est pas en cause.
+
 **Base du site** — restauration manuelle, le bot n'y touche pas :
 
 ```bash
@@ -499,9 +819,19 @@ en rouge dans un bloc `diff` en fin de message :
   « 🚨 la clé du bot n'est PAS dans backup-recipients.txt » : les archives
   sont chiffrées pour une clé que le bot ne détient pas.
 
-La clé publique (`age1…`, pas un secret) est affichée pour que tu la compares à
-ta copie hors ligne : `age-keygen -y <copie>` doit afficher exactement la même
-(voir `doc/disaster-recovery.md`, contrôle périodique). Le message ne contient
+La clé publique (pas un secret) est affichée pour que tu la compares à ta
+copie hors ligne. Une clé classique (`age1…`, une soixantaine de caractères)
+l'est en entier : `age-keygen -y <copie>` doit afficher exactement la même. Une
+clé post-quantique (`age1pq1…`, près de 2 000 caractères, plus qu'un message
+Discord n'en admet) l'est par son **empreinte SHA-256** (de la clé suivie d'un
+saut de ligne) ; depuis ta copie, une empreinte par clé du fichier :
+
+```bash
+age-keygen -y <copie> | while read -r k; do printf '%s\n' "$k" | sha256sum; done
+```
+
+L'une d'elles doit être exactement celle du rapport (voir
+`doc/disaster-recovery.md`, contrôle périodique). Le message ne contient
 ni chemin, ni nom de remote, ni nom d'hôte, ni sortie d'erreur d'une commande :
 le détail d'un échec va au journal du bot (`pm2 logs`, préfixe `[backup-check]`).
 
