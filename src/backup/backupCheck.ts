@@ -568,13 +568,15 @@ export function parseRecipients(content: string): string[] {
  * Nombre de lignes utiles (ni vides, ni commentaire) du fichier des
  * destinataires qui ne sont pas une clé post-quantique `age1pq1…` : le script
  * de sauvegarde refuse la moindre d'entre elles (`backup-onedrive.sh`, 0 bis).
+ * Même lecture que le script, sans `trim` : seul un `\r` final est retiré ; un
+ * espace en bord de ligne, une marque d'ordre (BOM) ou un `#` précédé d'espaces
+ * y font refuser la ligne, donc ici aussi (sinon ✅ puis échec la nuit).
  * @param content Contenu du fichier.
  * @returns Le nombre de lignes refusées.
  */
 export function countNonPostQuantumRecipients(content: string): number {
   return content
     .split(/\r?\n/)
-    .map((line) => line.trim())
     .filter((line) => line !== "" && !line.startsWith("#") && !/^age1pq1[02-9ac-hj-np-z]+$/.test(line)).length;
 }
 

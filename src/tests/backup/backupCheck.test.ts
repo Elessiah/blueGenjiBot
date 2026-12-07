@@ -341,6 +341,22 @@ test("countNonPostQuantumRecipients ignore commentaires et lignes vides", () => 
   assert.equal(countNonPostQuantumRecipients(""), 0);
 });
 
+test("countNonPostQuantumRecipients lit les lignes comme le script (pas de trim)", () => {
+  assert.equal(countNonPostQuantumRecipients(`${KEY}\r\n# note\r\n`), 0);
+  assert.equal(countNonPostQuantumRecipients(`${KEY} \n`), 1);
+  assert.equal(countNonPostQuantumRecipients(` ${KEY}\n`), 1);
+  assert.equal(countNonPostQuantumRecipients(`\uFEFF${KEY}\n`), 1);
+  assert.equal(countNonPostQuantumRecipients(`  # note\n${KEY}\n`), 1);
+  assert.equal(countNonPostQuantumRecipients(`\t\n${KEY}\n`), 1);
+});
+
+test("checkRecipientKey refuse une clé suivie d'un espace, que la nuit refuserait", async () => {
+  const run = fakeRun({ "age-keygen -y": `${KEY}\n` });
+  const padded = await checkRecipientKey(config(), { run, readFile: () => `${KEY} \n` });
+  assert.equal(padded.result.ok, false);
+  assert.match(padded.result.detail, /non post-quantique/);
+});
+
 test("parseRecipients et parseEnvFile ignorent commentaires et lignes vides", () => {
   assert.deepEqual(parseEnvFile(`A="store-crypt"  # remote\nB='x y' # c\n`), { A: "store-crypt", B: "x y" });
   assert.deepEqual(parseRecipients(`# commentaire\n\n${KEY}\r\nAGE-SECRET-KEY-1XYZ\n`), [KEY]);

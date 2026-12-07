@@ -196,9 +196,13 @@ prouve rien contre un miroir compromis, qui servirait les deux. Elle est donc
 d'abord vérifiée par sa **signature PGP**, contre l'empreinte de la clé de
 publication de rclone, **figée ici** (`FBF737ECE9F8AB18604BD2AC93935E02FF3B54FA`,
 publiée sur <https://rclone.org/release_signing/> et dans le DNS :
-`dig +short key.rclone.org txt`). Les commandes :
+`dig +short key.rclone.org txt`). Les commandes, à coller **d'un seul
+tenant** (sous-shell `set -euo pipefail`) : une signature ou une somme fausse
+arrête tout **avant `sudo install`**, rien n'est installé.
 
 ```bash
+(
+set -euo pipefail
 cd "$(mktemp -d)"
 VNUM=$(curl -fsSL https://downloads.rclone.org/version.txt | sed 's/^rclone //')
 curl -fsSLO "https://downloads.rclone.org/$VNUM/rclone-$VNUM-linux-arm64.zip"
@@ -208,16 +212,19 @@ gpg --keyserver hkps://keys.openpgp.org --recv-keys FBF737ECE9F8AB18604BD2AC9393
 # clé principale est le dernier champ de VALIDSIG), sinon on s'arrête :
 gpg --status-fd 1 --verify SHA256SUMS 2>/dev/null \
   | awk '$1 == "[GNUPG:]" && $2 == "VALIDSIG" && ($3 == "FBF737ECE9F8AB18604BD2AC93935E02FF3B54FA" || $NF == "FBF737ECE9F8AB18604BD2AC93935E02FF3B54FA") { ok = 1 } END { exit !ok }' \
-  && echo SIGNATURE-OK
+  || { echo "SIGNATURE INVALIDE : rien n'est installé"; exit 1; }
+echo SIGNATURE-OK
 # Puis la somme, lue dans le texte signé seulement :
-gpg --decrypt SHA256SUMS 2>/dev/null | grep " rclone-$VNUM-linux-arm64.zip\$" | sha256sum -c -
+gpg --decrypt SHA256SUMS 2>/dev/null | grep " rclone-$VNUM-linux-arm64.zip\$" | sha256sum -c - \
+  || { echo "SOMME FAUSSE : rien n'est installé"; exit 1; }
 unzip -q "rclone-$VNUM-linux-arm64.zip"
 sudo install -m 755 rclone-*/rclone /usr/local/bin/rclone
 rclone version | head -n 1
+)
 ```
 
-Sans `SIGNATURE-OK`, ou sans `OK` à la ligne `sha256sum -c`, **ne rien
-installer** : effacer le dossier et recommencer plus tard, ou ailleurs.
+Un message `INVALIDE` ou `FAUSSE` (rien n'est alors installé) : recommencer
+plus tard, ou ailleurs.
 
 ### 1 bis. `age` (binaire officiel, post-quantique)
 
@@ -227,26 +234,39 @@ officielle **figée** ci-dessous (v1.4.0, du 2026-12-01), vérifiée deux fois :
 par sa somme SHA-256, figée ici, et par sa **preuve Sigsum** (une signature
 consignée dans un journal public, voir
 <https://github.com/FiloSottile/age/blob/main/SIGSUM.md>), contre les deux
-clés de publication du projet, figées ici aussi.
+clés de publication du projet, figées ici aussi. Comme pour rclone, le
+premier bloc se colle d'un seul tenant : une somme ou une preuve fausse
+arrête tout **avant `sudo install`**.
 
 ```bash
+(
+set -euo pipefail
 GOBIN="$HOME/.local/bin" go install sigsum.org/sigsum-go/cmd/sigsum-verify@v0.13.1
 cd "$(mktemp -d)"
 AGE_V=v1.4.0
 AGE_TGZ="age-$AGE_V-linux-arm64.tar.gz"
 curl -fsSLO "https://github.com/FiloSottile/age/releases/download/$AGE_V/$AGE_TGZ"
 curl -fsSLO "https://github.com/FiloSottile/age/releases/download/$AGE_V/$AGE_TGZ.proof"
-echo "2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436  $AGE_TGZ" | sha256sum -c -
+echo "2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436  $AGE_TGZ" | sha256sum -c - \
+  || { echo "SOMME FAUSSE : rien n'est installé"; exit 1; }
 cat > age-sigsum-key.pub <<'EOF'
 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM1WpnEswJLPzvXJDiswowy48U+G+G1kmgwUE2eaRHZG
 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAz2WM5CyPLqiNjk7CLl4roDXwKhQ0QExXLebukZEZFS
 EOF
 "$HOME/.local/bin/sigsum-verify" -k age-sigsum-key.pub -P sigsum-generic-2025-1 \
-  "$AGE_TGZ.proof" < "$AGE_TGZ" && echo PREUVE-OK
+  "$AGE_TGZ.proof" < "$AGE_TGZ" \
+  || { echo "PREUVE INVALIDE : rien n'est installé"; exit 1; }
+echo PREUVE-OK
 tar -xzf "$AGE_TGZ"
 sudo install -m 755 age/age age/age-keygen /usr/local/bin/
-sudo apt remove -y age          # l'ancien paquet, s'il est là
-sudo apt remove -y golang-go golang-1.23-go 2>/dev/null; sudo apt autoremove -y   # Go ne sert qu'à la vérification
+)
+# Puis, age installé :
+if dpkg -s age >/dev/null 2>&1; then sudo apt remove -y age; fi   # l'ancien paquet, s'il est là
+# Go ne sert qu'à la vérification : retirer les paquets golang-* réellement
+# installés (leur nom change avec la version de Debian).
+dpkg-query -W -f '${Package} ${db:Status-Abbrev}\n' 'golang-*' 2>/dev/null \
+  | awk '$2 == "ii" { print $1 }' | xargs -r sudo apt remove -y
+sudo apt autoremove -y
 hash -r
 command -v age age-keygen       # /usr/local/bin/age et /usr/local/bin/age-keygen
 age --version                   # v1.4.0
@@ -254,10 +274,12 @@ age --version                   # v1.4.0
 
 Sur une machine x86 (`amd64`), prendre `age-v1.4.0-linux-amd64.tar.gz`, de
 somme `63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd`.
-Sans `OK` à `sha256sum -c` ou sans `PREUVE-OK`, **ne rien installer**.
+Un message `FAUSSE` ou `INVALIDE` (rien n'est alors installé) : recommencer
+plus tard, ou ailleurs.
 La chaîne Go (plusieurs centaines de Mo) ne sert qu'à construire
-`sigsum-verify` : la commande `apt remove … golang-go` la retire une fois `age` installé
-(le binaire `sigsum-verify` reste dans `~/.local/bin`).
+`sigsum-verify` : les lignes `dpkg-query … apt remove` retirent les paquets
+`golang-*` installés, quelle que soit la version de Debian (le binaire
+`sigsum-verify` reste dans `~/.local/bin`).
 
 `age` 1.4.0 **avertit** à chaque emploi d'une clé classique (X25519) : pendant
 les 31 jours de la transition, chaque ouverture d'une ancienne archive
@@ -530,7 +552,17 @@ s'efface : les fichiers classiques sont gardés à côté, pour le retour arriè
 5. **Remplacer les destinataires** — la nouvelle clé seule, plus une clé de
    secours **post-quantique** s'il y en avait une (à régénérer avec
    `age-keygen -pq` : l'ancienne ligne classique serait refusée) — puis
-   **essayer à la main** :
+   **essayer à la main**. **Avant** l'essai, noter la date de la **dernière
+   sauvegarde classique**, lue sur le stockage (les sauvegardes ne passent que
+   le dimanche et le mardi : ne pas la deviner) — l'étape 7 compte ses 31
+   jours à partir d'elle :
+
+   ```bash
+   rclone lsf distant:BlueGenji/backups --include 'bluegenji-*.tar.age' | sort | tail -n 1
+   # bluegenji-AAAA-MM-JJ.tar.age : AAAA-MM-JJ est la date à noter
+   ```
+
+   Puis :
 
    ```bash
    cd <bot>
@@ -551,9 +583,9 @@ s'efface : les fichiers classiques sont gardés à côté, pour le retour arriè
    `./scripts/backup-onedrive.sh`.
 
    Le script doit finir par `Sauvegarde … envoyée`, et `"ok": true` dans le
-   statut. Noter la date de la **dernière sauvegarde classique** — celle qui a
-   précédé cet essai, d'ordinaire celle de 23 h 49 la veille : l'étape 7 compte
-   ses 31 jours à partir d'elle.
+   statut. Si l'essai tombe le jour même d'une sauvegarde classique, il
+   remplace l'archive de cette date : la date notée reste la bonne (le bloc de
+   l'étape 7 attend alors simplement la purge de cette archive).
 6. **Vérifier** : `/backup-check` rend trois « ✅ » ; l'empreinte affichée est
    celle de ta copie hors ligne de la nouvelle clé (§ « Vérification de
    restauration »). Puis, depuis une autre machine munie d'`age` 1.3.0 au
@@ -580,12 +612,21 @@ tant que le stockage liste encore une archive de cette date ou d'avant ;
           | awk -v d="bluegenji-$DERNIERE_CLASSIQUE.tar.age" '$0 <= d' | grep -q . \
      && install -m 600 ~/.bluegenji-backup-pq.key ~/.bluegenji-backup.key.new \
      && cmp ~/.bluegenji-backup-pq.key ~/.bluegenji-backup.key.new \
+     && sudo chown --reference="$HOME/.bluegenji-backup.key" ~/.bluegenji-backup.key.new \
      && mv ~/.bluegenji-backup.key.new ~/.bluegenji-backup.key \
-     && rm ~/.bluegenji-backup-classique.key ~/.bluegenji-backup-pq.key scripts/backup-recipients-classique.txt
+     && shred -u ~/.bluegenji-backup-classique.key ~/.bluegenji-backup-pq.key \
+     && rm scripts/backup-recipients-classique.txt
    ```
 
-   et détruire la copie hors ligne de l'ancienne clé. `/backup-check` doit
-   toujours rendre trois « ✅ ».
+   Le `chown --reference` garde au fichier son propriétaire et son groupe
+   d'origine (cas d'un bot sous un autre compte, voir l'étape 3) : sans lui,
+   le bot ne lirait plus sa clé. `shred -u` écrase les clés privées avant de
+   les effacer ; sur une carte SD ou un SSD (répartition de l'usure), des
+   copies peuvent survivre dans des blocs libérés : une carte qui quitte la
+   machine (panne, remplacement) se détruit physiquement, ou s'efface en
+   entier (`blkdiscard`), jamais jetée telle quelle. Détruire de même la copie
+   hors ligne de l'ancienne clé : support effacé en entier ou détruit, papier
+   déchiqueté. `/backup-check` doit toujours rendre trois « ✅ ».
 
 **Retour arrière.** Le fichier d'identités du bot (`~/.bluegenji-backup.key`)
 **garde ses deux clés** dans tous les cas : dès l'étape 5, une sauvegarde peut
@@ -611,6 +652,15 @@ et la version du bot reviennent en arrière.
   effacer `~/.bluegenji-backup-pq.key` (ou sa copie hors ligne) lors d'un retour
   arrière, ni avant la purge de la dernière archive post-quantique
   (`RETENTION_DAYS`, corbeille et versions comprises).
+- **Plus tard, quelle qu'en soit la raison** (régression sans rapport, retour
+  à une étiquette plus ancienne) : une fois les destinataires post-quantiques
+  en place — et à coup sûr après l'étape 7, où le fichier d'identités ne
+  garde plus que la clé post-quantique — **ne jamais redéployer une version
+  du bot antérieure à celle-ci**. Elle afficherait la clé en entier
+  (≈ 2 000 caractères) : Discord refuserait le rapport du lundi et
+  `/backup-check`, et la surveillance des sauvegardes se tairait. Corriger
+  vers l'avant ; avant l'étape 7 seulement, le retour arrière ci-dessus
+  (destinataires classiques d'abord) reste possible.
 
 ### Changement de fournisseur
 

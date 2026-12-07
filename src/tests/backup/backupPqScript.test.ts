@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { countNonPostQuantumRecipients } from "../../backup/backupCheck.js";
 
 /**
  * Garde post-quantique de `scripts/backup-onedrive.sh` (section « 0 bis ») :
@@ -218,6 +219,25 @@ test("checkPqRecipients_uppercasePrefix_refused", skipNoBash, () => {
 
   assert.equal(result.status, 1);
   assert.match(result.stderr, /destinataire non post-quantique \([^()]*backup-recipients\.txt, ligne 1\)/);
+});
+
+test("checkPqRecipients_sameVerdictAsBackupCheck_whitespaceBomIndentedComment", skipNoBash, () => {
+  // /backup-check (countNonPostQuantumRecipients) et la nuit doivent lire les
+  // lignes pareil : sinon ✅ le jour, refus à 23 h 49.
+  const cases = [
+    `${PQ_KEY}\r\n# note\r\n`,
+    `${PQ_KEY} \n`,
+    ` ${PQ_KEY}\n`,
+    `\uFEFF${PQ_KEY}\n`,
+    `  # note\n${PQ_KEY}\n`,
+    `\t\n${PQ_KEY}\n`,
+    `${PQ_KEY}\n${CLASSIC_KEY}\n`,
+  ];
+  for (const content of cases) {
+    const result = runPqSection("v1.4.0", content);
+    const refusedByCheck = countNonPostQuantumRecipients(content) > 0;
+    assert.equal(result.status === 1, refusedByCheck, JSON.stringify(content.slice(0, 12)) + result.stderr);
+  }
 });
 
 test("checkPqRecipients_classicKey_statusFileNameOnlyLogFullPath", skipNoBash, () => {
