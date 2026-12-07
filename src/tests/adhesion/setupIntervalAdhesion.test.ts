@@ -17,7 +17,13 @@ import { getBddInstance, resetBddInstance, setBddRestoring } from "../../bdd/Bdd
 import { setupIntervalAdhesion } from "../../adhesion/setupIntervalAdhesion.js";
 import { ITERATION_UNLIMITED } from "../../adhesion/iteration.js";
 import { nextTransmissionAfter } from "../../adhesion/nextTransmission.js";
-import { RECURRING_REMINDER_CAP_TEXTS, MAX_RECURRING_REMINDERS } from "../../adhesion/setupIntervalAdhesion.js";
+import {
+  RECURRING_REMINDER_CAP_TEXTS,
+  RECURRING_REMINDER_CAP_TEXTS_ALL_SERVERS,
+  MAX_RECURRING_REMINDERS,
+  recurringReminderCapReached,
+  recurringReminderCapText,
+} from "../../adhesion/setupIntervalAdhesion.js";
 import type { ChatInputCommandInteraction, Client, GuildMember, TextChannel } from "discord.js";
 
 /**
@@ -300,6 +306,67 @@ test("setupIntervalAdhesion_databaseUnavailableUncapped_repliesFailureWithoutThr
     setBddRestoring(false);
     await getBddInstance();
   }
+});
+
+/** Écrit directement un rappel de `author` (cadence `intervalDays`) sur `guild`. */
+async function rappelBrut(author: string, guild: string, intervalDays: number): Promise<void> {
+  const bdd = await getBddInstance();
+  await bdd.write(
+    "INSERT INTO AdhesionInterval (message, guild_id, channel_id, member_id, role_id, author_id, interval_days, nextTransmission, iteration) "
+      + "VALUES ('', ?, NULL, 'm-1', NULL, ?, ?, '2026-10-01 08:00:00', -1)",
+    [guild, author, intervalDays],
+  );
+}
+
+test("recurringReminderCapReached_fourRecurringReminders_returnsFalse", async () => {
+  for (let i = 0; i < MAX_RECURRING_REMINDERS - 1; i++) await rappelBrut("pre-quatre", "guild-1", 7);
+
+  const actual = await recurringReminderCapReached("pre-quatre");
+
+  assert.equal(actual, false);
+});
+
+test("recurringReminderCapReached_fiveRecurringRemindersAcrossServers_returnsTrue", async () => {
+  for (let i = 0; i < 3; i++) await rappelBrut("pre-cinq", "guild-1", 7);
+  for (let i = 0; i < 2; i++) await rappelBrut("pre-cinq", "guild-2", 30);
+
+  const actual = await recurringReminderCapReached("pre-cinq");
+
+  assert.equal(actual, true);
+});
+
+test("recurringReminderCapReached_onlyExpiryReminders_returnsFalse", async () => {
+  for (let i = 0; i < MAX_RECURRING_REMINDERS; i++) await rappelBrut("pre-peremption", "guild-1", 0);
+
+  const actual = await recurringReminderCapReached("pre-peremption");
+
+  assert.equal(actual, false);
+});
+
+test("recurringReminderCapReached_databaseRestoring_returnsFalse", async () => {
+  await resetBddInstance();
+  setBddRestoring(true);
+  try {
+    const actual = await recurringReminderCapReached("pre-cinq");
+
+    assert.equal(actual, false);
+  } finally {
+    setBddRestoring(false);
+    await getBddInstance();
+  }
+});
+
+test("recurringReminderCapText_ownerOrPresident_allServersText", () => {
+  assert.equal(recurringReminderCapText("owner-1", "fr"), RECURRING_REMINDER_CAP_TEXTS_ALL_SERVERS.fr);
+  assert.equal(recurringReminderCapText("owner-1", "en"), RECURRING_REMINDER_CAP_TEXTS_ALL_SERVERS.en);
+  assert.match(RECURRING_REMINDER_CAP_TEXTS_ALL_SERVERS.fr, /tous les serveurs/);
+  assert.match(RECURRING_REMINDER_CAP_TEXTS_ALL_SERVERS.en, /every server/);
+});
+
+test("recurringReminderCapText_otherStaff_currentServerTextPointsToOwnerOrPresidency", () => {
+  assert.equal(recurringReminderCapText("auteur-1", "fr"), RECURRING_REMINDER_CAP_TEXTS.fr);
+  assert.match(RECURRING_REMINDER_CAP_TEXTS.fr, /titulaire du bot ou à la présidence/);
+  assert.match(RECURRING_REMINDER_CAP_TEXTS.en, /bot's owner or the presidency/);
 });
 
 test("ferme la base a la fin de la suite", async () => {

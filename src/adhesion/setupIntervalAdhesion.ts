@@ -6,6 +6,7 @@ import type { status } from "../types.js";
 import { toSQLiteDate } from "../utils/toSQLiteDatetime.js";
 import { ITERATION_UNLIMITED, initialIteration } from "./iteration.js";
 import { langOf, type Lang } from "../tournament/staffMessageView.js";
+import { isOwnerOrPresident } from "../check/requireStaff.js";
 
 /**
  * Rappels **récurrents** (`/get-adhesion` avec `interval`) qu'un même auteur
@@ -23,11 +24,55 @@ import { langOf, type Lang } from "../tournament/staffMessageView.js";
  */
 export const MAX_RECURRING_REMINDERS = 5;
 
-/** Refus d'un rappel au-delà de {@link MAX_RECURRING_REMINDERS}, par langue. */
+/**
+ * Refus d'un rappel au-delà de {@link MAX_RECURRING_REMINDERS}, par langue.
+ * Un rappel ne se supprime que depuis le serveur où il a été posé : un auteur
+ * qui n'y a plus de droits demande au titulaire du bot ou à la présidence, qui
+ * les voient et les suppriment depuis tout serveur.
+ */
 export const RECURRING_REMINDER_CAP_TEXTS: Record<Lang, string> = {
-    fr: `Limite de ${MAX_RECURRING_REMINDERS} rappels récurrents atteinte, tous serveurs confondus : aucun rappel n'a été enregistré. Supprime-en un avec /delete-rappel-adhesion, sur le serveur où il a été posé (/show-rappel-adhesion ne liste que ceux du serveur courant).`,
-    en: `Limit of ${MAX_RECURRING_REMINDERS} recurring reminders reached, across all servers: no reminder was saved. Delete one with /delete-rappel-adhesion, on the server where it was set (/show-rappel-adhesion only lists the current server's).`,
+    fr: `Limite de ${MAX_RECURRING_REMINDERS} rappels récurrents atteinte, tous serveurs confondus : aucun rappel n'a été enregistré. Supprime-en un avec /delete-rappel-adhesion, sur le serveur où il a été posé (/show-rappel-adhesion ne liste que ceux du serveur courant), ou demande-le au titulaire du bot ou à la présidence.`,
+    en: `Limit of ${MAX_RECURRING_REMINDERS} recurring reminders reached, across all servers: no reminder was saved. Delete one with /delete-rappel-adhesion, on the server where it was set (/show-rappel-adhesion only lists the current server's), or ask the bot's owner or the presidency.`,
 };
+
+/**
+ * Même refus pour le titulaire du bot et la présidence, qui listent et
+ * suppriment leurs rappels de tous les serveurs depuis n'importe lequel.
+ */
+export const RECURRING_REMINDER_CAP_TEXTS_ALL_SERVERS: Record<Lang, string> = {
+    fr: `Limite de ${MAX_RECURRING_REMINDERS} rappels récurrents atteinte, tous serveurs confondus : aucun rappel n'a été enregistré. Supprime-en un avec /delete-rappel-adhesion (/show-rappel-adhesion liste ceux de tous les serveurs).`,
+    en: `Limit of ${MAX_RECURRING_REMINDERS} recurring reminders reached, across all servers: no reminder was saved. Delete one with /delete-rappel-adhesion (/show-rappel-adhesion lists those of every server).`,
+};
+
+/**
+ * @param userId Auteur refusé.
+ * @param lang Langue du refus.
+ * @returns Le refus du plafond qui dit à cet auteur comment libérer une place.
+ */
+export function recurringReminderCapText(userId: string, lang: Lang): string {
+    return (isOwnerOrPresident(userId) ? RECURRING_REMINDER_CAP_TEXTS_ALL_SERVERS : RECURRING_REMINDER_CAP_TEXTS)[lang];
+}
+
+/**
+ * Vérifie, en lecture seule, si l'auteur a déjà {@link MAX_RECURRING_REMINDERS}
+ * rappels récurrents : `/get-adhesion` refuse ainsi un rappel **avant** de lire
+ * les membres d'un rôle et de rien envoyer. L'insertion plafonnée en une
+ * instruction ({@link setupIntervalAdhesion}) reste la garde finale (deux
+ * commandes simultanées). Une base indisponible rend `false` : l'insertion
+ * décide alors.
+ * @param authorId Auteur du rappel demandé.
+ * @returns `true` si le plafond est déjà atteint.
+ */
+export async function recurringReminderCapReached(authorId: string): Promise<boolean> {
+    try {
+        const bdd: Bdd = await getBddInstance();
+        const rows = await bdd.raw<{ n: number }>(
+            "SELECT COUNT(*) AS n FROM AdhesionInterval WHERE author_id = ? AND interval_days > 0", [authorId]);
+        return (rows[0]?.n ?? 0) >= MAX_RECURRING_REMINDERS;
+    } catch {
+        return false;
+    }
+}
 
 /** Réponses de la programmation d'un rappel, par langue. */
 export const SETUP_REMINDER_TEXTS: Record<Lang, {
@@ -179,7 +224,7 @@ export async function setupIntervalAdhesion(
         ? await insertCapped(values, interaction.user.id)
         : await insertUncapped(values);
     if (result.success && result.message === CAP_REACHED) {
-        await safeFollowUp(interaction, RECURRING_REMINDER_CAP_TEXTS[lang], true, []);
+        await safeFollowUp(interaction, recurringReminderCapText(interaction.user.id, lang), true, []);
         return;
     }
 

@@ -15,6 +15,8 @@ process.env.INFO_SERV = "admin-channel-1";
 
 import { getAdhesion } from "../../commandsHandlers/adhesions/getAdhesion.js";
 import { reserveStaffDm, resetStaffDmQuotaForTests, STAFF_DM_LIMIT } from "../../check/staffDmQuota.js";
+import { getBddInstance, resetBddInstance } from "../../bdd/Bdd.js";
+import { MAX_RECURRING_REMINDERS, RECURRING_REMINDER_CAP_TEXTS_ALL_SERVERS } from "../../adhesion/setupIntervalAdhesion.js";
 import type { ChatInputCommandInteraction, Client } from "discord.js";
 
 const EVERYONE_NOTICE = "Envoi refusé : le rôle @​everyone ne peut pas être visé, " +
@@ -111,6 +113,12 @@ fs.writeFileSync(path.join(TMP_DIR, "paths.json"), JSON.stringify({
 const PAPERS = "Voici les papiers pour l'adhésion à l'association BlueGenji :";
 const PERMISSION_WARNING = "\nVous n'avez pas les permissions pour envoyer un message ailleurs que dans vos MP !";
 
+/** Nombre de rappels enregistrés dans la base jetable. */
+async function rappelsEnregistres(): Promise<number> {
+  const bdd = await getBddInstance();
+  return (await bdd.raw<{ n: number }>("SELECT COUNT(*) AS n FROM AdhesionInterval", []))[0].n;
+}
+
 // Chaque cas part d'un quota vide : tout envoi du staff y compte.
 beforeEach(() => resetStaffDmQuotaForTests());
 
@@ -126,7 +134,7 @@ test("@everyone refusé à la création d'un rappel : rien n'est enregistré ni 
   const trace: string[] = [];
   await getAdhesion(quietClient, fakeInteraction(trace, { everyone: true, interval: "30" }));
   assert.deepEqual(trace, [PENDING, "followUp " + EVERYONE_NOTICE]);
-  assert.equal(fs.existsSync(process.env.BDD_PATH ?? ""), false);
+  assert.equal(await rappelsEnregistres(), 0);
 });
 
 test("rappel vers un rôle de 51 membres : refusé avant tout envoi, rien n'est enregistré", async () => {
@@ -135,7 +143,7 @@ test("rappel vers un rôle de 51 membres : refusé avant tout envoi, rien n'est 
   assert.deepEqual(trace, [PENDING, "followUp Envoi en message privé refusé : Le rôle « Membres » compte 51 membres, " +
     "au-delà de la limite de 50 messages privés par envoi. Aucun membre n'a reçu les adhésions en message privé. " +
     "Visez un rôle plus restreint, ou envoyez-les dans un salon ! Aucun rappel n'a été enregistré."]);
-  assert.equal(fs.existsSync(process.env.BDD_PATH ?? ""), false);
+  assert.equal(await rappelsEnregistres(), 0);
 });
 
 test("sans permission, @everyone n'est pas refusé : l'auteur reçoit sa propre copie", async () => {
@@ -161,7 +169,7 @@ test("rappel vers un rôle illisible : refusé, rien n'est enregistré ni envoy�
   assert.deepEqual(trace, [PENDING, "followUp Echec de l'envoi des adhésions en message privé aux membres du rôle « Membres » : " +
     "Discord n'a pas permis de les lire, aucun ne les a reçus. Réessayez plus tard en ne visant que ce rôle ! " +
     "Aucun rappel n'a été enregistré."]);
-  assert.equal(fs.existsSync(process.env.BDD_PATH ?? ""), false);
+  assert.equal(await rappelsEnregistres(), 0);
 });
 
 test("@everyone avec un salon : refusé en entier, l'avis dit que le salon n'a rien reçu", async () => {
@@ -319,4 +327,60 @@ test("getAdhesion_roleRefusedByCheck_sendReleasedAttemptKept", async () => {
 
   assert.doesNotMatch(trace[1] ?? "", /Limite de/);
   resetStaffDmQuotaForTests();
+});
+
+/** Donne à l'auteur `owner-1` le plafond de rappels récurrents, sur un autre serveur. */
+async function remplirPlafond(): Promise<void> {
+  const bdd = await getBddInstance();
+  for (let i = 0; i < MAX_RECURRING_REMINDERS; i++) {
+    await bdd.write(
+      "INSERT INTO AdhesionInterval (message, guild_id, channel_id, member_id, role_id, author_id, interval_days, nextTransmission, iteration) "
+        + "VALUES ('', 'guild-2', NULL, 'm-1', NULL, 'owner-1', 7, '2026-10-01 08:00:00', -1)",
+      [],
+    );
+  }
+}
+
+/** Retire les rappels de `owner-1` posés par {@link remplirPlafond} ou par un cas précédent. */
+async function viderRappels(): Promise<void> {
+  const bdd = await getBddInstance();
+  await bdd.write("DELETE FROM AdhesionInterval WHERE author_id = 'owner-1'", []);
+}
+
+test("getAdhesion_authorAtCapRoleReminder_refusedBeforeQuotaFetchAndSend", async () => {
+  await viderRappels();
+  await remplirPlafond();
+  const trace: string[] = [];
+  const setup: Setup = { members: 3, interval: "7", incompleteCache: true };
+
+  await getAdhesion(quietClient, fakeInteraction(trace, setup));
+
+  assert.deepEqual(trace, [PENDING, "followUp " + RECURRING_REMINDER_CAP_TEXTS_ALL_SERVERS.fr + " Rien n'a été envoyé."]);
+  assert.equal(setup.fetches ?? 0, 0);
+  // Quota intact : les STAFF_DM_LIMIT envois de l'heure restent disponibles.
+  for (let i = 0; i < STAFF_DM_LIMIT - 1; i++) reserveStaffDm("owner-1");
+  assert.equal(reserveStaffDm("owner-1").allowed, true);
+  assert.equal(await rappelsEnregistres(), MAX_RECURRING_REMINDERS);
+});
+
+test("getAdhesion_authorAtCapEnglishLocale_refusalInEnglish", async () => {
+  const trace: string[] = [];
+
+  await getAdhesion(quietClient, fakeInteraction(trace, { members: 3, interval: "7", locale: "en-US" }));
+
+  assert.equal(trace[1], "followUp " + RECURRING_REMINDER_CAP_TEXTS_ALL_SERVERS.en + " Nothing was sent.");
+});
+
+test("getAdhesion_authorAtCapWithoutInterval_immediateSendProceeds", async () => {
+  const trace: string[] = [];
+
+  await getAdhesion(quietClient, fakeInteraction(trace, { members: 3, interval: null }));
+
+  assert.equal(trace.filter((t) => t.startsWith("dm:u")).length, 3);
+  assert.equal(trace.at(-1), "followUp Envoi réussi !");
+  await viderRappels();
+});
+
+test("getAdhesion_closeDatabase", async () => {
+  assert.equal(await resetBddInstance(), true);
 });

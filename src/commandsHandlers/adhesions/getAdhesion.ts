@@ -3,7 +3,7 @@ import {checkPermissions} from "../../check/checkPermissions.js";
 import {safeFollowUp} from "../../safe/safeFollowUp.js";
 import {safeReply} from "../../safe/safeReply.js";
 import {sendAdhesion} from "../../adhesion/sendAdhesion.js";
-import {setupIntervalAdhesion} from "../../adhesion/setupIntervalAdhesion.js";
+import {recurringReminderCapReached, recurringReminderCapText, setupIntervalAdhesion} from "../../adhesion/setupIntervalAdhesion.js";
 import {nextTransmissionAfter} from "../../adhesion/nextTransmission.js";
 import {collectRecipients, isEveryoneRole, MAX_ADHESION_DMS, readAdhesionRoleMembers} from "../../adhesion/adhesionRecipients.js";
 import {logAdhesionError} from "../../adhesion/adhesionLog.js";
@@ -40,6 +40,12 @@ export const GET_ADHESION_TEXTS: Record<Lang, {
 const REMINDER_NOT_SAVED: Record<Lang, string> = {
     fr: " Aucun rappel n'a été enregistré.",
     en: " No reminder was saved.",
+};
+
+/** Ajouté au refus du plafond des rappels, vérifié avant tout envoi. */
+const NOTHING_SENT: Record<Lang, string> = {
+    fr: " Rien n'a été envoyé.",
+    en: " Nothing was sent.",
 };
 
 /** Ajouté à un refus quand un salon était aussi demandé : il n'a rien reçu. */
@@ -87,6 +93,11 @@ async function getAdhesion(client: Client,
         );
         return;
     }
+    // Rappel demandé par un auteur déjà au plafond des rappels récurrents :
+    // refusé avant le quota, la lecture des membres d'un rôle et tout envoi
+    // (sinon l'envoi immédiat partait, puis seul le rappel était refusé, à
+    // chaque relance). L'insertion plafonnée reste la garde finale.
+    if (await refusedAtReminderCap(interaction, intInterval, lang)) return;
     // Sans permission, l'auteur ne reçoit que sa propre copie : pas de quota.
     // Avec, tout envoi en message privé à un membre ou à un rôle compte, texte
     // par défaut compris : sans cela, un compte détourné relançait sans fin
@@ -124,6 +135,22 @@ async function getAdhesion(client: Client,
             { intInterval, nextTransmission }
         );
     }
+}
+
+/**
+ * Refuse un rappel demandé par un auteur déjà au plafond des rappels
+ * récurrents, avant tout envoi.
+ * @param interaction Commande en cours, qui reçoit le refus.
+ * @param intInterval Intervalle demandé, `0` sans rappel.
+ * @param lang Langue du refus.
+ * @returns `true` si la commande a été refusée.
+ */
+async function refusedAtReminderCap(interaction: ChatInputCommandInteraction,
+                                    intInterval: number,
+                                    lang: Lang): Promise<boolean> {
+    if (Number.isNaN(intInterval) || intInterval <= 0 || !(await recurringReminderCapReached(interaction.user.id))) return false;
+    await safeFollowUp(interaction, recurringReminderCapText(interaction.user.id, lang) + NOTHING_SENT[lang], true, []);
+    return true;
 }
 
 /**
