@@ -2,6 +2,9 @@
  * Handler de `/recrute` : publie une recherche d'equipe ou de staff, pour
  * Marvel Rivals uniquement (comme toutes les recherches du bot).
  *
+ * Une recherche par auteur toutes les 10 minutes (`check/searchCooldown.ts`) :
+ * chaque recherche alimente le flux d'activite public du site.
+ *
  * Verifie le module "recrutement" avant d'ecrire, sinon un serveur qui l'a
  * desactive verrait quand meme des entrees s'accumuler en base et remonter
  * dans les stats — desactiver un module doit couper l'ecriture, pas juste
@@ -15,6 +18,9 @@ import { getBddInstance } from "../bdd/Bdd.js";
 import { recordEvent } from "../feed/feedBus.js";
 import { isModuleEnabled } from "../modules/moduleGuard.js";
 import { choiceLabel, RECRUIT_ROLE_CHOICES } from "../config/searchChoices.js";
+import { postSearchWithCooldown } from "../check/searchCooldown.js";
+import { searchCooldownRefusal } from "./searchCooldownText.js";
+import { langOf } from "../tournament/staffMessageView.js";
 
 /**
  * @param client Client Discord, utilise pour le feed d'evenements et les logs.
@@ -35,9 +41,16 @@ export async function recrute(client: Client, interaction: ChatInputCommandInter
       return;
     }
     const bdd = await getBddInstance();
-    const status = await bdd.set("Recrute", ["id_author", "role", "id_guild"], [interaction.user.id, role, guildId]);
-    if (!status.success) {
+    let verdict;
+    try {
+      verdict = await postSearchWithCooldown(bdd, { kind: "recrute", authorId: interaction.user.id, role, guildId });
+    } catch (err) {
+      await sendLog(client, `recrute insert error: ${(err as Error).message}`);
       await safeReply(interaction, "Erreur lors de l'enregistrement de la recherche.", true, false);
+      return;
+    }
+    if (!verdict.posted) {
+      await safeReply(interaction, searchCooldownRefusal(langOf(interaction.locale), verdict.retryAfterMinutes), true, false);
       return;
     }
     await recordEvent(client, "recr", `Recherche ${label}`, interaction.guild?.name ?? null, null);

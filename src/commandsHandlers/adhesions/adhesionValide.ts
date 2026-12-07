@@ -12,7 +12,7 @@ import { safeReply } from "../../safe/safeReply.js";
 import { safeUser } from "../../safe/safeUser.js";
 import { ADHESION_EXPIRED_REMINDER_DM, ADHESION_VALID_DM } from "../../notifications/dmLanguage.js";
 import { setupIntervalAdhesion } from "../../adhesion/setupIntervalAdhesion.js";
-import { checkPermissions } from "../../check/checkPermissions.js";
+import { requireStaff } from "../../check/requireStaff.js";
 
 /**
  * @param client Client Discord.
@@ -20,7 +20,9 @@ import { checkPermissions } from "../../check/checkPermissions.js";
  */
 async function adhesionValide(client: Client, interaction: ChatInputCommandInteraction): Promise<void> {
     const user: GuildMember | null = interaction.options.getMember("user") as GuildMember | null;
-    if (!(await checkPermissions(interaction)))
+    // Le refus répond (`requireStaff`) : un retour muet laissait Discord
+    // afficher « L'application ne répond plus » au membre refusé.
+    if (!(await requireStaff(client, interaction, "adhesion-valide")))
         return;
     if (!user) {
         await safeReply(interaction, "Membre non trouvé");

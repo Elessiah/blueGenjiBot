@@ -13,6 +13,14 @@ import {safeReply} from "../../safe/safeReply.js";
 import {adhesionIntervalIds} from "../../adhesion/types.js"
 import {ITERATION_UNLIMITED} from "../../adhesion/iteration.js";
 import {sendLog} from "../../safe/sendLog.js";
+import {requireStaff} from "../../check/requireStaff.js";
+import {langOf, type Lang} from "../../tournament/staffMessageView.js";
+
+/** Réponse quand aucun rappel n'est programmé, dans les deux langues du bot. */
+export const NO_REMINDER_TEXT: Record<Lang, string> = {
+    fr: "Pas de rappel paramétré !",
+    en: "No reminder is scheduled!",
+};
 
 /**
  * Formate une cible pour l'embed, à partir de son **identifiant brut**.
@@ -201,15 +209,22 @@ async function sendInteractiveMsg(
 
 /**
  * Affiche la configuration des adhésions avec pagination interactive.
+ *
+ * Réservée au staff (`requireStaff`) : la liste dit quels membres sont visés
+ * par un rappel d'adhésion (donc qui est, ou n'est plus, adhérent), qui l'a
+ * programmé et avec quel texte, et donne les numéros que supprime
+ * `/delete-rappel-adhesion`.
  * @param client Client Discord utilisé pour les appels API.
  * @param interaction Interaction utilisateur en cours.
  */
 async function displaySetupAdhesion(client: Client,
                                     interaction: ChatInputCommandInteraction): Promise<void> {
+    if (!(await requireStaff(client, interaction, "show-rappel-adhesion")))
+        return;
     const bdd: Bdd = await getBddInstance();
     const result: unknown[] = await bdd.get("AdhesionInterval", ["*"]);
     if (result.length == 0) {
-        await safeReply(interaction, "Pas de rappel paramétré !")
+        await safeReply(interaction, NO_REMINDER_TEXT[langOf(interaction.locale)]);
         return;
     }
     // Les lignes partent à l'affichage **telles qu'elles sont en base**, sans

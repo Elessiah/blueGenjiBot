@@ -6,6 +6,9 @@
  * toujours `SCRIM_GAME`. La colonne `Scrim.game` reste, pour ne pas reecrire
  * les lignes anterieures ni le schema.
  *
+ * Une recherche par auteur toutes les 10 minutes (`check/searchCooldown.ts`),
+ * comme `/recrute` : chaque recherche alimente le flux d'activite public.
+ *
  * Meme garde de module que `/recrute` : le module "scrims" doit etre actif
  * sur le serveur, sinon la commande refuse d'ecrire plutot que de laisser
  * s'accumuler des entrees qu'un admin a explicitement voulu desactiver.
@@ -18,6 +21,9 @@ import { getBddInstance } from "../bdd/Bdd.js";
 import { recordEvent } from "../feed/feedBus.js";
 import { isModuleEnabled } from "../modules/moduleGuard.js";
 import { choiceLabel, SCRIM_LEVEL_CHOICES } from "../config/searchChoices.js";
+import { postSearchWithCooldown } from "../check/searchCooldown.js";
+import { searchCooldownRefusal } from "./searchCooldownText.js";
+import { langOf } from "../tournament/staffMessageView.js";
 
 /** Seul jeu accepte par `/scrim`, tel que stocke dans `Scrim.game`. */
 export const SCRIM_GAME = "marvel_rivals";
@@ -43,9 +49,16 @@ export async function scrim(client: Client, interaction: ChatInputCommandInterac
       return;
     }
     const bdd = await getBddInstance();
-    const status = await bdd.set("Scrim", ["id_author", "game", "level", "id_guild"], [interaction.user.id, SCRIM_GAME, niveau, guildId]);
-    if (!status.success) {
+    let verdict;
+    try {
+      verdict = await postSearchWithCooldown(bdd, { kind: "scrim", authorId: interaction.user.id, game: SCRIM_GAME, level: niveau, guildId });
+    } catch (err) {
+      await sendLog(client, `scrim insert error: ${(err as Error).message}`);
       await safeReply(interaction, "Erreur lors de l'enregistrement du scrim.", true, false);
+      return;
+    }
+    if (!verdict.posted) {
+      await safeReply(interaction, searchCooldownRefusal(langOf(interaction.locale), verdict.retryAfterMinutes), true, false);
       return;
     }
     await recordEvent(client, "scrim", `Scrim ${SCRIM_GAME_LABEL} niveau ${label}`, interaction.guild?.name ?? null, null);

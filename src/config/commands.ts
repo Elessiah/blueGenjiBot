@@ -311,7 +311,7 @@ const commands = {
     "ban-list": {
         handler: banlist,
         parameters: {
-            description: "Affiche la liste des exclusions de tout le reseau (ADMIN)",
+            description: "Affiche la liste des exclusions de tout le reseau (STAFF BLUEGENJI)",
         }
     },
     "unban": {

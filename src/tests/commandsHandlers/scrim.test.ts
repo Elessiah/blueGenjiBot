@@ -133,6 +133,31 @@ test("/recrute enregistre la valeur et affiche le libelle ; refuse un role hors 
   assert.match(ko.replies[0].content, /Role inconnu/);
 });
 
+test("scrim_secondPostWithinTenMinutes_repliesCooldownWithoutWriting", async () => {
+  const userId = "900000000000000006";
+  await scrim(client, fakeInteraction({ niveau: "avance" }, userId).interaction, "910000000000000001");
+  const second = fakeInteraction({ niveau: "debutant" }, userId);
+
+  await scrim(client, second.interaction, "910000000000000001");
+
+  const bdd = await getBddInstance();
+  assert.equal((await bdd.raw("SELECT 1 FROM Scrim WHERE id_author = ?", [userId])).length, 1);
+  assert.equal(second.replies[0].content, "Une recherche toutes les 10 minutes : réessaie dans 10 minutes.");
+});
+
+test("recrute_secondPostWithinTenMinutesEnglishClient_repliesEnglishCooldown", async () => {
+  const userId = "900000000000000007";
+  await recrute(client, fakeInteraction({ role: "heal" }, userId).interaction, "910000000000000001");
+  const second = fakeInteraction({ role: "tank" }, userId);
+  (second.interaction as unknown as { locale: string }).locale = "en-US";
+
+  await recrute(client, second.interaction, "910000000000000001");
+
+  const bdd = await getBddInstance();
+  assert.equal((await bdd.raw("SELECT 1 FROM Recrute WHERE id_author = ?", [userId])).length, 1);
+  assert.equal(second.replies[0].content, "You can publish one search every 10 minutes: try again in 10 minutes.");
+});
+
 test.after(async () => {
   await closeBddInstance();
   await new Promise((r) => setTimeout(r, 50));

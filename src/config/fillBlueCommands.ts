@@ -24,6 +24,18 @@ function inEnglish(text: string): Record<string, string> {
 }
 
 /**
+ * `default_member_permissions` « aucun droit » : la commande n'est visible
+ * que des administrateurs du serveur, tant qu'un administrateur ne l'ouvre
+ * pas à un rôle (Paramètres du serveur → Intégrations). Défense en
+ * profondeur : le gestionnaire vérifie lui-même le droit (`requireStaff`),
+ * il ne compte jamais sur ce réglage, qu'un administrateur peut changer.
+ */
+const STAFF_ONLY_PERMISSIONS = "0";
+
+/** Longueur maximale du texte libre de `/adhesion-perimee` (message privé Discord : 2 000). */
+export const ADHESION_PERIMEE_MESSAGE_MAX = 1800;
+
+/**
  * Construit la liste des commandes slash Blue et les enregistre côté client Discord.
  * @param client Client Discord utilisé pour les appels API.
  * @returns Objet dictionnaire des commandes Blue (nom -> handler + paramètres) fusionnable avec les commandes globales.
@@ -122,17 +134,22 @@ async function fillBlueCommands(client: Client) {
         "show-rappel-adhesion": {
             handler: displaySetupAdhesion,
             parameters: {
-                description: "Affiche les programmations de rappel d'adhésion"
+                description: "Affiche les programmations de rappel d'adhésion (STAFF)",
+                description_localizations: inEnglish("Display the scheduled membership reminders (STAFF)"),
+                default_member_permissions: STAFF_ONLY_PERMISSIONS,
             }
         },
         "delete-rappel-adhesion": {
             handler: deleteSetupAdhesion,
             parameters: {
-                description: "Supprime une programmation de rappel d'adhésion",
+                description: "Supprime une programmation de rappel d'adhésion (STAFF)",
+                description_localizations: inEnglish("Delete a scheduled membership reminder (STAFF)"),
+                default_member_permissions: STAFF_ONLY_PERMISSIONS,
                 options: [
                     {
                         name: "id-rappel",
-                        description: "ID du rappel, voir la commande /display-programmed-rappel-adhesion",
+                        description: "Numéro du rappel, voir la commande /show-rappel-adhesion",
+                        description_localizations: inEnglish("Reminder number, see the /show-rappel-adhesion command"),
                         type: ApplicationCommandOptionType.Integer,
                         required: true
                     }
@@ -305,19 +322,24 @@ async function fillBlueCommands(client: Client) {
         "adhesion-perimee": {
             handler: adhesionPerimee,
             parameters: {
-                description: "Envoie un message avec l'adhésion périmée passé en paramètre",
+                description: "Prévient un membre en message privé que son adhésion est périmée (STAFF)",
+                description_localizations: inEnglish("Tell a member by direct message that their membership has expired (STAFF)"),
+                default_member_permissions: STAFF_ONLY_PERMISSIONS,
                 options: [
                     {
                         name: "user",
-                        description: "Membre à l'adhésion refusé",
+                        description: "Membre dont l'adhésion est périmée",
+                        description_localizations: inEnglish("Member whose membership has expired"),
                         type: ApplicationCommandOptionType.User,
                         required: true,
                     },
                     {
                         name: "message",
-                        description: "Message à envoyer avec le message automatique",
+                        description: "Texte à envoyer à la place du message automatique",
+                        description_localizations: inEnglish("Text sent instead of the default message"),
                         type: ApplicationCommandOptionType.String,
                         required: false,
+                        max_length: ADHESION_PERIMEE_MESSAGE_MAX,
                     }
                 ]
             }
