@@ -344,7 +344,11 @@ export function startInternalApi(client: Client) {
     }
   }));
 
-  app.get("/internal/health", asyncRoute(async (_req: Request, res: Response) => {
+  // `?scope=discord` : le seul client Discord, sans la sonde SQLite. Le site
+  // l'appelle avant chaque demande anonyme de code de connexion ; une base
+  // occupée (sauvegarde, restauration) ne doit pas fermer la connexion alors
+  // qu'un message privé peut partir.
+  app.get("/internal/health", asyncRoute(async (req: Request, res: Response) => {
     const checks: Record<string, string | number> = {};
     let allOk = true;
     try {
@@ -353,6 +357,10 @@ export function startInternalApi(client: Client) {
       checks.latency = Math.max(0, Math.round(client.ws.ping));
       if ((checks.latency as number) > 1000) { allOk = false; }
     } catch { checks.discord = "error"; allOk = false; }
+    if (req.query.scope === "discord") {
+      res.status(allOk ? 200 : 503).json({ status: allOk ? "healthy" : "unhealthy", checks });
+      return;
+    }
     try {
       const bdd = await getBddInstance();
       const probe = await bdd.get("Service", ["COUNT(*) AS total"], {}, { query: "1 = 1", values: [] }) as { total: number }[];

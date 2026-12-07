@@ -113,6 +113,15 @@ function siblingTmpFunction(): string {
   return BACKUP_SCRIPT.slice(start, end + 2);
 }
 
+/**
+ * Délai d'un bash lancé par ces tests. Chaque `write_status` fait une dizaine
+ * de `fork` (`tail`, `mv`, `mktemp`…), lents sous Git Bash et sous la charge de
+ * toute la suite en parallèle : trente secondes ont été dépassées une fois sur
+ * une machine chargée. Le délai ne borne qu'un bash bloqué ; le résultat, lui,
+ * ne dépend pas du temps.
+ */
+const BASH_TIMEOUT_MS = 180_000;
+
 /** Joue `write_status` seule (`count` fois de suite) dans `dir` ; rend le statut de bash. */
 function runWriteStatus(dir: string, count: number, lines = 100, siblingTmp = siblingTmpFunction(), prelude = ""): { status: number | null; stderr: string } {
   const write = BACKUP_SCRIPT.slice(BACKUP_SCRIPT.indexOf("status_fallback() {"), BACKUP_SCRIPT.indexOf("\nfail() {"));
@@ -125,7 +134,7 @@ function runWriteStatus(dir: string, count: number, lines = 100, siblingTmp = si
     write,
     `for i in $(seq 1 ${count}); do write_status; done`,
   ].join("\n");
-  const result = spawnSync("bash", ["-c", script], { encoding: "utf8", timeout: 30_000 });
+  const result = spawnSync("bash", ["-c", script], { encoding: "utf8", timeout: BASH_TIMEOUT_MS });
   return { status: result.status, stderr: result.stderr };
 }
 
@@ -304,7 +313,7 @@ test("backupScript_writeStatus_overlappingRuns_noLineLost", { skip: !hasBashWith
       write,
       "for i in 1 2 3 4 5 6 7 8 9 10; do write_status & done; wait",
     ].join("\n");
-    const result = spawnSync("bash", ["-c", script], { encoding: "utf8", timeout: 30_000 });
+    const result = spawnSync("bash", ["-c", script], { encoding: "utf8", timeout: BASH_TIMEOUT_MS });
     assert.equal(result.status, 0, result.stderr);
     const lines = fs.readFileSync(path.join(dir, "status-history.jsonl"), "utf8").trim().split("\n");
     assert.equal(lines.length, 10);
@@ -329,7 +338,7 @@ test("backupScript_fail_controlCharactersStrippedFromError", { skip: spawnSync("
   assert.ok(sanitize);
   // Citation ANSI-C : mêmes octets sous Git Bash et sous Ubuntu (printf y diffère).
   const script = `set -- $'a\\tb\\rc\\nd"e\\\\h\\x0cf\\x01g'\n${sanitize[0]}\nprintf '{"error":"%s"}' "$STATUS_ERROR"`;
-  const result = spawnSync("bash", ["-c", script], { encoding: "utf8", timeout: 30_000 });
+  const result = spawnSync("bash", ["-c", script], { encoding: "utf8", timeout: BASH_TIMEOUT_MS });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), { error: "a b c dehfg" });
 });

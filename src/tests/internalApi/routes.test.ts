@@ -348,6 +348,19 @@ test("/internal/health : client prêt et base lisible, 200 healthy", async () =>
   assert.deepEqual(res.body, { status: "healthy", checks: { discord: "ok", latency: 42, database: "ok" } });
 });
 
+test("/internal/health?scope=discord : client seul, sans sonde de la base", async () => {
+  const res = await call("/internal/health?scope=discord");
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body, { status: "healthy", checks: { discord: "ok", latency: 42 } });
+});
+
+test("/internal/health?scope=discord : client non prêt, 503 discord down", async () => {
+  state.ready = false;
+  const res = await call("/internal/health?scope=discord");
+  assert.equal(res.status, 503);
+  assert.deepEqual(res.body, { status: "unhealthy", checks: { discord: "down", latency: 42 } });
+});
+
 test("/internal/health : client non prêt ou latence > 1 s, 503 unhealthy", async () => {
   state.ready = false;
   let res = await call("/internal/health");
@@ -1429,6 +1442,10 @@ test("base injoignable : chaque route répond son code d'erreur stable", async (
   const health = await call("/internal/health");
   assert.equal(health.status, 503);
   assert.equal((health.body.checks as Record<string, unknown>).database, "error");
+  // Le contrôle du site avant un code de connexion ne lit pas la base : il reste vert.
+  const discordOnly = await call("/internal/health?scope=discord");
+  assert.equal(discordOnly.status, 200);
+  assert.equal((discordOnly.body.checks as Record<string, unknown>).database, undefined);
 
   // Le flux a déjà envoyé ses en-têtes : il se ferme au lieu de répondre 500.
   const stream = await fetch(baseUrl + "/internal/feed/stream", { headers: { "x-internal-token": TOKEN } });
