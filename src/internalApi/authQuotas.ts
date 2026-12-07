@@ -24,7 +24,11 @@ import { createRateLimiter, type RateLimiter } from "../check/rateLimit.js";
  */
 export const RESOLVE_PER_MINUTE = 300;
 
-/** Codes envoyés à un même identifiant Discord par quart d'heure (le site en permet moins par usage). */
+/**
+ * Codes envoyés à un même identifiant Discord par quart d'heure (le site en permet moins par usage).
+ * Déclaré dans la politique du bot : le site recopie la valeur
+ * (`BOT_LOGIN_CODES_PER_RECIPIENT`, `lib/shared/discord-code.ts`), les deux bougent ensemble.
+ */
 export const SEND_CODE_PER_ACCOUNT = 10;
 export const SEND_CODE_WINDOW_MS = 15 * 60 * 1000;
 
@@ -47,8 +51,13 @@ export const SEND_CODE_PER_MINUTE = 150;
  * budget n'est jamais compté comme « joueur absent » (`BOT_RESOLVE_BUSY`).
  *
  * Chaque recherche par pseudo réserve **d'un coup** tous les serveurs
- * BlueGenji, trouvé ou non, avant d'en interroger un : ce qu'elle coûte ne
- * dépend pas du joueur cherché. Facturés serveur par serveur sur un budget
+ * BlueGenji, trouvé ou non, avant d'en interroger un : ce qu'elle coûte **sur
+ * ce budget** ne dépend pas du joueur cherché. Capacité réelle : soixante
+ * divisé par le nombre de serveurs BlueGenji (trente recherches par minute
+ * avec les deux serveurs de l'association), bien sous ce que la file du site
+ * peut demander (128) — une rafale de tags, inventés ou non, au-delà se voit
+ * refuser `BOT_RESOLVE_BUSY` le reste de la minute, pour tous ; l'identifiant
+ * numérique et le bouton Discord, qui ne cherchent rien, restent ouverts. Facturés serveur par serveur sur un budget
  * commun, un tag inconnu (tous les serveurs) coûtait bien plus qu'un membre
  * (un seul) : qui épuisait le budget à quelques places près lisait au message
  * reçu, ou non, par son propre compte si le tag essayé juste avant était
@@ -59,9 +68,17 @@ export const GATEWAY_HOME_SEARCHES_PER_MINUTE = 60;
 
 /**
  * Requêtes de membres vers les **serveurs partenaires**, par minute : ne sont
- * interrogés que pour un tag absent des serveurs BlueGenji. Budget à part :
- * une rafale de tags inventés, qui les balaie tous, l'épuise sans toucher à
- * celui des serveurs BlueGenji, où se trouvent presque tous les joueurs.
+ * interrogés que pour un tag que les serveurs BlueGenji n'ont pas rendu à
+ * temps. Budget à part : les tags qui les balaient l'épuisent sans prendre à
+ * celui des serveurs BlueGenji d'autres places que les leurs.
+ *
+ * Une recherche réserve **d'un coup** tous les partenaires (toutes les places
+ * ou aucune, {@link takeGatewayPartnerSearches}) : une réservation serveur par
+ * serveur laissait une seule recherche, le bot étant dans plus de trente
+ * partenaires, vider le budget à mi-chemin — un joueur des seuls derniers
+ * partenaires n'était jamais trouvé, un tag inconnu jamais « introuvable ».
+ * Plus de partenaires que le budget : la recherche passe quand la minute est
+ * vide (une seule par minute), plutôt que jamais.
  */
 export const GATEWAY_PARTNER_SEARCHES_PER_MINUTE = 30;
 
@@ -80,7 +97,34 @@ let resolveLimiter: RateLimiter = createRateLimiter(RESOLVE_PER_MINUTE, 60 * 100
 let sendCodeLimiter: RateLimiter = createRateLimiter(SEND_CODE_PER_ACCOUNT, SEND_CODE_WINDOW_MS);
 let sendCodeGlobalLimiter: RateLimiter = createRateLimiter(SEND_CODE_PER_MINUTE, 60 * 1000);
 let gatewayHomeLimiter: RateLimiter = createRateLimiter(GATEWAY_HOME_SEARCHES_PER_MINUTE, 60 * 1000);
-let gatewayPartnerLimiter: RateLimiter = createRateLimiter(GATEWAY_PARTNER_SEARCHES_PER_MINUTE, 60 * 1000);
+/**
+ * Budget à places multiples sur une fenêtre glissante : `take(count)` réserve
+ * `count` places d'un coup, ou aucune. Une demande plus grosse que la capacité
+ * passe quand la fenêtre est vide (et l'occupe alors entière).
+ */
+interface BulkWindowBudget { take(count: number, now: number): boolean }
+
+/**
+ * @param capacity Places par fenêtre.
+ * @param windowMs Durée de la fenêtre glissante (ms).
+ * @returns Un budget vide.
+ */
+function createBulkWindowBudget(capacity: number, windowMs: number): BulkWindowBudget {
+  // Une date par place prise, dans l'ordre : au plus `max(capacity, count)`.
+  let stamps: number[] = [];
+  return {
+    take(count, now) {
+      if (count <= 0) { return true; }
+      const firstLive = stamps.findIndex((at) => at > now - windowMs);
+      stamps = firstLive < 0 ? [] : stamps.slice(firstLive);
+      if (stamps.length > 0 && stamps.length + count > capacity) { return false; }
+      for (let i = 0; i < count; i++) { stamps.push(now); }
+      return true;
+    },
+  };
+}
+
+let gatewayPartnerBudget: BulkWindowBudget = createBulkWindowBudget(GATEWAY_PARTNER_SEARCHES_PER_MINUTE, 60 * 1000);
 
 /** Réservation d'un envoi de code : à rendre si rien n'est parti. */
 export type SendCodeSlot = { allowed: false } | { allowed: true; refund: () => void };
@@ -113,18 +157,21 @@ export function takeGatewayHomeSearches(count: number, now: number = Date.now())
 }
 
 /**
- * Réserve une requête de membres vers un serveur partenaire.
+ * Réserve **d'un coup** `count` requêtes de membres vers les serveurs
+ * partenaires : toutes ou aucune. Plus que le budget de la minute : admis
+ * seulement quand la minute est vide.
+ * @param count Nombre de serveurs partenaires à interroger.
  * @param now Instant de la demande (tests).
- * @returns `true` si la requête peut partir.
+ * @returns `true` si toutes les requêtes peuvent partir.
  */
-export function takeGatewayPartnerSearch(now?: number): boolean {
-  return gatewayPartnerLimiter.take(ALL_CALLERS, now).allowed;
+export function takeGatewayPartnerSearches(count: number, now: number = Date.now()): boolean {
+  return gatewayPartnerBudget.take(count, now);
 }
 
 /** Budgets de passerelle d'une recherche par pseudo (`resolveDiscordHandle`). */
 export const GATEWAY_SEARCH_BUDGET = Object.freeze({
   takeHome: (count: number) => takeGatewayHomeSearches(count),
-  takePartner: () => takeGatewayPartnerSearch(),
+  takePartners: (count: number) => takeGatewayPartnerSearches(count),
 });
 
 /**
@@ -167,5 +214,5 @@ export function resetAuthQuotas(): void {
   sendCodeLimiter = createRateLimiter(SEND_CODE_PER_ACCOUNT, SEND_CODE_WINDOW_MS);
   sendCodeGlobalLimiter = createRateLimiter(SEND_CODE_PER_MINUTE, 60 * 1000);
   gatewayHomeLimiter = createRateLimiter(GATEWAY_HOME_SEARCHES_PER_MINUTE, 60 * 1000);
-  gatewayPartnerLimiter = createRateLimiter(GATEWAY_PARTNER_SEARCHES_PER_MINUTE, 60 * 1000);
+  gatewayPartnerBudget = createBulkWindowBudget(GATEWAY_PARTNER_SEARCHES_PER_MINUTE, 60 * 1000);
 }

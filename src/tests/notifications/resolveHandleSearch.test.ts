@@ -448,12 +448,12 @@ test("resolveDiscordHandle borne chaque recherche au-dela du delai total, jamais
 /** Budget de passerelle qui note ses appels ; `home` et `partner` disent s'il accorde. */
 function recordingBudget(home = true, partner = true) {
   const homeCounts: number[] = [];
-  let partnerTakes = 0;
+  const partnerCounts: number[] = [];
   const budget: GatewaySearchBudget = {
     takeHome: (count) => { homeCounts.push(count); return home; },
-    takePartner: () => { partnerTakes++; return partner; },
+    takePartners: (count) => { partnerCounts.push(count); return partner; },
   };
-  return { budget, homeCounts, partnerTakes: () => partnerTakes };
+  return { budget, homeCounts, partnerCounts, partnerTakes: () => partnerCounts.length };
 }
 
 test("resolveDiscordHandle_homeBudgetRefused_throwsBusyWithoutQuerying", () =>
@@ -520,6 +520,23 @@ test("resolveDiscordHandle_partnerBudgetGranted_findsPartnerMember", () =>
       matchedBy: "tag",
     });
     assert.equal(partnerTakes(), 1);
+  }));
+
+test("resolveDiscordHandle_unknownTag_reservesAllPartnersInOneCall", () =>
+  withHomes(async () => {
+    const client = fakeClient({ [GENJI]: {}, [PARTNER_A]: {}, [PARTNER_B]: {} });
+    const { budget, partnerCounts } = recordingBudget();
+    await resolveDiscordHandle(client, "fantome", FAST, budget);
+    assert.deepEqual(partnerCounts, [2]);
+  }));
+
+test("resolveDiscordHandle_partnersRefused_queriesNoPartner", () =>
+  withHomes(async () => {
+    const calls: FetchCall[] = [];
+    const client = fakeClient({ [GENJI]: {}, [PARTNER_A]: {}, [PARTNER_B]: {} }, calls);
+    const { budget } = recordingBudget(true, false);
+    await assert.rejects(resolveDiscordHandle(client, "fantome", FAST, budget), HandleResolutionBusyError);
+    assert.deepEqual(calls.map((c) => c.guildId), [GENJI]);
   }));
 
 test("resolveDiscordHandle_numericId_takesNoBudget", () =>

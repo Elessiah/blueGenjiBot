@@ -256,6 +256,17 @@ export function internalApiTokenWarning(token: string | undefined, host: string 
   return `INTERNAL_API_TOKEN : ${value.length} caractères, ${INTERNAL_API_TOKEN_MIN_LENGTH} au moins attendus (openssl rand -hex 32).`;
 }
 
+/**
+ * `true` quand l'état du jeton refuse toutes les routes internes : valeur
+ * faite d'espaces seulement, ou absence sur une interface autre que la boucle
+ * locale. Le démarrage en fait une alerte au salon de logs.
+ * @param state État d'`INTERNAL_API_TOKEN` (`internalApiToken`).
+ * @param host Interface d'écoute (`INTERNAL_API_HOST`).
+ */
+export function internalApiTokenCutsSite(state: InternalApiTokenState["state"], host: string | undefined): boolean {
+  return state === "blank" || (state === "absent" && !isLoopbackHost(host));
+}
+
 /** Ligne pm2 d'un code à 6 chiffres reçu, au plus une par heure. */
 const legacyLoginCodeWarnings = createLineThrottle(60 * 60 * 1000);
 
@@ -619,8 +630,8 @@ export function startInternalApi(client: Client) {
       res.status(429).json({ error: "TOO_MANY_CODE_REQUESTS" });
       return;
     }
-    // Compté seulement s'il part : un envoi refusé par le quota ne gonfle pas
-    // le signal « site revenu en arrière ».
+    // Compté seulement s'il est admis par le quota (qu'il parte ou non) : un
+    // envoi refusé par le quota ne gonfle pas le signal « site revenu en arrière ».
     if (isLegacyLoginCode(code)) { warnLegacyLoginCode(); }
 
     try {
@@ -1142,9 +1153,9 @@ export function startInternalApi(client: Client) {
   const host = process.env.INTERNAL_API_HOST || "127.0.0.1";
   const tokenWarning = internalApiTokenWarning(process.env.INTERNAL_API_TOKEN, host);
   if (tokenWarning) { console.warn(`[internalApi] ${tokenWarning}`); }
-  // Un jeton vide coupe le site du bot (503 partout) : une alerte qui notifie,
-  // pm2 seul ne se lit pas à temps.
-  if (internalApiToken().state === "blank") { void sendAlert(client, `Internal API : ${tokenWarning}`); }
+  // Un jeton vide, ou absent hors boucle locale, coupe le site du bot (503
+  // partout) : une alerte qui notifie, pm2 seul ne se lit pas à temps.
+  if (internalApiTokenCutsSite(internalApiToken().state, host)) { void sendAlert(client, `Internal API : ${tokenWarning}`); }
 
   const server = app.listen(port, host, () => {
     console.log(`Internal API listening on http://${host}:${port}`);

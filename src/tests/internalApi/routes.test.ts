@@ -33,7 +33,7 @@ process.env.CLIENT_ID = "600000000000000001";
 
 import { MessageFlags, type Client } from "discord.js";
 import { internalErrorThrottleKey, resetInternalErrorReports, resetLegacyLoginCodeWarning, shouldReportInternalError, startInternalApi, startupUnwrappedRoutes } from "../../internalApi.js";
-import { GATEWAY_PARTNER_SEARCHES_PER_MINUTE, MAX_HANDLE_LENGTH, RESOLVE_PER_MINUTE, SEND_CODE_PER_ACCOUNT, SEND_CODE_PER_MINUTE, resetAuthQuotas, takeGatewayPartnerSearch } from "../../internalApi/authQuotas.js";
+import { GATEWAY_PARTNER_SEARCHES_PER_MINUTE, MAX_HANDLE_LENGTH, RESOLVE_PER_MINUTE, SEND_CODE_PER_ACCOUNT, SEND_CODE_PER_MINUTE, resetAuthQuotas, takeGatewayPartnerSearches } from "../../internalApi/authQuotas.js";
 import { getBddInstance, resetBddInstance } from "../../bdd/Bdd.js";
 import { recordEvent } from "../../feed/feedBus.js";
 import { readSiteVisitStats } from "../../siteVisits/siteVisits.js";
@@ -731,7 +731,7 @@ test("/internal/auth/resolve : pseudo trouvé dans un serveur rejoint, sinon 404
 test("resolve_partnerBudgetExhausted_returns503BusyNot404", async () => {
   // Les serveurs rejoints de ce double sont des partenaires (la maison n'est
   // joignable que par `guilds.fetch`).
-  for (let i = 0; i < GATEWAY_PARTNER_SEARCHES_PER_MINUTE; i++) { takeGatewayPartnerSearch(); }
+  takeGatewayPartnerSearches(GATEWAY_PARTNER_SEARCHES_PER_MINUTE);
   const res = await call("/internal/auth/resolve", { body: { handle: "personne" } });
   assert.equal(res.status, 503);
   assert.deepEqual(res.body, { error: "BOT_RESOLVE_BUSY" });

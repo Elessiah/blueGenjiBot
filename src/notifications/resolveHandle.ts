@@ -92,16 +92,16 @@ export class HandleResolutionTimeoutError extends Error {
  *
  * `takeHome` réserve **d'un coup** tous les serveurs BlueGenji (toutes les
  * places ou aucune), avant toute requête : le coût ne dépend pas de la
- * présence du joueur. `takePartner` réserve un serveur partenaire, au moment
- * de l'interroger.
+ * présence du joueur. `takePartners` réserve de même **d'un coup** tous les
+ * partenaires, au moment d'interroger le premier.
  */
 export interface GatewaySearchBudget {
   takeHome(count: number): boolean;
-  takePartner(): boolean;
+  takePartners(count: number): boolean;
 }
 
 /** Budget sans limite (tests, appels hors connexion). */
-const UNLIMITED_BUDGET: GatewaySearchBudget = Object.freeze({ takeHome: () => true, takePartner: () => true });
+const UNLIMITED_BUDGET: GatewaySearchBudget = Object.freeze({ takeHome: () => true, takePartners: () => true });
 
 /**
  * Le budget de requêtes à la passerelle manquait pour interroger tous les
@@ -364,7 +364,8 @@ const PRODUCTION_SEARCH_OPTIONS: Readonly<SearchOptions> = Object.freeze({
  * @param options Délai total et parallélisme (défauts de production).
  * @param budget Budgets de la passerelle : les serveurs BlueGenji réservés
  *   d'un coup avant toute requête (refus : `BOT_RESOLVE_BUSY` sans rien
- *   interroger), chaque partenaire avant sa requête (refus : non interrogé).
+ *   interroger), tous les partenaires d'un coup avant le premier (refus : aucun
+ *   interrogé).
  * @returns L'ID résolu, ou `null` si aucun membre ne correspond.
  * @throws {HandleResolutionTimeoutError} Des serveurs n'avaient pas répondu à l'échéance.
  * @throws {HandleResolutionBusyError} Des serveurs n'ont pas été interrogés, faute de budget.
@@ -386,12 +387,19 @@ export async function resolveDiscordHandle(
   // dépend pas du joueur cherché.
   if (homes.size > 0 && !budget.takeHome(homes.size)) { throw new HandleResolutionBusyError(); }
   let skipped = false;
+  const partnerCount = waves[1].length;
+  let partnersGranted: boolean | undefined;
   const outcome = await searchInWaves(
     waves,
     (guild, remainingMs) => {
-      if (!homes.has(guild) && !budget.takePartner()) {
-        skipped = true;
-        return Promise.resolve(null);
+      if (!homes.has(guild)) {
+        // Tous les partenaires d'un coup, au premier : une recherche ne vide
+        // pas le budget à mi-chemin, et n'en interroge aucun sans les avoir tous.
+        partnersGranted ??= budget.takePartners(partnerCount);
+        if (!partnersGranted) {
+          skipped = true;
+          return Promise.resolve(null);
+        }
       }
       return findGuildMemberByHandle(guild, parsed, remainingMs + FETCH_GRACE_MS);
     },

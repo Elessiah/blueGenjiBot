@@ -9,12 +9,12 @@ import {
   GATEWAY_PARTNER_SEARCHES_PER_MINUTE,
   resetAuthQuotas,
   takeGatewayHomeSearches,
-  takeGatewayPartnerSearch,
+  takeGatewayPartnerSearches,
   takeResolveSlot,
   takeSendCodeSlot,
   trackedSendCodeRecipients,
 } from "../../internalApi/authQuotas.js";
-import { internalApiToken, internalApiTokenWarning, isDiscordScope, INTERNAL_API_TOKEN_MIN_LENGTH } from "../../internalApi.js";
+import { internalApiToken, internalApiTokenCutsSite, internalApiTokenWarning, isDiscordScope, INTERNAL_API_TOKEN_MIN_LENGTH } from "../../internalApi.js";
 import { isLegacyLoginCode } from "../../notifications/dmLanguage.js";
 
 /**
@@ -134,22 +134,59 @@ test("takeGatewayHomeSearches_afterMinute_allowedAgain", () => {
   assert.equal(takeGatewayHomeSearches(1, T0 + 60 * 1000), true);
 });
 
-test("takeGatewayPartnerSearch_onePastLimit_refused", () => {
-  for (let i = 0; i < GATEWAY_PARTNER_SEARCHES_PER_MINUTE; i++) { takeGatewayPartnerSearch(T0); }
-  assert.equal(takeGatewayPartnerSearch(T0), false);
+test("takeGatewayPartnerSearches_onePastLimit_refused", () => {
+  takeGatewayPartnerSearches(GATEWAY_PARTNER_SEARCHES_PER_MINUTE, T0);
+  assert.equal(takeGatewayPartnerSearches(1, T0), false);
+});
+
+test("takeGatewayPartnerSearches_countWithinBudget_allowed", () => {
+  assert.equal(takeGatewayPartnerSearches(GATEWAY_PARTNER_SEARCHES_PER_MINUTE - 1, T0), true);
+});
+
+test("takeGatewayPartnerSearches_countPastRemaining_refusedAndTakesNothing", () => {
+  takeGatewayPartnerSearches(GATEWAY_PARTNER_SEARCHES_PER_MINUTE - 2, T0);
+  assert.equal(takeGatewayPartnerSearches(3, T0), false);
+  // Toutes ou aucune : les deux places restantes sont toujours libres.
+  assert.equal(takeGatewayPartnerSearches(2, T0), true);
+});
+
+test("takeGatewayPartnerSearches_aboveCapacityEmptyWindow_allowedOncePerMinute", () => {
+  assert.equal(takeGatewayPartnerSearches(GATEWAY_PARTNER_SEARCHES_PER_MINUTE + 15, T0), true);
+  assert.equal(takeGatewayPartnerSearches(1, T0 + 1000), false);
+});
+
+test("takeGatewayPartnerSearches_afterMinute_allowedAgain", () => {
+  takeGatewayPartnerSearches(GATEWAY_PARTNER_SEARCHES_PER_MINUTE, T0);
+  assert.equal(takeGatewayPartnerSearches(1, T0 + 60 * 1000), true);
+});
+
+test("internalApiTokenCutsSite_blank_true", () => {
+  assert.equal(internalApiTokenCutsSite("blank", "127.0.0.1"), true);
+});
+
+test("internalApiTokenCutsSite_absentNonLoopback_true", () => {
+  assert.equal(internalApiTokenCutsSite("absent", "0.0.0.0"), true);
+});
+
+test("internalApiTokenCutsSite_absentLoopback_false", () => {
+  assert.equal(internalApiTokenCutsSite("absent", "127.0.0.1"), false);
+});
+
+test("internalApiTokenCutsSite_set_false", () => {
+  assert.equal(internalApiTokenCutsSite("set", "0.0.0.0"), false);
 });
 
 test("gatewayBudgets_partnerExhausted_homeUnaffected", () => {
-  for (let i = 0; i < GATEWAY_PARTNER_SEARCHES_PER_MINUTE; i++) { takeGatewayPartnerSearch(T0); }
+  takeGatewayPartnerSearches(GATEWAY_PARTNER_SEARCHES_PER_MINUTE, T0);
   assert.equal(takeGatewayHomeSearches(1, T0), true);
 });
 
 test("resetAuthQuotas_afterExhaustion_bothBudgetsRestored", () => {
   takeGatewayHomeSearches(GATEWAY_HOME_SEARCHES_PER_MINUTE, T0);
-  for (let i = 0; i < GATEWAY_PARTNER_SEARCHES_PER_MINUTE; i++) { takeGatewayPartnerSearch(T0); }
+  takeGatewayPartnerSearches(GATEWAY_PARTNER_SEARCHES_PER_MINUTE, T0);
   resetAuthQuotas();
   assert.equal(takeGatewayHomeSearches(1, T0), true);
-  assert.equal(takeGatewayPartnerSearch(T0), true);
+  assert.equal(takeGatewayPartnerSearches(1, T0), true);
 });
 
 test("takeSendCodeSlot_manyRecipients_trackedBoundedByGlobal", () => {
@@ -224,4 +261,10 @@ test("isLegacyLoginCode_sixDigits_true", () => {
 
 test("isLegacyLoginCode_eightCharBase32_false", () => {
   assert.equal(isLegacyLoginCode("7K3QX9MD"), false);
+});
+
+test("sendCodePerAccount_declaredValue_matchesPublishedPolicy", () => {
+  // La politique du bot (site, `BOT_LOGIN_CODES_PER_RECIPIENT`) annonce dix codes par quart d'heure.
+  assert.equal(SEND_CODE_PER_ACCOUNT, 10);
+  assert.equal(SEND_CODE_WINDOW_MS, 15 * 60 * 1000);
 });
