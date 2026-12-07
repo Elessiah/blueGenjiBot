@@ -11,7 +11,7 @@ process.env.BDD_PATH = path.join(WORK_DIR, "database.sqlite");
 
 const sqlite3 = (await import("sqlite3")).default;
 const { open } = await import("sqlite");
-const { getBddInstance, resetBddInstance } = await import("../../bdd/Bdd.js");
+const { getBddInstance, reopenBddAfterRestore, resetBddInstance, setBddRestoring, BDD_RESTORING_ERROR } = await import("../../bdd/Bdd.js");
 const { purgeOldRollbacks, restoreDatabase, rollbackTimestamp, selectExpiredRollbacks, validateSqliteFile } =
   await import("../../backup/restoreDatabase.js");
 
@@ -176,4 +176,127 @@ test("purgeOldRollbacks ne leve pas sur un dossier absent", async () => {
 test.after(async () => {
   await resetBddInstance();
   await fs.promises.rm(WORK_DIR, { recursive: true, force: true }).catch(() => {});
+});
+
+test("getBddInstance_whileRestoring_rejects", async () => {
+  await resetBddInstance();
+  setBddRestoring(true);
+  try {
+    await assert.rejects(getBddInstance(), new RegExp(BDD_RESTORING_ERROR));
+  } finally {
+    setBddRestoring(false);
+  }
+  assert.ok(await getBddInstance());
+});
+
+test("restoreDatabase_duringCopy_getBddInstanceRejects", async () => {
+  await getBddInstance();
+  const candidate = await makeSqliteFile("pendant-copie");
+  const vraieCopie = fs.promises.copyFile;
+  let duringCopy: Promise<unknown> | undefined;
+  (fs.promises as { copyFile: typeof vraieCopie }).copyFile = async (...args) => {
+    duringCopy ??= getBddInstance().then(() => "ouverte", (e: Error) => e.message);
+    return vraieCopie(...(args as Parameters<typeof vraieCopie>));
+  };
+
+  let result;
+  try {
+    result = await restoreDatabase(candidate, process.env.BDD_PATH!);
+  } finally {
+    (fs.promises as { copyFile: typeof vraieCopie }).copyFile = vraieCopie;
+  }
+
+  assert.equal(result.success, true);
+  assert.equal(await duringCopy, BDD_RESTORING_ERROR);
+  assert.equal(await readMarker(process.env.BDD_PATH!), "pendant-copie");
+});
+
+test("restoreDatabase_failedCopy_lockCleared", async () => {
+  await getBddInstance();
+  const candidate = await makeSqliteFile("echec-verrou");
+  const vraieCopie = fs.promises.copyFile;
+  let premiere = true;
+  (fs.promises as { copyFile: typeof vraieCopie }).copyFile = async (...args) => {
+    if (premiere) { premiere = false; throw new Error("disque plein"); }
+    return vraieCopie(...(args as Parameters<typeof vraieCopie>));
+  };
+  try {
+    await restoreDatabase(candidate, process.env.BDD_PATH!);
+  } finally {
+    (fs.promises as { copyFile: typeof vraieCopie }).copyFile = vraieCopie;
+  }
+  await resetBddInstance();
+
+  assert.ok(await getBddInstance(), "le verrou doit être levé après un échec");
+});
+
+test("getBddInstance_concurrentFirstCalls_shareOneInstance", async () => {
+  await resetBddInstance();
+
+  const [first, second] = await Promise.all([getBddInstance(), getBddInstance()]);
+
+  assert.equal(first, second);
+});
+
+test("reopenBddAfterRestore_whileLocked_reopensThenClearsLock", async () => {
+  await resetBddInstance();
+  setBddRestoring(true);
+
+  const reopened = await reopenBddAfterRestore();
+
+  assert.equal(await getBddInstance(), reopened);
+});
+
+test("reopenBddAfterRestore_inProgress_otherCallersStillRejected", async () => {
+  await resetBddInstance();
+  setBddRestoring(true);
+
+  const reopening = reopenBddAfterRestore();
+  const during = getBddInstance().then(() => "ouverte", (e: Error) => e.message);
+  await reopening;
+
+  assert.equal(await during, BDD_RESTORING_ERROR);
+});
+
+test("resetBddInstance_openInFlight_closesItBeforeNextOpen", async () => {
+  await resetBddInstance();
+  const inFlight = getBddInstance();
+
+  await resetBddInstance();
+  const next = await getBddInstance();
+
+  assert.notEqual(next, await inFlight);
+});
+
+test("restoreDatabase_secondRestoreWhileFirstRuns_refusedAndFirstUnharmed", async () => {
+  await getBddInstance();
+  const first = await makeSqliteFile("premiere");
+  const second = await makeSqliteFile("seconde");
+  const vraieCopie = fs.promises.copyFile;
+  let secondResult: Awaited<ReturnType<typeof restoreDatabase>> | undefined;
+  (fs.promises as { copyFile: typeof vraieCopie }).copyFile = async (...args) => {
+    secondResult ??= await restoreDatabase(second, process.env.BDD_PATH!);
+    return vraieCopie(...(args as Parameters<typeof vraieCopie>));
+  };
+
+  let result;
+  try {
+    result = await restoreDatabase(first, process.env.BDD_PATH!);
+  } finally {
+    (fs.promises as { copyFile: typeof vraieCopie }).copyFile = vraieCopie;
+  }
+
+  assert.equal(secondResult?.success, false);
+  assert.match(secondResult?.message ?? "", /déjà en cours/);
+  assert.equal(result.success, true);
+  assert.equal(await readMarker(process.env.BDD_PATH!), "premiere");
+});
+
+test("restoreDatabase_afterFirstFinished_nextRestoreAccepted", async () => {
+  await getBddInstance();
+  const candidate = await makeSqliteFile("suivante");
+
+  const result = await restoreDatabase(candidate, process.env.BDD_PATH!);
+
+  assert.equal(result.success, true);
 });

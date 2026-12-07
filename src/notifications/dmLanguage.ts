@@ -179,6 +179,16 @@ export function banNoticeMessage(date: Date | string, reason: string): string {
   return head + sliceWithoutSplittingPair(reason, Math.max(0, room - 1)) + "…";
 }
 
+/**
+ * Motif d'une exclusion illisible (exclusion posée quand le salon de journal
+ * était injoignable, ou message du motif supprimé) : l'avis part quand même,
+ * en le disant.
+ */
+export const BAN_REASON_UNAVAILABLE = bilingualText({
+  fr: "(motif indisponible : contactez le staff BlueGenji)",
+  en: "(reason unavailable: contact the BlueGenji staff)",
+});
+
 /** Plafond d'un message Discord (l'API refuse au-delà). */
 const DISCORD_DM_MAX_LENGTH = 2000;
 

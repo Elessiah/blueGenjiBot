@@ -249,6 +249,17 @@ export const RECRUTE_TABLE = `CREATE TABLE IF NOT EXISTS Recrute
         `;
 
 /**
+ * Index `(id_author, date)` de `Scrim` et `Recrute` : le quota de `/scrim` et
+ * `/recrute` (`check/searchCooldown.ts`) cherche à chaque appel, refusé
+ * compris, la dernière publication d'un auteur — sans index, deux balayages
+ * de la table par essai, sous le verrou d'écriture de SQLite.
+ */
+export const SCRIM_AUTHOR_INDEX = `CREATE INDEX IF NOT EXISTS idx_scrim_author_date ON Scrim (id_author, date);`;
+
+/** Index `(id_author, date)` de `Recrute` (voir {@link SCRIM_AUTHOR_INDEX}). */
+export const RECRUTE_AUTHOR_INDEX = `CREATE INDEX IF NOT EXISTS idx_recrute_author_date ON Recrute (id_author, date);`;
+
+/**
  * `/link` a été retirée : elle promettait une liaison que le site n'a
  * jamais su recevoir, et sa table ne gardait plus que des identifiants
  * Discord et des codes expirés. La supprimer efface les lignes des

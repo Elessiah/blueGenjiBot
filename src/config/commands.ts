@@ -1,4 +1,5 @@
 ﻿import {ApplicationCommandOptionType, ApplicationIntegrationType, InteractionContextType} from "discord.js";
+import type {CommandTable} from "./commandHandler.js";
 
 import {ban_id} from "../commandsHandlers/ban/ban_id.js";
 import {ban_username} from "../commandsHandlers/ban/ban_username.js";
@@ -311,17 +312,26 @@ const commands = {
     "ban-list": {
         handler: banlist,
         parameters: {
-            description: "Affiche la liste des exclusions de tout le reseau (ADMIN)",
+            description: "Show the network-wide ban list (BlueGenji staff)",
+            description_localizations: {
+                fr: "Affiche la liste des exclusions de tout le réseau (STAFF BLUEGENJI)",
+            },
         }
     },
     "unban": {
         handler: unban,
         parameters: {
-            description: "Unban user from the bot service (ONLY SERVER 50+ members) (SERVER ADMIN ONLY)",
+            description: "Lift a ban (BlueGenji staff: owner/presidency anywhere, admins from a BlueGenji server)",
+            description_localizations: {
+                fr: "Lève une exclusion (staff BlueGenji : titulaire/présidence partout, admins d'un serveur BlueGenji)",
+            },
             options: [
                 {
                     name: "id_ban",
-                    description: "ID Ban you can find with the ban-list command",
+                    description: "Discord ID of the banned player",
+                    description_localizations: {
+                        fr: "Identifiant Discord du joueur exclu",
+                    },
                     type: ApplicationCommandOptionType.String,
                     required: true,
                 }
@@ -514,7 +524,7 @@ const commands = {
             ]
         }
     }
-}
+} satisfies CommandTable
 
 /**
  * Registre des commandes slash **globales**, enregistrées une seule fois au
@@ -538,6 +548,6 @@ const globalCommands = {
             ]
         }
     },
-};
+} satisfies CommandTable;
 
 export {commands, globalCommands};
