@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { Collection } from "discord.js";
 import type { Client } from "discord.js";
 import {
+  type GatewaySearchBudget,
+  HandleResolutionBusyError,
   HandleResolutionTimeoutError,
   resolutionWaves,
   resolveDiscordHandle,
@@ -441,4 +443,107 @@ test("resolveDiscordHandle borne chaque recherche au-dela du delai total, jamais
     assert.ok(time > 1_000 && time <= 1_300, `time = ${time}`);
     assert.equal(calls[0]?.options.query, "fantome");
     assert.equal(calls[0]?.options.limit, 100);
+  }));
+
+/** Budget de passerelle qui note ses appels ; `home` et `partner` disent s'il accorde. */
+function recordingBudget(home = true, partner = true) {
+  const homeCounts: number[] = [];
+  const partnerCounts: number[] = [];
+  const budget: GatewaySearchBudget = {
+    takeHome: (count) => { homeCounts.push(count); return home; },
+    takePartners: (count) => { partnerCounts.push(count); return partner; },
+  };
+  return { budget, homeCounts, partnerCounts, partnerTakes: () => partnerCounts.length };
+}
+
+test("resolveDiscordHandle_homeBudgetRefused_throwsBusyWithoutQuerying", () =>
+  withHomes(async () => {
+    const calls: FetchCall[] = [];
+    const client = fakeClient({ [GENJI]: {}, [PARTNER_A]: {} }, calls);
+    const { budget, partnerTakes } = recordingBudget(false);
+    await assert.rejects(resolveDiscordHandle(client, "fantome", FAST, budget), HandleResolutionBusyError);
+    assert.equal(calls.length, 0);
+    assert.equal(partnerTakes(), 0);
+  }));
+
+test("resolveDiscordHandle_tag_reservesAllHomesInOneCall", () =>
+  withHomes(async () => {
+    const client = fakeClient({ [GENJI]: {}, [RIVALS]: {}, [PARTNER_A]: {} });
+    const { budget, homeCounts } = recordingBudget();
+    await resolveDiscordHandle(client, "fantome", FAST, budget);
+    assert.deepEqual(homeCounts, [2]);
+  }));
+
+test("resolveDiscordHandle_memberAndUnknown_sameHomeCost", () =>
+  withHomes(async () => {
+    const client = fakeClient({ [GENJI]: { members: [member("555555555555555555", "joueur")] }, [RIVALS]: {} });
+    const forMember = recordingBudget();
+    const forUnknown = recordingBudget();
+    await resolveDiscordHandle(client, "joueur", FAST, forMember.budget);
+    await resolveDiscordHandle(client, "fantome", FAST, forUnknown.budget);
+    assert.deepEqual(forMember.homeCounts, forUnknown.homeCounts);
+  }));
+
+test("resolveDiscordHandle_foundInHome_neverTakesPartner", () =>
+  withHomes(async () => {
+    const client = fakeClient({ [GENJI]: { members: [member("555555555555555555", "joueur")] }, [PARTNER_A]: {} });
+    const { budget, partnerTakes } = recordingBudget();
+    await resolveDiscordHandle(client, "joueur", FAST, budget);
+    assert.equal(partnerTakes(), 0);
+  }));
+
+test("resolveDiscordHandle_partnerRefusedAndNotFound_throwsBusy", () =>
+  withHomes(async () => {
+    const calls: FetchCall[] = [];
+    const client = fakeClient({ [GENJI]: {}, [PARTNER_A]: {} }, calls);
+    const { budget } = recordingBudget(true, false);
+    await assert.rejects(resolveDiscordHandle(client, "fantome", FAST, budget), HandleResolutionBusyError);
+    assert.deepEqual(calls.map((c) => c.guildId), [GENJI]);
+  }));
+
+test("resolveDiscordHandle_partnerRefusedButFoundInHome_returnsId", () =>
+  withHomes(async () => {
+    const client = fakeClient({ [GENJI]: { members: [member("555555555555555555", "joueur")] }, [PARTNER_A]: {} });
+    const { budget } = recordingBudget(true, false);
+    assert.deepEqual(await resolveDiscordHandle(client, "joueur", FAST, budget), {
+      discordId: "555555555555555555",
+      matchedBy: "tag",
+    });
+  }));
+
+test("resolveDiscordHandle_partnerBudgetGranted_findsPartnerMember", () =>
+  withHomes(async () => {
+    const client = fakeClient({ [GENJI]: {}, [PARTNER_A]: { members: [member("666666666666666666", "partenaire")] } });
+    const { budget, partnerTakes } = recordingBudget();
+    assert.deepEqual(await resolveDiscordHandle(client, "partenaire", FAST, budget), {
+      discordId: "666666666666666666",
+      matchedBy: "tag",
+    });
+    assert.equal(partnerTakes(), 1);
+  }));
+
+test("resolveDiscordHandle_unknownTag_reservesAllPartnersInOneCall", () =>
+  withHomes(async () => {
+    const client = fakeClient({ [GENJI]: {}, [PARTNER_A]: {}, [PARTNER_B]: {} });
+    const { budget, partnerCounts } = recordingBudget();
+    await resolveDiscordHandle(client, "fantome", FAST, budget);
+    assert.deepEqual(partnerCounts, [2]);
+  }));
+
+test("resolveDiscordHandle_partnersRefused_queriesNoPartner", () =>
+  withHomes(async () => {
+    const calls: FetchCall[] = [];
+    const client = fakeClient({ [GENJI]: {}, [PARTNER_A]: {}, [PARTNER_B]: {} }, calls);
+    const { budget } = recordingBudget(true, false);
+    await assert.rejects(resolveDiscordHandle(client, "fantome", FAST, budget), HandleResolutionBusyError);
+    assert.deepEqual(calls.map((c) => c.guildId), [GENJI]);
+  }));
+
+test("resolveDiscordHandle_numericId_takesNoBudget", () =>
+  withHomes(async () => {
+    const client = fakeClient({ [GENJI]: {} });
+    const { budget, homeCounts, partnerTakes } = recordingBudget();
+    await resolveDiscordHandle(client, "123456789012345678", FAST, budget);
+    assert.deepEqual(homeCounts, []);
+    assert.equal(partnerTakes(), 0);
   }));

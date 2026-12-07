@@ -99,3 +99,16 @@ test("formatCadence distingue le recurrent du fini", () => {
   assert.match(formatCadence(row({ iteration: 1 })), /1 envoi restant/);
   assert.match(formatCadence(row({ iteration: 3 })), /3 envois restants/);
 });
+
+test("buildEmbedPage_english_titleLabelsFooterInEnglish", () => {
+  const page = buildEmbedPage([row({ id: 4 })], 0, 5, "en");
+
+  assert.equal(page.embed.data.title, "Scheduled reminders");
+  assert.match(page.embed.data.description ?? "", /• Member to send to: <@794576759253106708>/);
+  assert.equal(page.embed.data.footer?.text, "Page 1/1 • 1 reminder(s)");
+});
+
+test("formatCadence_english_unlimitedAndExpiryInEnglish", () => {
+  assert.equal(formatCadence(row({ iteration: -1, interval_days: 14 }), "en"), "Every **14d**, no end");
+  assert.equal(formatCadence(row({ iteration: 2 }), "en"), "Expiry — **2 sends left**");
+});

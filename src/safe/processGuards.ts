@@ -1,6 +1,7 @@
 import type { Client } from "discord.js";
 import { createErrorReporter, type ErrorReporter } from "./reportError.js";
 import { sendAlert } from "./sendLog.js";
+import { isBddRestoringError } from "../bdd/restoringError.js";
 
 let reporter: ErrorReporter | null = null;
 let installed = false;
@@ -20,12 +21,17 @@ function getReporter(client: Client): ErrorReporter {
 }
 
 /**
- * Journalise une erreur runtime sans jamais la propager.
+ * Journalise une erreur runtime sans jamais la propager (sauf le refus d'ouvrir
+ * la base pendant une restauration, attendu et muet).
  * @param client Client Discord utilisé pour les appels API.
  * @param context Étiquette indiquant d'où vient l'erreur.
  * @param error Valeur capturée.
  */
 async function reportError(client: Client, context: string, error: unknown): Promise<void> {
+    // Refus attendu de `getBddInstance()` pendant une restauration : chaque
+    // message reçu et chaque tâche planifiée le lèveraient, la restauration
+    // annonce déjà son propre résultat.
+    if (isBddRestoringError(error)) return;
     await getReporter(client)(context, error);
 }
 

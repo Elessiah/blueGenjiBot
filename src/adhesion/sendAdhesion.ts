@@ -5,18 +5,21 @@ import {
     deliverToAuthor,
     deliverToChannel,
     deliverToMembers,
+    type DmStats,
     notifyRoleUnreadable,
     refuseRecipients,
 } from "./adhesionDelivery.js";
 import {
     DEFAULT_ADHESION_MESSAGE,
     EVERYONE_REFUSED_NOTICE,
+    EVERYONE_REFUSED_NOTICES,
     PERMISSION_WARNING,
     recipientCapNotice,
     reminderRefusedSuffix,
 } from "./adhesionNotices.js";
 import type {adhesionIntervalObj} from "./types.js";
 import {ADHESION_PAPERS_DM} from "../notifications/dmLanguage.js";
+import type {Lang} from "../tournament/staffMessageView.js";
 
 /** Cibles d'un envoi ; `null` pour une cible non demandée. */
 type AdhesionTargets = {
@@ -29,6 +32,10 @@ type AdhesionTargets = {
     reminderId: number | null,
     /** Reçoit le texte de chaque refus, pour la réponse à la commande. */
     refusals?: string[],
+    /** Langue des refus recueillis dans `refusals` (défaut : français). */
+    lang?: Lang,
+    /** Compte des messages privés remis aux membres visés. */
+    dmStats?: DmStats,
 };
 
 /**
@@ -44,8 +51,10 @@ type AdhesionTargets = {
  * @param author Auteur du rappel, notifie en cas de succès/échec.
  * @param options `refusals` reçoit le texte de chaque refus (plafond
  *   dépassé), que la commande répète : l'auteur aux MP fermés le saurait sinon
- *   jamais. `roleMembers` : membres du rôle déjà lus par l'appelant, servis
- *   sans seconde lecture.
+ *   jamais, dans la langue `lang` de la commande. `roleMembers` : membres du
+ *   rôle déjà lus par l'appelant, servis sans seconde lecture. `dmStats`
+ *   compte les messages privés remis aux membres visés (le quota du staff
+ *   n'est rendu que si aucun n'est parti).
  * @returns `true` si tous les envois demandés aux cibles sélectionnées réussissent; `false` dès qu'au moins un envoi échoue.
  */
 async function sendAdhesion(client: Client,
@@ -53,12 +62,14 @@ async function sendAdhesion(client: Client,
                             {channel, member, role}: {channel: TextChannel | null, member: GuildMember | null, role: Role | null},
                             memberPermMissing: boolean,
                             author: User,
-                            options: {refusals?: string[], roleMembers?: GuildMember[] | null} = {}): Promise<boolean> {
+                            options: {refusals?: string[], roleMembers?: GuildMember[] | null, lang?: Lang, dmStats?: DmStats} = {}): Promise<boolean> {
     const targets: AdhesionTargets = {
         channel, member, role,
         roleMembers: options.roleMembers ?? null,
         reminderId: null,
         refusals: options.refusals,
+        lang: options.lang,
+        dmStats: options.dmStats,
     };
     return await sendToTargets(client, message, targets, memberPermMissing, author);
 }
@@ -165,7 +176,7 @@ async function deliverToRecipients(client: Client,
         targets.reminderId === null ? "" : reminderRefusedSuffix(targets.reminderId, when);
     if (targets.role !== null && isEveryoneRole(targets.role)) {
         await refuseRecipients(client, author, "sendAdhesion: rôle @everyone visé, envoi en MP refusé.", EVERYONE_REFUSED_NOTICE + suffix("always"));
-        targets.refusals?.push(EVERYONE_REFUSED_NOTICE);
+        targets.refusals?.push(EVERYONE_REFUSED_NOTICES[targets.lang ?? "fr"]);
         return false;
     }
     const {recipients, roleCount, roleUnreadable} = await collectRecipients(client, targets.role, targets.member, targets.roleMembers);
@@ -179,10 +190,12 @@ async function deliverToRecipients(client: Client,
         await refuseRecipients(client, author,
             "sendAdhesion: " + recipients.length + " destinataires au-delà du plafond de " + MAX_ADHESION_DMS + ", envoi en MP refusé.",
             notice + suffix("overCap"));
-        targets.refusals?.push(notice);
+        targets.refusals?.push(targets.lang === "en"
+            ? recipientCapNotice(roleName, roleCount, recipients.length, MAX_ADHESION_DMS, "en")
+            : notice);
         return false;
     }
-    return (await deliverToMembers(client, recipients, files, content, author, roleName)) && !roleUnreadable;
+    return (await deliverToMembers(client, recipients, files, content, author, roleName, targets.dmStats)) && !roleUnreadable;
 }
 
 /**

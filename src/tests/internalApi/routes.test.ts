@@ -32,7 +32,8 @@ process.env.GUILD_ID = "700000000000000001";
 process.env.CLIENT_ID = "600000000000000001";
 
 import { MessageFlags, type Client } from "discord.js";
-import { internalErrorThrottleKey, resetInternalErrorReports, shouldReportInternalError, startInternalApi, startupUnwrappedRoutes } from "../../internalApi.js";
+import { internalErrorThrottleKey, resetInternalErrorReports, resetLegacyLoginCodeWarning, shouldReportInternalError, startInternalApi, startupUnwrappedRoutes } from "../../internalApi.js";
+import { GATEWAY_PARTNER_SEARCHES_PER_MINUTE, MAX_HANDLE_LENGTH, RESOLVE_PER_MINUTE, SEND_CODE_PER_ACCOUNT, SEND_CODE_PER_MINUTE, resetAuthQuotas, takeGatewayPartnerSearches } from "../../internalApi/authQuotas.js";
 import { getBddInstance, resetBddInstance } from "../../bdd/Bdd.js";
 import { recordEvent } from "../../feed/feedBus.js";
 import { readSiteVisitStats } from "../../siteVisits/siteVisits.js";
@@ -65,6 +66,9 @@ const state = {
   dms: [] as string[],
   unknownUsers: new Set<string>(),
   closedDms: new Set<string>(),
+  abortedDms: new Set<string>(),
+  /** Destinataires dont l'ouverture du salon privé échoue (avant tout message). */
+  dmOpenFails: new Set<string>(),
   /** Membres des serveurs « maison » (notify/dm), par identifiant. */
   homeMembers: new Map<string, FakeMember>(),
   /** La recherche par pseudo ne répond jamais (expiration). */
@@ -88,7 +92,7 @@ function member(id: string, username: string): FakeMember {
     id,
     user: { username, discriminator: "0", bot: false },
     send: async (raw: string | { content: string }) => { const text = typeof raw === "string" ? raw : raw.content;
-      if (state.closedDms.has(id)) { throw new Error("Cannot send messages to this user"); }
+      if (state.closedDms.has(id)) { throw Object.assign(new Error("Cannot send messages to this user"), { code: 50007 }); }
       state.dms.push(`${id}: ${text}`);
       return { id: "dm" };
     },
@@ -134,12 +138,18 @@ const fakeClient = {
   users: {
     fetch: async (id: string) => {
       if (state.unknownUsers.has(id)) { throw new Error("Unknown User"); }
+      const send = async (raw: string | { content: string }) => { const text = typeof raw === "string" ? raw : raw.content;
+        if (state.closedDms.has(id)) { throw Object.assign(new Error("Cannot send messages to this user"), { code: 50007 }); }
+        if (state.abortedDms.has(id)) { throw Object.assign(new Error("This operation was aborted"), { name: "AbortError" }); }
+        state.dms.push(`${id}: ${text}`);
+        return { id: "dm" };
+      };
       return {
         id,
-        send: async (raw: string | { content: string }) => { const text = typeof raw === "string" ? raw : raw.content;
-          if (state.closedDms.has(id)) { throw new Error("Cannot send messages to this user"); }
-          state.dms.push(`${id}: ${text}`);
-          return { id: "dm" };
+        send,
+        createDM: async () => {
+          if (state.dmOpenFails.has(id)) { throw Object.assign(new Error("This operation was aborted"), { name: "AbortError" }); }
+          return { send };
         },
       };
     },
@@ -204,6 +214,8 @@ test.beforeEach(() => {
   state.dms.length = 0;
   state.unknownUsers.clear();
   state.closedDms.clear();
+  state.abortedDms.clear();
+  state.dmOpenFails.clear();
   state.homeMembers.clear();
   state.searchHangs = false;
   state.onSearch = () => {};
@@ -212,6 +224,8 @@ test.beforeEach(() => {
   state.logSendFailures = 0;
   resetLiveLogThrottle();
   resetInternalErrorReports();
+  resetAuthQuotas();
+  resetLegacyLoginCodeWarning();
   process.env.INTERNAL_API_TOKEN = TOKEN;
   process.env.INTERNAL_API_HOST = "127.0.0.1";
   process.env.CLIENT_ID = "600000000000000001";
@@ -326,6 +340,20 @@ test("auth : sans INTERNAL_API_TOKEN, l'annonce @everyone est refusée même sur
   assert.deepEqual(res.body, { error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
 });
 
+test("authorize_blankToken_returns503EvenOnLoopback", async () => {
+  process.env.INTERNAL_API_TOKEN = "   ";
+  for (const [route, body] of [
+    ["/internal/invite", undefined],
+    ["/internal/announce/live", { message: "Alpha contre Beta", streamUrl: "https://www.twitch.tv/bluegenji" }],
+    ["/internal/auth/send-code", { discordId: "123456789012345678", code: "7K3QX9MD" }],
+  ] as const) {
+    const res = await call(route, { token: null, body });
+    assert.equal(res.status, 503, route);
+    assert.deepEqual(res.body, { error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
+  }
+  assert.deepEqual(state.dms, []);
+});
+
 test("auth : sans INTERNAL_API_TOKEN sur une interface publique, tout est refusé en 503", async () => {
   delete process.env.INTERNAL_API_TOKEN;
   process.env.INTERNAL_API_HOST = "0.0.0.0";
@@ -346,6 +374,19 @@ test("/internal/health : client prêt et base lisible, 200 healthy", async () =>
   const res = await call("/internal/health");
   assert.equal(res.status, 200);
   assert.deepEqual(res.body, { status: "healthy", checks: { discord: "ok", latency: 42, database: "ok" } });
+});
+
+test("/internal/health?scope=discord : client seul, sans sonde de la base", async () => {
+  const res = await call("/internal/health?scope=discord");
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body, { status: "healthy", checks: { discord: "ok", latency: 42 } });
+});
+
+test("/internal/health?scope=discord : client non prêt, 503 discord down", async () => {
+  state.ready = false;
+  const res = await call("/internal/health?scope=discord");
+  assert.equal(res.status, 503);
+  assert.deepEqual(res.body, { status: "unhealthy", checks: { discord: "down", latency: 42 } });
 });
 
 test("/internal/health : client non prêt ou latence > 1 s, 503 unhealthy", async () => {
@@ -698,6 +739,15 @@ test("/internal/auth/resolve : pseudo trouvé dans un serveur rejoint, sinon 404
   assert.deepEqual(res.body, { error: "DISCORD_USER_NOT_FOUND" });
 });
 
+test("resolve_partnerBudgetExhausted_returns503BusyNot404", async () => {
+  // Les serveurs rejoints de ce double sont des partenaires (la maison n'est
+  // joignable que par `guilds.fetch`).
+  takeGatewayPartnerSearches(GATEWAY_PARTNER_SEARCHES_PER_MINUTE);
+  const res = await call("/internal/auth/resolve", { body: { handle: "personne" } });
+  assert.equal(res.status, 503);
+  assert.deepEqual(res.body, { error: "BOT_RESOLVE_BUSY" });
+});
+
 test("/internal/auth/resolve : panne de résolution, 500 sans le pseudo au journal", async () => {
   state.cacheThrows = true;
   const res = await call("/internal/auth/resolve", { body: { handle: "pseudo-secret" } });
@@ -722,6 +772,134 @@ test("/internal/auth/resolve : serveurs muets, 504 BOT_RESOLVE_TIMEOUT sans jour
   assert.equal(res.status, 504);
   assert.deepEqual(res.body, { error: "BOT_RESOLVE_TIMEOUT" });
   assert.deepEqual(state.logs, []);
+});
+
+test("authorize_envTokenWithTrailingNewline_acceptsTrimmedHeader", async () => {
+  process.env.INTERNAL_API_TOKEN = `${TOKEN}\n`;
+  const res = await call("/internal/health?scope=discord");
+  assert.equal(res.status, 200);
+});
+
+test("health_dbProbeReturnsNothing_503DatabaseError", async (t) => {
+  const bdd = await getBddInstance();
+  t.mock.method(bdd, "get", async () => undefined);
+  const res = await call("/internal/health");
+  assert.equal(res.status, 503);
+  assert.deepEqual(res.body, { status: "unhealthy", checks: { discord: "ok", latency: 42, database: "error" } });
+});
+
+test("health_scopeDiscordUppercase_skipsDatabase", async () => {
+  const res = await call("/internal/health?scope=Discord");
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body, { status: "healthy", checks: { discord: "ok", latency: 42 } });
+});
+
+test("resolve_handle64Chars_notRejectedAsInvalid", async () => {
+  const res = await call("/internal/auth/resolve", { body: { handle: "a".repeat(MAX_HANDLE_LENGTH) } });
+  assert.equal(res.status, 404);
+});
+
+test("resolve_handle65Chars_400InvalidPayload", async () => {
+  let searched = 0;
+  state.onSearch = () => { searched++; };
+  const res = await call("/internal/auth/resolve", { body: { handle: "a".repeat(MAX_HANDLE_LENGTH + 1) } });
+  assert.equal(res.status, 400);
+  assert.deepEqual(res.body, { error: "INVALID_PAYLOAD" });
+  assert.equal(searched, 0, "aucune requête à la passerelle");
+});
+
+test("resolve_quotaExhausted_503BotResolveBusy", async () => {
+  for (let i = 0; i < RESOLVE_PER_MINUTE; i++) {
+    await call("/internal/auth/resolve", { body: { handle: "123456789012345678" } });
+  }
+  const res = await call("/internal/auth/resolve", { body: { handle: "123456789012345678" } });
+  assert.equal(res.status, 503);
+  assert.deepEqual(res.body, { error: "BOT_RESOLVE_BUSY" });
+});
+
+test("sendCode_eleventhToSameRecipient_429NoDm", async () => {
+  const body = { discordId: "123456789012345678", code: "7K3QX9MD", locale: "fr" };
+  for (let i = 0; i < SEND_CODE_PER_ACCOUNT; i++) { await call("/internal/auth/send-code", { body }); }
+  state.dms.length = 0;
+  const res = await call("/internal/auth/send-code", { body });
+  assert.equal(res.status, 429);
+  assert.deepEqual(res.body, { error: "TOO_MANY_CODE_REQUESTS" });
+  assert.deepEqual(state.dms, []);
+});
+
+test("sendCode_legacySixDigit_warnsOnceWithoutCodeOrId", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "042137" } });
+  await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "042138" } });
+  const lines = warn.mock.calls.map((c) => String(c.arguments[0])).filter((line) => line.includes("6 chiffres"));
+  assert.equal(lines.length, 1, "une ligne par heure au plus");
+  assert.ok(!lines[0].includes("042137") && !lines[0].includes("123456789012345678"));
+});
+
+test("sendCode_dmRefusedWithCode_keepsSlot", async () => {
+  // Message lancé puis refusé avec un code JSON : le refus peut suivre un
+  // premier essai qui a écrit (discord.js réessaie), la place reste prise.
+  const body = { discordId: "123456789012345678", code: "7K3QX9MD" };
+  state.closedDms.add(body.discordId);
+  for (let i = 0; i < SEND_CODE_PER_ACCOUNT; i++) { await call("/internal/auth/send-code", { body }); }
+  state.closedDms.delete(body.discordId);
+  const res = await call("/internal/auth/send-code", { body });
+  assert.equal(res.status, 429);
+});
+
+test("sendCode_dmChannelOpenFails_refundsSlot", async () => {
+  // Échec à l'ouverture du salon privé : aucun message n'est parti, la place est rendue.
+  const body = { discordId: "123456789012345678", code: "7K3QX9MD" };
+  state.dmOpenFails.add(body.discordId);
+  for (let i = 0; i < SEND_CODE_PER_ACCOUNT; i++) {
+    const res = await call("/internal/auth/send-code", { body });
+    assert.equal(res.status, 500);
+  }
+  state.dmOpenFails.delete(body.discordId);
+  const res = await call("/internal/auth/send-code", { body });
+  assert.equal(res.status, 200);
+  assert.equal(state.dms.length, 1);
+});
+
+test("sendCode_dmFails_globalPlaceNotRefunded", async () => {
+  // Le quota global compte les appels à Discord, envois ratés compris.
+  for (let i = 0; i < SEND_CODE_PER_MINUTE; i++) {
+    const id = String(100000000000000000n + BigInt(i));
+    state.closedDms.add(id);
+    await call("/internal/auth/send-code", { body: { discordId: id, code: "7K3QX9MD" } });
+  }
+  const res = await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "7K3QX9MD" } });
+  assert.equal(res.status, 429);
+});
+
+test("sendCode_legacyRefusedByQuota_notCounted", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const body = { discordId: "123456789012345678", code: "7K3QX9MD" };
+  for (let i = 0; i < SEND_CODE_PER_ACCOUNT; i++) { await call("/internal/auth/send-code", { body }); }
+  const refused = await call("/internal/auth/send-code", { body: { ...body, code: "042137" } });
+  assert.equal(refused.status, 429);
+  const lines = warn.mock.calls.map((c) => String(c.arguments[0])).filter((line) => line.includes("6 chiffres"));
+  assert.deepEqual(lines, []);
+});
+
+test("warnLegacyLoginCode_afterSuppressed_lineCarriesCount", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "042137" } });
+  await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "042138" } });
+  await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "042139" } });
+  t.mock.timers.tick(60 * 60 * 1000);
+  await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "042140" } });
+  const lines = warn.mock.calls.map((c) => String(c.arguments[0])).filter((line) => line.includes("6 chiffres"));
+  assert.equal(lines.length, 2);
+  assert.ok(lines[1].includes("(+2 identiques tues)"), lines[1]);
+});
+
+test("sendCode_eightChar_noLegacyWarning", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "7K3QX9MD" } });
+  assert.equal(warn.mock.calls.filter((c) => String(c.arguments[0]).includes("6 chiffres")).length, 0);
 });
 
 test("/internal/auth/send-code : identifiant ou code invalide, 400", async () => {
@@ -754,6 +932,21 @@ test("/internal/auth/send-code : code envoyé en MP et inscrit au flux sans nomm
   assert.equal(last.type, "auth");
   assert.equal(last.target, null);
   assert.ok(!last.summary.includes("123456789012345678"));
+});
+
+test("sendCode_eightCharCode_sendsDm200", async () => {
+  const res = await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "7K3QX9MD", locale: "fr" } });
+  assert.equal(res.status, 200);
+  assert.deepEqual(state.dms, ["123456789012345678: BlueGenji - Code de connexion: **7K3QX9MD** (valide 10 minutes)."]);
+});
+
+test("sendCode_invalidNewFormatCode_returns400", async () => {
+  for (const code of ["7K3QX9MO", "7K3QX9MDA"]) {
+    const res = await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code } });
+    assert.equal(res.status, 400, code);
+    assert.deepEqual(res.body, { error: "INVALID_PAYLOAD" });
+  }
+  assert.deepEqual(state.dms, []);
 });
 
 test("/internal/auth/send-code : la langue du compte choisit le message, une valeur inconnue le rend bilingue", async () => {
@@ -816,9 +1009,45 @@ test("sendCode_discordErrorWithCode_logsCodeOnly", async () => {
 });
 
 test("sendCode_errorWithoutCode_logsUnknownCode", async () => {
-  state.closedDms.add("123456789012345678");
+  state.abortedDms.add("123456789012345678");
   await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "111111" } });
-  assert.ok(state.logs.includes("Failed to send auth code to a player: Error, code inconnu"), JSON.stringify(state.logs));
+  assert.ok(state.logs.includes("Failed to send auth code to a player: AbortError, code inconnu"), JSON.stringify(state.logs));
+});
+
+test("sendCode_sendAborted_keepsRecipientSlot", async () => {
+  // Coupé en route, le message a pu partir : la place reste prise, et un même
+  // compte ne reçoit pas plus de SEND_CODE_PER_ACCOUNT codes par quart d'heure.
+  const body = { discordId: "123456789012345678", code: "7K3QX9MD" };
+  state.abortedDms.add(body.discordId);
+  for (let i = 0; i < SEND_CODE_PER_ACCOUNT; i++) {
+    const res = await call("/internal/auth/send-code", { body });
+    assert.equal(res.status, 502);
+  }
+  state.abortedDms.delete(body.discordId);
+  const res = await call("/internal/auth/send-code", { body });
+  assert.equal(res.status, 429);
+  assert.deepEqual(res.body, { error: "TOO_MANY_CODE_REQUESTS" });
+});
+
+test("sendCode_sendAbortedWithoutDiscordCode_returns502Uncertain", async () => {
+  // Message lancé, perdu sans refus net de Discord : il a pu arriver, le site
+  // doit garder le défi.
+  state.abortedDms.add("123456789012345678");
+
+  const res = await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "7K3QX9MD" } });
+
+  assert.equal(res.status, 502);
+  assert.deepEqual(res.body, { error: "DISCORD_DM_UNCERTAIN" });
+});
+
+test("sendCode_fetchFailsBeforeSend_refundsSlot", async () => {
+  // Échec avant l'envoi (utilisateur introuvable) : rien n'est parti, la place est rendue.
+  const body = { discordId: "123456789012345678", code: "7K3QX9MD" };
+  state.unknownUsers.add(body.discordId);
+  for (let i = 0; i < SEND_CODE_PER_ACCOUNT; i++) { await call("/internal/auth/send-code", { body }); }
+  state.unknownUsers.delete(body.discordId);
+  const res = await call("/internal/auth/send-code", { body });
+  assert.equal(res.status, 200);
 });
 
 test("/internal/auth/send-code : MP fermés, 500 DISCORD_DM_FAILED", async () => {
@@ -1414,6 +1643,10 @@ test("base injoignable : chaque route répond son code d'erreur stable", async (
   const health = await call("/internal/health");
   assert.equal(health.status, 503);
   assert.equal((health.body.checks as Record<string, unknown>).database, "error");
+  // Le contrôle du site avant un code de connexion ne lit pas la base : il reste vert.
+  const discordOnly = await call("/internal/health?scope=discord");
+  assert.equal(discordOnly.status, 200);
+  assert.equal((discordOnly.body.checks as Record<string, unknown>).database, undefined);
 
   // Le flux a déjà envoyé ses en-têtes : il se ferme au lieu de répondre 500.
   const stream = await fetch(baseUrl + "/internal/feed/stream", { headers: { "x-internal-token": TOKEN } });
@@ -1485,6 +1718,12 @@ test("POST /internal/sancturai/notify : DM au propriétaire, jeton exigé, corps
 
   state.closedDms.add(OWNER);
   assert.equal((await call("/internal/sancturai/notify", { body })).status, 502);
+});
+
+test("sancturaiNotify_tokenWithTrailingNewline_acceptsTrimmedHeader", async () => {
+  process.env.INTERNAL_API_TOKEN = `${TOKEN}\n`;
+  const res = await call("/internal/sancturai/notify", { body: { kind: "log", text: "boot" } });
+  assert.equal(res.status, 200);
 });
 
 test("POST /internal/sancturai/notify refuse sans INTERNAL_API_TOKEN, même en boucle locale", async () => {

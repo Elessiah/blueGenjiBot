@@ -1,7 +1,8 @@
+import type {CommandTable} from "./commandHandler.js";
 import {getAdhesion} from "../commandsHandlers/adhesions/getAdhesion.js";
 import {broadcast} from "../commandsHandlers/broadcast.js";
 import {buildServerChoices} from "../utils/buildServerChoices.js";
-import {contactAdminServer} from "../commandsHandlers/contactAdminServer.js";
+import {contactAdminServerCommand} from "../commandsHandlers/contactAdminServer.js";
 import {remoteServerReset} from "../commandsHandlers/services/remoteServerReset.js";
 import {ApplicationCommandOptionType, Client} from "discord.js";
 import {displaySetupAdhesion} from "../commandsHandlers/adhesions/displaySetupAdhesion.js";
@@ -22,6 +23,18 @@ const EN_LOCALES = ["en-US", "en-GB"] as const;
 function inEnglish(text: string): Record<string, string> {
     return Object.fromEntries(EN_LOCALES.map((locale) => [locale, text]));
 }
+
+/**
+ * `default_member_permissions` « aucun droit » : la commande n'est visible
+ * que des administrateurs du serveur, tant qu'un administrateur ne l'ouvre
+ * pas à un rôle (Paramètres du serveur → Intégrations). Défense en
+ * profondeur : le gestionnaire vérifie lui-même le droit (`requireStaff`),
+ * il ne compte jamais sur ce réglage, qu'un administrateur peut changer.
+ */
+const STAFF_ONLY_PERMISSIONS = "0";
+
+/** Longueur maximale du texte libre de `/adhesion-perimee` (message privé Discord : 2 000). */
+export const ADHESION_PERIMEE_MESSAGE_MAX = 1800;
 
 /**
  * Construit la liste des commandes slash Blue et les enregistre côté client Discord.
@@ -73,10 +86,14 @@ async function fillBlueCommands(client: Client) {
             handler: broadcast,
             parameters: {
                 description: "Send a message on all services. Use with precautions ! (Admin only)",
+                description_localizations: {
+                    fr: "Envoie un message dans tous les salons partenaires. À utiliser avec prudence ! (Admin)",
+                },
                 options: [
                     {
                         name: "message",
                         description: "Broadcast message",
+                        description_localizations: {fr: "Message à diffuser"},
                         type: ApplicationCommandOptionType.String,
                         required: true
                     }
@@ -84,13 +101,17 @@ async function fillBlueCommands(client: Client) {
             }
         },
         "contact-admin-server": {
-            handler: contactAdminServer,
+            handler: contactAdminServerCommand,
             parameters: {
                 description: "Send a message to the admins of a specific server using the bot (Admin only)",
+                description_localizations: {
+                    fr: "Envoie un message aux administrateurs d'un serveur, par le bot (Admin)",
+                },
                 options: [
                     {
                         name: "server",
                         description: "Server targeted",
+                        description_localizations: {fr: "Serveur visé"},
                         type: ApplicationCommandOptionType.String,
                         required: true,
                         choices: serverChoices,
@@ -98,6 +119,7 @@ async function fillBlueCommands(client: Client) {
                     {
                         name: "message",
                         description: "Content of your message",
+                        description_localizations: {fr: "Contenu de ton message"},
                         type: ApplicationCommandOptionType.String,
                         required: true,
                     }
@@ -122,17 +144,22 @@ async function fillBlueCommands(client: Client) {
         "show-rappel-adhesion": {
             handler: displaySetupAdhesion,
             parameters: {
-                description: "Affiche les programmations de rappel d'adhésion"
+                description: "Affiche les programmations de rappel d'adhésion (STAFF)",
+                description_localizations: inEnglish("Display the scheduled membership reminders (STAFF)"),
+                default_member_permissions: STAFF_ONLY_PERMISSIONS,
             }
         },
         "delete-rappel-adhesion": {
             handler: deleteSetupAdhesion,
             parameters: {
-                description: "Supprime une programmation de rappel d'adhésion",
+                description: "Supprime une programmation de rappel d'adhésion (STAFF)",
+                description_localizations: inEnglish("Delete a scheduled membership reminder (STAFF)"),
+                default_member_permissions: STAFF_ONLY_PERMISSIONS,
                 options: [
                     {
                         name: "id-rappel",
-                        description: "ID du rappel, voir la commande /display-programmed-rappel-adhesion",
+                        description: "Numéro du rappel, voir la commande /show-rappel-adhesion",
+                        description_localizations: inEnglish("Reminder number, see the /show-rappel-adhesion command"),
                         type: ApplicationCommandOptionType.Integer,
                         required: true
                     }
@@ -305,24 +332,29 @@ async function fillBlueCommands(client: Client) {
         "adhesion-perimee": {
             handler: adhesionPerimee,
             parameters: {
-                description: "Envoie un message avec l'adhésion périmée passé en paramètre",
+                description: "Prévient un membre en message privé que son adhésion est périmée (STAFF)",
+                description_localizations: inEnglish("Tell a member by direct message that their membership has expired (STAFF)"),
+                default_member_permissions: STAFF_ONLY_PERMISSIONS,
                 options: [
                     {
                         name: "user",
-                        description: "Membre à l'adhésion refusé",
+                        description: "Membre dont l'adhésion est périmée",
+                        description_localizations: inEnglish("Member whose membership has expired"),
                         type: ApplicationCommandOptionType.User,
                         required: true,
                     },
                     {
                         name: "message",
-                        description: "Message à envoyer avec le message automatique",
+                        description: "Texte à envoyer à la place du message automatique",
+                        description_localizations: inEnglish("Text sent instead of the default message"),
                         type: ApplicationCommandOptionType.String,
                         required: false,
+                        max_length: ADHESION_PERIMEE_MESSAGE_MAX,
                     }
                 ]
             }
         }
-    };
+    } satisfies CommandTable;
     return blueCommands;
 }
 export { fillBlueCommands };

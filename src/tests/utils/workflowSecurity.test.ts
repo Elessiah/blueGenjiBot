@@ -14,10 +14,11 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..",
 /**
  * Lit un fichier du dépôt.
  * @param relativePath Chemin depuis la racine du dépôt.
- * @returns Son contenu.
+ * @returns Son contenu, fins de ligne ramenées à `\n` (une extraction Windows
+ *   en `core.autocrlf=true` les écrit en `\r\n`, que les motifs ne lisent pas).
  */
 function readRepoFile(relativePath: string): string {
-  return fs.readFileSync(path.join(ROOT, relativePath), "utf8");
+  return fs.readFileSync(path.join(ROOT, relativePath), "utf8").replace(/\r\n/g, "\n");
 }
 
 const ci = readRepoFile(".github/workflows/ci.yml");

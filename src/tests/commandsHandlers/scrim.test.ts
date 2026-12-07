@@ -11,11 +11,12 @@ const TMP_DB = path.join(os.tmpdir(), `bgenji-scrim-${randomUUID()}.sqlite`);
 process.env.BDD_PATH = TMP_DB;
 
 import type { Client, ChatInputCommandInteraction } from "discord.js";
-import { scrim, SCRIM_GAME, SCRIM_GAME_LABEL } from "../../commandsHandlers/scrim.js";
+import { scrim, SCRIM_GAME, SCRIM_GAME_LABEL, SCRIM_TEXTS } from "../../commandsHandlers/scrim.js";
 import { commands } from "../../config/commands.js";
-import { getBddInstance, closeBddInstance } from "../../bdd/Bdd.js";
+import { getBddInstance, closeBddInstance, resetBddInstance, setBddRestoring } from "../../bdd/Bdd.js";
+import { isBddRestoringError } from "../../bdd/restoringError.js";
 import { setModuleEnabled } from "../../modules/moduleGuard.js";
-import { recrute } from "../../commandsHandlers/recrute.js";
+import { recrute, RECRUTE_TEXTS } from "../../commandsHandlers/recrute.js";
 import { choiceLabel, RECRUIT_ROLE_CHOICES, SCRIM_LEVEL_CHOICES } from "../../config/searchChoices.js";
 
 type Reply = { content: string };
@@ -69,7 +70,7 @@ test("/scrim enregistre toujours Marvel Rivals, sans option jeu", async () => {
   assert.deepEqual(rows.map((r) => ({ ...r })), [{ game: SCRIM_GAME, level: "avance" }]);
   assert.equal(SCRIM_GAME, "marvel_rivals");
   assert.equal(replies.length, 1);
-  assert.equal(replies[0].content, `Recherche de scrim publiee : **${SCRIM_GAME_LABEL}** (Avancé).`);
+  assert.equal(replies[0].content, `Recherche de scrim publiée : **${SCRIM_GAME_LABEL}** (Avancé).`);
 });
 
 test("/scrim ignore une ancienne option jeu envoyee par un client en cache", async () => {
@@ -92,7 +93,7 @@ test("/scrim refuse d'ecrire quand le module scrims est desactive", async () => 
   const bdd = await getBddInstance();
   const rows = await bdd.raw<{ game: string }>("SELECT game FROM Scrim WHERE id_author = ?", [userId]);
   assert.equal(rows.length, 0);
-  assert.equal(replies[0].content, "Le module Scrims est desactive sur ce serveur.");
+  assert.equal(replies[0].content, "Le module Scrims est désactivé sur ce serveur.");
 });
 
 test("/scrim niveau et /recrute role sont des choix fermes", () => {
@@ -125,12 +126,88 @@ test("/recrute enregistre la valeur et affiche le libelle ; refuse un role hors 
   const bdd = await getBddInstance();
   const rows = await bdd.raw<{ role: string }>("SELECT role FROM Recrute WHERE id_author = ?", [userId]);
   assert.deepEqual(rows.map((r) => r.role), ["heal"]);
-  assert.equal(ok.replies[0].content, "Recherche publiee : **Heal**.");
+  assert.equal(ok.replies[0].content, "Recherche publiée : **Heal**.");
 
   const ko = fakeInteraction({ role: "n'importe quoi" }, userId);
   await recrute(client, ko.interaction, "910000000000000001");
   assert.equal((await bdd.raw("SELECT 1 FROM Recrute WHERE id_author = ?", [userId])).length, 1);
-  assert.match(ko.replies[0].content, /Role inconnu/);
+  assert.match(ko.replies[0].content, /Rôle inconnu/);
+});
+
+test("scrim_secondPostWithinTenMinutes_repliesCooldownWithoutWriting", async () => {
+  const userId = "900000000000000006";
+  await scrim(client, fakeInteraction({ niveau: "avance" }, userId).interaction, "910000000000000001");
+  const second = fakeInteraction({ niveau: "debutant" }, userId);
+
+  await scrim(client, second.interaction, "910000000000000001");
+
+  const bdd = await getBddInstance();
+  assert.equal((await bdd.raw("SELECT 1 FROM Scrim WHERE id_author = ?", [userId])).length, 1);
+  assert.equal(second.replies[0].content, "Une recherche toutes les 10 minutes : réessaie dans 10 minutes.");
+});
+
+test("recrute_secondPostWithinTenMinutesEnglishClient_repliesEnglishCooldown", async () => {
+  const userId = "900000000000000007";
+  await recrute(client, fakeInteraction({ role: "heal" }, userId).interaction, "910000000000000001");
+  const second = fakeInteraction({ role: "tank" }, userId);
+  (second.interaction as unknown as { locale: string }).locale = "en-US";
+
+  await recrute(client, second.interaction, "910000000000000001");
+
+  const bdd = await getBddInstance();
+  assert.equal((await bdd.raw("SELECT 1 FROM Recrute WHERE id_author = ?", [userId])).length, 1);
+  assert.equal(second.replies[0].content, "You can publish one search every 10 minutes: try again in 10 minutes.");
+});
+
+test("scrim_englishClient_successAndModuleRefusalInEnglish", async () => {
+  const userId = "900000000000000008";
+  const ok = fakeInteraction({ niveau: "avance" }, userId);
+  (ok.interaction as unknown as { locale: string }).locale = "en-US";
+
+  await scrim(client, ok.interaction, "910000000000000001");
+
+  assert.equal(ok.replies[0].content, `Scrim search posted: **${SCRIM_GAME_LABEL}** (Avancé).`);
+  const guildId = "910000000000000003";
+  await setModuleEnabled(guildId, "scrims", false);
+  const off = fakeInteraction({ niveau: "avance" }, "900000000000000009");
+  (off.interaction as unknown as { locale: string }).locale = "en-GB";
+  await scrim(client, off.interaction, guildId);
+  assert.equal(off.replies[0].content, SCRIM_TEXTS.en.moduleDisabled);
+});
+
+test("recrute_englishClient_successAndUnknownRoleInEnglish", async () => {
+  const userId = "900000000000000010";
+  const ok = fakeInteraction({ role: "heal" }, userId);
+  (ok.interaction as unknown as { locale: string }).locale = "en-US";
+
+  await recrute(client, ok.interaction, "910000000000000001");
+
+  assert.equal(ok.replies[0].content, "Search posted: **Heal**.");
+  const ko = fakeInteraction({ role: "n'importe quoi" }, "900000000000000011");
+  (ko.interaction as unknown as { locale: string }).locale = "en-US";
+  await recrute(client, ko.interaction, "910000000000000001");
+  assert.equal(ko.replies[0].content, RECRUTE_TEXTS.en.unknownRole);
+});
+
+test("searchTexts_everyKey_differsBetweenLanguages", () => {
+  for (const key of ["unknownLevel", "moduleDisabled", "failed"] as const) assert.notEqual(SCRIM_TEXTS.fr[key], SCRIM_TEXTS.en[key]);
+  for (const key of ["unknownRole", "moduleDisabled", "failed"] as const) assert.notEqual(RECRUTE_TEXTS.fr[key], RECRUTE_TEXTS.en[key]);
+});
+
+test("scrimAndRecrute_bddRestoring_rethrownForMainWithoutReply", async () => {
+  await resetBddInstance();
+  setBddRestoring(true);
+  const s = fakeInteraction({ niveau: "avance" }, "900000000000000012");
+  const r = fakeInteraction({ role: "heal" }, "900000000000000012");
+  try {
+    await assert.rejects(scrim(client, s.interaction, null), (error: unknown) => isBddRestoringError(error));
+    await assert.rejects(recrute(client, r.interaction, null), (error: unknown) => isBddRestoringError(error));
+  } finally {
+    setBddRestoring(false);
+  }
+
+  assert.deepEqual(s.replies, []);
+  assert.deepEqual(r.replies, []);
 });
 
 test.after(async () => {

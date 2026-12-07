@@ -117,3 +117,12 @@ test.after(() => {
   }
   _resetProcessGuards();
 });
+
+test("reportError_restoreInProgress_staysSilent", async () => {
+  _resetProcessGuards();
+  const { client, sentLogs } = fakeClient();
+
+  await reportError(client, "messageCreate", new Error("database restore in progress"));
+
+  assert.deepEqual(sentLogs, []);
+});
