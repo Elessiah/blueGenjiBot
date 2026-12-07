@@ -266,47 +266,24 @@ test("checkPqRecipients_missingFile_statusFileNameOnly", skipNoBash, () => {
   assert.match(result.stderr, /clé de chiffrement absente \([^()]*\/bluegenji-pq-/);
 });
 
-test("statusText_absolutePathInParentheses_keepsLastElement", skipNoBash, () => {
-  const actual = runStatusText("dossier des images introuvable (/home/u/apps/appbluegenji/public/uploads)");
+/** `status_text` : entrée, texte attendu dans le statut (relayé jusqu'à Discord). */
+const STATUS_TEXT_CASES: ReadonlyArray<readonly [name: string, input: string, expected: string]> = [
+  ["statusText_absolutePathInParentheses_keepsLastElement", "dossier des images introuvable (/home/u/apps/appbluegenji/public/uploads)", "dossier des images introuvable (uploads)"],
+  ["statusText_absolutePathAfterSpace_keepsLastElement", "UPLOADS_DIR non renseigné dans /home/u/bot/scripts/backup-onedrive.env", "UPLOADS_DIR non renseigné dans backup-onedrive.env"],
+  ["statusText_trailingSlash_keepsLastDirectoryName", "clé de chiffrement absente (/home/u/scripts/)", "clé de chiffrement absente (scripts)"],
+  ["statusText_absolutePathAfterEquals_keepsLastElement", "réglage BACKUP_CONFIG=/home/u/bot/scripts/backup-onedrive.env illisible", "réglage BACKUP_CONFIG=backup-onedrive.env illisible"],
+  ["statusText_absolutePathsInQuotes_keepLastElement", `chemins '/home/u/a/base.sqlite' et "/home/u/c/my.cnf"`, "chemins 'base.sqlite' et my.cnf"],
+  ["statusText_relativePathAndRemote_unchanged", "voir doc/backup-onedrive.md vers distant:BlueGenji/backups", "voir doc/backup-onedrive.md vers distant:BlueGenji/backups"],
+  ["statusText_quotesBackslashControlChars_removedNewlineBecomesSpace", 'a"b\\c\td\ne', "abc d e"],
+];
 
-  assert.equal(actual, "dossier des images introuvable (uploads)");
-});
+for (const [name, input, expected] of STATUS_TEXT_CASES) {
+  test(name, skipNoBash, () => {
+    const actual = runStatusText(input);
 
-test("statusText_absolutePathAfterSpace_keepsLastElement", skipNoBash, () => {
-  const actual = runStatusText("UPLOADS_DIR non renseigné dans /home/u/bot/scripts/backup-onedrive.env");
-
-  assert.equal(actual, "UPLOADS_DIR non renseigné dans backup-onedrive.env");
-});
-
-test("statusText_trailingSlash_keepsLastDirectoryName", skipNoBash, () => {
-  const actual = runStatusText("clé de chiffrement absente (/home/u/scripts/)");
-
-  assert.equal(actual, "clé de chiffrement absente (scripts)");
-});
-
-test("statusText_absolutePathAfterEquals_keepsLastElement", skipNoBash, () => {
-  const actual = runStatusText("réglage BACKUP_CONFIG=/home/u/bot/scripts/backup-onedrive.env illisible");
-
-  assert.equal(actual, "réglage BACKUP_CONFIG=backup-onedrive.env illisible");
-});
-
-test("statusText_absolutePathsInQuotes_keepLastElement", skipNoBash, () => {
-  const actual = runStatusText(`chemins '/home/u/a/base.sqlite' et "/home/u/c/my.cnf"`);
-
-  assert.equal(actual, "chemins 'base.sqlite' et my.cnf");
-});
-
-test("statusText_relativePathAndRemote_unchanged", skipNoBash, () => {
-  const actual = runStatusText("voir doc/backup-onedrive.md vers distant:BlueGenji/backups");
-
-  assert.equal(actual, "voir doc/backup-onedrive.md vers distant:BlueGenji/backups");
-});
-
-test("statusText_quotesBackslashControlChars_removedNewlineBecomesSpace", skipNoBash, () => {
-  const actual = runStatusText('a"b\\c\td\ne');
-
-  assert.equal(actual, "abc d e");
-});
+    assert.equal(actual, expected);
+  });
+}
 
 test("checkPqRecipients_missingFile_refused", skipNoBash, () => {
   const result = runPqSection("v1.4.0", null);
