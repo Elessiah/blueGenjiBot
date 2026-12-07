@@ -53,7 +53,7 @@ Pour tout le monde :
 - `/show-server-invite`
 
 Admins du serveur :
-- `/ban-list` (liste de tout le réseau, voir plus bas)
+- `/ban-list` (liste de tout le réseau, staff BlueGenji seulement, voir plus bas)
 - `/assign-channel channel:<channel> service:<service> region-filter:<region> [rank-min] [rank-max]`
 - `/edit-channel-filter-region channel:<channel> region:<region>`
 - `/edit-channel-filter-rank channel:<channel> rank-min:<rank> rank-max:<rank>`
@@ -72,8 +72,8 @@ Modération (serveurs de 50+ membres) :
 
 Publiques :
 - `/ping` : vérifie la latence du bot.
-- `/scrim <niveau>` : publie une recherche de scrim, **Marvel Rivals uniquement** — niveau choisi dans une liste (Débutant, Intermédiaire, Avancé).
-- `/recrute <role>` : publie une recherche de joueurs ou staff, **Marvel Rivals uniquement** — rôle choisi dans une liste (Tank, DPS, Heal, Coach, Manager).
+- `/scrim <niveau>` : publie une recherche de scrim, **Marvel Rivals uniquement** — niveau choisi dans une liste (Débutant, Intermédiaire, Avancé). Une recherche toutes les 10 minutes par personne.
+- `/recrute <role>` : publie une recherche de joueurs ou staff, **Marvel Rivals uniquement** — rôle choisi dans une liste (Tank, DPS, Heal, Coach, Manager). Une recherche toutes les 10 minutes par personne.
 - `/stats` : affiche **votre propre** activité récente (réponse visible de vous seul) : messages partenaires des 7 derniers jours, scrims et recherches des 30 derniers jours. On ne consulte pas l'activité d'un autre joueur.
 - `/stats-site` : affiche la fréquentation du site BlueGenji (visites totales, et visiteurs uniques des 25 derniers mois).
 - `/tournoi` : publie dans le salon les liens du tournoi BlueGenji : règlement en français et en anglais, et formulaire pour candidater comme caster.
@@ -104,7 +104,7 @@ Staff des tournois du site (serveurs BlueGenji uniquement, droit vérifié par l
 - Configuration d'un serveur : effacée quand le bot le quitte — y compris s'il l'a quitté pendant un arrêt du bot, au démarrage suivant. De même pour un salon relayé supprimé : il est retiré de la base, au démarrage suivant s'il a été supprimé pendant un arrêt.
 
 ## `/ban-list` et exclusions du réseau
-Une exclusion s'applique à **tout le réseau** : c'est une modération communautaire, prononcée par les administrateurs des serveurs de 50 membres et plus. `/ban-list` montre donc à l'administrateur de tout serveur partenaire la liste complète des exclusions du réseau (joueur exclu, modérateur, motif, date), pour qu'il sache qui ne peut plus publier par le bot et pourquoi. Un joueur exclu qui tente de publier reçoit en message privé un avis bilingue (français puis anglais) suivi du motif (abrégé s'il est très long), au plus une fois par jour — un nouvel avis remplace le précédent, effacé d'abord quand Discord le permet ; le bot garde l'identifiant de ce message et l'heure de son dernier essai d'envoi, et supprime l'avis à la levée de l'exclusion. Si Discord est injoignable pour un effacement, le bot met en file les identifiants du joueur et du message, avec l'heure de mise en file, et réessaie lors de son ménage (chaque nuit, au redémarrage ou après une restauration), 30 jours au plus, même après la levée ; un effacement que Discord refuse pour de bon (conversation ou accès fermé) n'est plus réessayé une fois le refus noté, et cet avis reste dans les messages privés du joueur. Si même ces identifiants ne peuvent être gardés, aucun nouvel avis ne part ce jour-là et l'ancien reste. Si la base du bot est indisponible juste après l'envoi, ou que la réponse de Discord se perd, un avis peut aussi rester sans que son identifiant soit gardé ; de même pour un avis envoyé depuis la sauvegarde d'où vient une base restaurée.
+Une exclusion s'applique à **tout le réseau** : c'est une modération communautaire, prononcée par les administrateurs des serveurs de 50 membres et plus. `/ban-list` montre la liste complète des exclusions du réseau (joueur exclu, modérateur, motif, date) au seul staff BlueGenji : le titulaire du bot et la présidence de l'association, et les administrateurs (ou titulaires du rôle admin du bot) des serveurs BlueGenji, quand ils la lancent depuis ces serveurs. Les administrateurs des serveurs partenaires prononcent et lèvent toujours les exclusions (`/unban` prend l'identifiant Discord du joueur), mais ne lisent plus la liste. Un joueur exclu qui tente de publier reçoit en message privé un avis bilingue (français puis anglais) suivi du motif (abrégé s'il est très long), au plus une fois par jour — un nouvel avis remplace le précédent, effacé d'abord quand Discord le permet ; le bot garde l'identifiant de ce message et l'heure de son dernier essai d'envoi, et supprime l'avis à la levée de l'exclusion. Si Discord est injoignable pour un effacement, le bot met en file les identifiants du joueur et du message, avec l'heure de mise en file, et réessaie lors de son ménage (chaque nuit, au redémarrage ou après une restauration), 30 jours au plus, même après la levée ; un effacement que Discord refuse pour de bon (conversation ou accès fermé) n'est plus réessayé une fois le refus noté, et cet avis reste dans les messages privés du joueur. Si même ces identifiants ne peuvent être gardés, aucun nouvel avis ne part ce jour-là et l'ancien reste. Si la base du bot est indisponible juste après l'envoi, ou que la réponse de Discord se perd, un avis peut aussi rester sans que son identifiant soit gardé ; de même pour un avis envoyé depuis la sauvegarde d'où vient une base restaurée.
 
 ## Support
 Besoin d'aide, une suggestion ou un problème ?
