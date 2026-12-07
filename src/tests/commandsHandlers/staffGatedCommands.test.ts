@@ -25,6 +25,12 @@ import { loadAdhesionFiles } from "../../commandsHandlers/adhesions/loadAdhesion
 import { banlist, BANLIST_REFUSAL, BANLIST_UNAVAILABLE, canReadBanList } from "../../commandsHandlers/ban/banlist.js";
 import { resetStaffGateLogForTests, STAFF_ONLY_REFUSAL } from "../../check/requireStaff.js";
 import { ADHESION_PERIMEE_MESSAGE_MAX, fillBlueCommands } from "../../config/fillBlueCommands.js";
+import { reserveStaffDm, STAFF_DM_LIMIT } from "../../check/staffDmQuota.js";
+
+/** Épuise le quota des messages privés du staff de `authorId`. */
+function exhaustStaffDmQuota(authorId: string): void {
+  for (let i = 0; i < STAFF_DM_LIMIT; i++) reserveStaffDm(authorId);
+}
 
 type Sent = { content?: string };
 
@@ -48,6 +54,8 @@ type Options = {
   dmFails?: boolean;
   /** Descriptions des embeds envoyés en réponse. */
   embeds?: string[];
+  /** Valeurs des options texte, par nom. */
+  strings?: Record<string, string>;
 };
 
 /**
@@ -90,7 +98,7 @@ function fakeInteraction(replies: string[], dms: string[], opts: Options = {}): 
     options: {
       getUser: () => target,
       getMember: () => ({ user: target }),
-      getString: () => null,
+      getString: (name: string) => opts.strings?.[name] ?? null,
       getInteger: () => opts.integer ?? null,
       getAttachment: () => null,
     },
@@ -364,4 +372,31 @@ test("banlist_databaseClosed_repliesUnavailable", async () => {
   await banlist(fakeClient([]), fakeInteraction(replies, [], { authorId: "owner-1", locale: "en-US" }));
 
   assert.deepEqual(replies, [BANLIST_UNAVAILABLE.en]);
+});
+
+test("adhesionValide_customTextOverQuota_refusedAndNoDm", async () => {
+  exhaustStaffDmQuota("owner-1");
+  const replies: string[] = [];
+  const dms: string[] = [];
+
+  await adhesionValide(fakeClient([]), fakeInteraction(replies, dms, {
+    authorId: "owner-1", locale: "en-US",
+    strings: { "date-peremption": "31/12/2027", "message-valide": "Texte libre" },
+  }));
+
+  assert.deepEqual(dms, []);
+  assert.match(replies[0], /^Limit of 10 messages per hour reached/);
+});
+
+test("adhesionValide_defaultText_notSubjectToQuota", async () => {
+  exhaustStaffDmQuota("owner-1");
+  const replies: string[] = [];
+  const dms: string[] = [];
+
+  await adhesionValide(fakeClient([]), fakeInteraction(replies, dms, {
+    authorId: "owner-1",
+    strings: { "date-peremption": "31/12/2027" },
+  }));
+
+  assert.equal(dms.length, 1);
 });

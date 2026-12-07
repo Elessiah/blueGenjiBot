@@ -29,6 +29,54 @@ export const REMINDERS_UNAVAILABLE_TEXT: Record<Lang, string> = {
     en: "The bot's database is unavailable: please try again in a few minutes.",
 };
 
+/** Textes de la liste paginée, dans les deux langues du bot. */
+export const REMINDER_LIST_TEXTS: Record<Lang, {
+    title: string;
+    empty: string;
+    noMessage: string;
+    member: string;
+    role: string;
+    channel: string;
+    cadence: string;
+    next: string;
+    noTarget: string;
+    close: string;
+    unlimited: (days: number) => string;
+    expiry: (remaining: number) => string;
+    footer: (page: number, total: number, count: number) => string;
+}> = {
+    fr: {
+        title: "Rappels Programmés",
+        empty: "Aucun rappel programmé.",
+        noMessage: "_(sans message)_",
+        member: "Utilisateur à envoyer :",
+        role: "Role à envoyer :",
+        channel: "Salon à envoyer :",
+        cadence: "Cadence :",
+        next: "Prochain envoi :",
+        noTarget: "⚠️ **Aucune cible** — le rappel part à son auteur.",
+        close: "Fermer",
+        unlimited: (days) => `Tous les **${days}j**, sans fin`,
+        expiry: (n) => "Péremption — **" + (n === 1 ? "1 envoi restant" : n + " envois restants") + "**",
+        footer: (page, total, count) => `Page ${page}/${total} • ${count} rappel(s)`,
+    },
+    en: {
+        title: "Scheduled reminders",
+        empty: "No reminder scheduled.",
+        noMessage: "_(no message)_",
+        member: "Member to send to:",
+        role: "Role to send to:",
+        channel: "Channel to send to:",
+        cadence: "Cadence:",
+        next: "Next send:",
+        noTarget: "⚠️ **No target** — the reminder goes to its author.",
+        close: "Close",
+        unlimited: (days) => `Every **${days}d**, no end`,
+        expiry: (n) => "Expiry — **" + (n === 1 ? "1 send left" : n + " sends left") + "**",
+        footer: (page, total, count) => `Page ${page}/${total} • ${count} reminder(s)`,
+    },
+};
+
 /**
  * Formate une cible pour l'embed, à partir de son **identifiant brut**.
  *
@@ -66,12 +114,12 @@ function ts(d: Date): number {
  * adhesion` réclame un identifiant que seule cette commande donne, ils étaient
  * aussi **impossibles à annuler**. On les montre donc, en disant ce qu'ils sont.
  */
-function formatCadence(ai: adhesionIntervalIds): string {
+function formatCadence(ai: adhesionIntervalIds, lang: Lang = "fr"): string {
+    const texts = REMINDER_LIST_TEXTS[lang];
     if (ai.iteration === ITERATION_UNLIMITED) {
-        return `Tous les **${ai.interval_days}j**, sans fin`;
+        return texts.unlimited(ai.interval_days);
     }
-    const envois = ai.iteration === 1 ? "1 envoi restant" : `${ai.iteration} envois restants`;
-    return `Péremption — **${envois}**`;
+    return texts.expiry(ai.iteration);
 }
 
 /**
@@ -86,16 +134,18 @@ function formatCadence(ai: adhesionIntervalIds): string {
  * @param items Liste complète des rappels à paginer.
  * @param page Index de page demandé (base 0).
  * @param pageSize Nombre d'éléments à afficher par page.
+ * @param lang Langue du lecteur (`langOf(interaction.locale)`).
  * @returns Objet de pagination contenant `embed`, `page` et `totalPages`, avec page bornée sur l'intervalle valide.
  */
-function buildEmbedPage(items: adhesionIntervalIds[], page: number, pageSize: number) {
+function buildEmbedPage(items: adhesionIntervalIds[], page: number, pageSize: number, lang: Lang = "fr") {
+    const texts = REMINDER_LIST_TEXTS[lang];
     const totalPages: number = Math.max(1, Math.ceil(items.length / pageSize));
     const p: number = Math.min(Math.max(page, 0), totalPages - 1);
     const slice: adhesionIntervalIds[] = items.slice(p * pageSize, p * pageSize + pageSize);
 
     const desc: string =
         slice.length === 0
-            ? "Aucun rappel programmé."
+            ? texts.empty
             : slice
                 .map((ai: adhesionIntervalIds): string => {
                     const when: number = ts(new Date(ai.nextTransmission));
@@ -104,28 +154,28 @@ function buildEmbedPage(items: adhesionIntervalIds[], page: number, pageSize: nu
                     // base de production en était un. Le dire vaut mieux que
                     // laisser un titre vide, qui se lit comme un bug d'affichage.
                     let msg = rawMsg;
-                    if (rawMsg.length === 0) msg = "_(sans message)_";
+                    if (rawMsg.length === 0) msg = texts.noMessage;
                     else if (rawMsg.length > 60) msg = rawMsg.slice(0, 57) + "...";
                     const sansCible =
                         ai.member_id === null && ai.role_id === null && ai.channel_id === null;
 
                     return [
                         `N°**#${ai.id}** — ${msg}`,
-                        `• Utilisateur à envoyer : ${formatTarget(ai.member_id, "@")}`,
-                        `• Role à envoyer : ${formatTarget(ai.role_id, "@&")}`,
-                        `• Salon à envoyer : ${formatTarget(ai.channel_id, "#")}`,
-                        `• Cadence : ${formatCadence(ai)}`,
-                        `• Prochain envoi: <t:${when}:F> (**<t:${when}:R>**)`,
-                        ...(sansCible ? ["⚠️ **Aucune cible** — le rappel part à son auteur."] : []),
+                        `• ${texts.member} ${formatTarget(ai.member_id, "@")}`,
+                        `• ${texts.role} ${formatTarget(ai.role_id, "@&")}`,
+                        `• ${texts.channel} ${formatTarget(ai.channel_id, "#")}`,
+                        `• ${texts.cadence} ${formatCadence(ai, lang)}`,
+                        `• ${texts.next} <t:${when}:F> (**<t:${when}:R>**)`,
+                        ...(sansCible ? [texts.noTarget] : []),
                     ].join("\n");
                 })
                 .join("\n\n");
 
     return {
         embed: new EmbedBuilder()
-            .setTitle("Rappels Programmés")
+            .setTitle(texts.title)
             .setDescription(desc)
-            .setFooter({ text: `Page ${p + 1}/${totalPages} • ${items.length} rappel(s)` }),
+            .setFooter({ text: texts.footer(p + 1, totalPages, items.length) }),
         page: p,
         totalPages,
     };
@@ -144,6 +194,7 @@ async function sendInteractiveMsg(
 ): Promise<void> {
     const pageSize = 5;
     let page: number = 0;
+    const lang = langOf(interaction.locale);
 
     const mkRow = (p: number, total: number) =>
         new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -159,11 +210,11 @@ async function sendInteractiveMsg(
                 .setDisabled(p >= total - 1),
             new ButtonBuilder()
                 .setCustomId("ai_close")
-                .setLabel("Fermer")
+                .setLabel(REMINDER_LIST_TEXTS[lang].close)
                 .setStyle(ButtonStyle.Danger)
         );
 
-    const first = buildEmbedPage(items, page, pageSize);
+    const first = buildEmbedPage(items, page, pageSize, lang);
     const response = await interaction.reply({
         embeds: [first.embed],
         components: [mkRow(first.page, first.totalPages)],
@@ -193,7 +244,7 @@ async function sendInteractiveMsg(
         if (i.customId === "ai_prev") page--;
         if (i.customId === "ai_next") page++;
 
-        const built = buildEmbedPage(items, page, pageSize);
+        const built = buildEmbedPage(items, page, pageSize, lang);
         page = built.page;
 
         await i.update({
@@ -205,7 +256,7 @@ async function sendInteractiveMsg(
     collector.on("end", async () => {
         // désactive les boutons à la fin
         try {
-            const built = buildEmbedPage(items, page, pageSize);
+            const built = buildEmbedPage(items, page, pageSize, lang);
             await interaction.editReply({
                 embeds: [built.embed],
                 components: [mkRow(0, 1).setComponents()], // vide = plus de boutons

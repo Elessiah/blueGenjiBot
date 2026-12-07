@@ -10,23 +10,22 @@
  * Reservee au staff (`requireStaff`, comme `/adhesion-valide`) : ouverte a
  * tous, elle laissait n'importe quel membre faire ecrire au nom du bot un
  * texte libre a n'importe qui (hameconnage). Meme autorise, un auteur est
- * borne a {@link ADHESION_EXPIRED_DM_LIMIT} messages par heure : un message
- * non remis (messages prives fermes, erreur Discord) rend son usage.
+ * borne par le quota partage des messages prives du staff
+ * (`check/staffDmQuota.ts`) : {@link ADHESION_EXPIRED_DM_LIMIT} messages
+ * remis par heure (un message non remis rend son usage) et un plafond
+ * d'essais qui, lui, ne se rend pas.
  */
 
 import { safeUser } from "../../safe/safeUser.js";
 import { safeReply } from "../../safe/safeReply.js";
 import { ADHESION_EXPIRED_DM } from "../../notifications/dmLanguage.js";
 import { requireStaff } from "../../check/requireStaff.js";
-import { createRateLimiter, type RateLimiter } from "../../check/rateLimit.js";
+import { reserveStaffDm, STAFF_DM_LIMIT, STAFF_DM_QUOTA_TEXTS } from "../../check/staffDmQuota.js";
 import { langOf, type Lang } from "../../tournament/staffMessageView.js";
 import type { ChatInputCommandInteraction, Client } from "discord.js";
 
-/** Messages privés qu'un même auteur peut faire partir par heure. */
-export const ADHESION_EXPIRED_DM_LIMIT = 10;
-
-/** Quota de la commande, par auteur. */
-const dmQuota: RateLimiter = createRateLimiter(ADHESION_EXPIRED_DM_LIMIT, 60 * 60 * 1000);
+/** Messages privés remis qu'un même auteur peut faire partir par heure. */
+export const ADHESION_EXPIRED_DM_LIMIT = STAFF_DM_LIMIT;
 
 /** Réponses de la commande, dans les deux langues du bot. */
 export const ADHESION_PERIMEE_TEXTS: Record<Lang, {
@@ -39,13 +38,13 @@ export const ADHESION_PERIMEE_TEXTS: Record<Lang, {
         noUser: "Utilisateur non trouvé dans les options !",
         sent: (mention) => `Message d'adhésion périmée envoyé à ${mention} !`,
         failed: "Erreur lors de l'envoi du message à l'utilisateur.",
-        quota: (minutes) => `Limite de ${ADHESION_EXPIRED_DM_LIMIT} messages par heure atteinte : réessaie dans ${minutes} min.`,
+        quota: STAFF_DM_QUOTA_TEXTS.fr.sent,
     },
     en: {
         noUser: "User not found in the options!",
         sent: (mention) => `Expired membership message sent to ${mention}!`,
         failed: "Error while sending the message to the user.",
-        quota: (minutes) => `Limit of ${ADHESION_EXPIRED_DM_LIMIT} messages per hour reached: try again in ${minutes} min.`,
+        quota: STAFF_DM_QUOTA_TEXTS.en.sent,
     },
 };
 
@@ -67,10 +66,9 @@ async function adhesionPerimee(client: Client,
         return;
     }
 
-    const takenAt = Date.now();
-    const quota = dmQuota.take(interaction.user.id, takenAt);
+    const quota = reserveStaffDm(interaction.user.id);
     if (!quota.allowed) {
-        await safeReply(interaction, texts.quota(Math.max(1, Math.ceil(quota.retryAfterMs / 60_000))), true);
+        await safeReply(interaction, quota.refusal(langOf(interaction.locale)), true);
         return;
     }
 
@@ -84,7 +82,7 @@ async function adhesionPerimee(client: Client,
     if (sent) {
         await safeReply(interaction, texts.sent(user.toString()), true);
     } else {
-        dmQuota.refund(interaction.user.id, takenAt);
+        quota.release();
         await safeReply(interaction, texts.failed, true);
     }
 }

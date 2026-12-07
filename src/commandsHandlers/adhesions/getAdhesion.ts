@@ -8,6 +8,8 @@ import {nextTransmissionAfter} from "../../adhesion/nextTransmission.js";
 import {collectRecipients, isEveryoneRole, MAX_ADHESION_DMS, readAdhesionRoleMembers} from "../../adhesion/adhesionRecipients.js";
 import {logAdhesionError} from "../../adhesion/adhesionLog.js";
 import {EVERYONE_REFUSED_NOTICE, recipientCapNotice, roleUnreadableNotice} from "../../adhesion/adhesionNotices.js";
+import {reserveStaffDm} from "../../check/staffDmQuota.js";
+import {langOf} from "../../tournament/staffMessageView.js";
 
 /** Ajouté à un refus prononcé à la création d'un rappel. */
 const REMINDER_NOT_SAVED = " Aucun rappel n'a été enregistré.";
@@ -17,6 +19,11 @@ const CHANNEL_NOT_SERVED = " Rien n'est parti, pas même dans le salon demandé 
 
 /**
  * Récupère et envoie les fichiers d'adhésion configurés.
+ *
+ * Un texte d'accompagnement (`message`) envoyé par le staff en message privé
+ * à un membre ou à un rôle passe par le quota partagé des messages privés du
+ * staff (`check/staffDmQuota.ts`) : un envoi compte pour un, le nombre de
+ * destinataires d'un rôle restant borné par `MAX_ADHESION_DMS`.
  * @param client Client Discord utilisé pour les appels API.
  * @param interaction Interaction utilisateur en cours.
  */
@@ -55,11 +62,21 @@ async function getAdhesion(client: Client,
         if (check === REFUSED) return;
         roleMembers = check;
     }
+    // Sans permission, l'auteur ne reçoit que sa propre copie : pas de quota.
+    const quota = !memberPermMissing && message && (member !== null || role !== null)
+        ? reserveStaffDm(interaction.user.id)
+        : null;
+    if (quota && !quota.allowed) {
+        await safeFollowUp(interaction, quota.refusal(langOf(interaction.locale)), true, []);
+        return;
+    }
     const refusals: string[] = [];
     if (await sendAdhesion(client, message, {channel, member, role}, memberPermMissing, interaction.user, {refusals, roleMembers}))
         await safeFollowUp(interaction, "Envoi réussi !", true, []);
-    else
+    else {
+        quota?.release();
         await safeFollowUp(interaction, ["Echec de l'envoi !", ...refusals].join("\n"), true, []);
+    }
     if (intInterval > 0) {
         const nextTransmission: Date = nextTransmissionAfter(new Date(), intInterval);
         await setupIntervalAdhesion(

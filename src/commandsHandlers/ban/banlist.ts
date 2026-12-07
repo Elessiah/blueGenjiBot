@@ -170,8 +170,8 @@ async function describeBan(client: Client, logChannel: TextChannel | null, user:
     moderator = inlineCodeSafe(moderator, BANLIST_NAME_MAX);
     reason = inlineCodeSafe(reason, BANLIST_REASON_MAX) || "-";
     return lang === "en"
-        ? ` - \`${banned}\` banned by \`${moderator}\` for \`${reason}\` (${user.date}). Ban ID: ${user.id_user}\n`
-        : ` - \`${banned}\` exclu par \`${moderator}\` pour \`${reason}\` (${user.date}). ID d'exclusion : ${user.id_user}\n`;
+        ? ` - \`${banned}\` banned by \`${moderator}\` for \`${reason}\` (${user.date}). Discord ID: ${user.id_user}\n`
+        : ` - \`${banned}\` exclu par \`${moderator}\` pour \`${reason}\` (${user.date}). Identifiant Discord : ${user.id_user}\n`;
 }
 
-export {banlist};
+export {banlist, describeBan};

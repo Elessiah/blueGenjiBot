@@ -16,7 +16,8 @@ process.env.SERV_RIVALS = "700000000000000002";
 
 import { unban } from "../../commandsHandlers/ban/unban.js";
 import { checkBan, settleBanNotices } from "../../check/checkBan.js";
-import { closeBddInstance, getBddInstance } from "../../bdd/Bdd.js";
+import { closeBddInstance, getBddInstance, resetBddInstance, setBddRestoring } from "../../bdd/Bdd.js";
+import { UNBAN_TEXTS } from "../../commandsHandlers/ban/unban.js";
 import { bindGetiRelay } from "../../geti/getiRelay.js";
 
 /**
@@ -59,6 +60,7 @@ function unbanInteraction(client: Client, target: string, replies: string[] = []
     user: { id: OWNER },
     member: { id: OWNER },
     channel: {},
+    locale: "en-US",
     options: { getString: () => target },
   } as unknown as ChatInputCommandInteraction;
 }
@@ -256,4 +258,28 @@ test("unban_unknownTarget_noResync", async () => {
   }
 
   assert.equal(resyncs.count(), 0);
+});
+
+test("unban_frenchLocale_unknownIdReplyInFrench", async () => {
+  const client = fakeClient();
+  const replies: string[] = [];
+  const interaction = { ...unbanInteraction(client, "500000000000000098", replies), locale: "fr" } as unknown as ChatInputCommandInteraction;
+
+  await unban(client, interaction);
+
+  assert.deepEqual(replies, [UNBAN_TEXTS.fr.unknown]);
+});
+
+test("unban_whileRestoring_unavailableReplyAndNoThrow", async () => {
+  const client = fakeClient();
+  const replies: string[] = [];
+  await resetBddInstance();
+  setBddRestoring(true);
+  try {
+    assert.equal(await unban(client, unbanInteraction(client, "500000000000000097", replies)), true);
+  } finally {
+    setBddRestoring(false);
+  }
+
+  assert.deepEqual(replies, [UNBAN_TEXTS.en.unavailable]);
 });

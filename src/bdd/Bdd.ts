@@ -58,6 +58,27 @@ import type {
 let bdd: Bdd;
 
 /**
+ * Vrai pendant qu'une restauration remplace le fichier de la base : entre la
+ * fermeture de l'ancienne connexion et la copie terminée, `getBddInstance()`
+ * refuse de rouvrir. Sans ce verrou, une commande lancée à ce moment rouvrait
+ * le fichier à moitié copié (ou tronqué), y recréait un schéma vide et
+ * répondait « rien » (aucune exclusion, aucun rappel) — tout en gardant une
+ * connexion ouverte sous la copie en cours.
+ */
+let restoring = false;
+
+/** Message de l'erreur levée par `getBddInstance()` pendant une restauration. */
+const BDD_RESTORING_ERROR = 'database restore in progress';
+
+/**
+ * Pose ou lève le verrou de restauration (voir `restoring`).
+ * @param value `true` avant de fermer la base à remplacer, `false` une fois la copie finie.
+ */
+function setBddRestoring(value: boolean): void {
+  restoring = value;
+}
+
+/**
  * Étape du schéma : libellé de la ligne d'erreur, instruction SQL seule ou
  * fonction qui en enchaîne plusieurs, réglages de la ligne d'erreur.
  */
@@ -96,9 +117,15 @@ function resolveBddPath(): string {
  * `lsof` sur la production pour être tranchée.
  *
  * @returns Instance Bdd prête à être utilisée.
+ * @throws Pendant qu'une restauration remplace le fichier (`setBddRestoring`).
  */
 async function getBddInstance(): Promise<Bdd> {
   if (!bdd) {
+    if (restoring) {
+      // L'appelant traite l'erreur comme une base indisponible : mieux vaut
+      // « réessaie » qu'une réponse vide lue sur une base à moitié copiée.
+      throw new Error(BDD_RESTORING_ERROR);
+    }
     const configured = process.env.BDD_PATH?.trim();
     const absolute = resolveBddPath();
     if (!fs.existsSync(absolute)) {
@@ -1241,6 +1268,6 @@ class Bdd {
   }
 }
 
-export { Bdd, getBddInstance, closeBddInstance, resetBddInstance, resolveBddPath };
+export { Bdd, getBddInstance, closeBddInstance, resetBddInstance, resolveBddPath, setBddRestoring, BDD_RESTORING_ERROR };
 
 

@@ -14,6 +14,7 @@ process.env.OWNER_ID = "owner-1";
 process.env.INFO_SERV = "admin-channel-1";
 
 import { getAdhesion } from "../../commandsHandlers/adhesions/getAdhesion.js";
+import { reserveStaffDm, resetStaffDmQuotaForTests, STAFF_DM_LIMIT } from "../../check/staffDmQuota.js";
 import type { ChatInputCommandInteraction, Client } from "discord.js";
 
 const EVERYONE_NOTICE = "Envoi refusé : le rôle @​everyone ne peut pas être visé, " +
@@ -38,6 +39,8 @@ type Setup = {
   fetches?: number;
   /** Un salon est aussi demandé. */
   channel?: boolean;
+  /** Valeur de l'option `message`, ou absente. */
+  message?: string;
 };
 
 /**
@@ -76,7 +79,11 @@ function fakeInteraction(trace: string[], setup: Setup): ChatInputCommandInterac
     reply: record("reply"),
     followUp: record("followUp"),
     options: {
-      getString: (name: string) => (name === "interval" ? setup.interval ?? null : null),
+      getString: (name: string) => {
+        if (name === "interval") return setup.interval ?? null;
+        if (name === "message") return setup.message ?? null;
+        return null;
+      },
       getChannel: () => (setup.channel ? { name: "general", guild, send: record("channel:general") } : null),
       getMember: () => null,
       getRole: () => role,
@@ -166,4 +173,27 @@ test("rappel accepté : les membres lus pour le plafond servent à l'envoi, sans
   assert.equal(setup.fetches, 1);
   assert.equal(trace.filter((t) => t.startsWith("dm:u")).length, 3);
   assert.ok(trace.includes("followUp Envoi réussi !"));
+});
+
+test("getAdhesion_staffMessageToRoleOverQuota_refusedNoDm", async () => {
+  resetStaffDmQuotaForTests();
+  for (let i = 0; i < STAFF_DM_LIMIT; i++) reserveStaffDm("owner-1");
+  const trace: string[] = [];
+
+  await getAdhesion(quietClient, fakeInteraction(trace, { members: 2, message: "Texte libre" }));
+
+  assert.equal(trace.length, 2);
+  assert.match(trace[1], /^followUp Limite de 10 messages par heure atteinte/);
+  resetStaffDmQuotaForTests();
+});
+
+test("getAdhesion_staffWithoutMessage_notSubjectToQuota", async () => {
+  resetStaffDmQuotaForTests();
+  for (let i = 0; i < STAFF_DM_LIMIT; i++) reserveStaffDm("owner-1");
+  const trace: string[] = [];
+
+  await getAdhesion(quietClient, fakeInteraction(trace, { members: 2 }));
+
+  assert.equal(trace.filter((t) => t.startsWith("dm:u")).length, 2);
+  resetStaffDmQuotaForTests();
 });

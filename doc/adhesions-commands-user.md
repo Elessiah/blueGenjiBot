@@ -14,6 +14,8 @@ Les commandes de cette page sont disponibles uniquement sur les serveurs BlueGen
 ## Droits
 `/show-rappel-adhesion`, `/delete-rappel-adhesion`, `/adhesion-valide` et `/adhesion-perimee` sont reservees au staff: titulaire du bot, presidence, role admin du bot (`/set-bot-admin`) ou administrateur du serveur. Un membre sans ce droit recoit un refus, visible de lui seul, et rien n'est lu, envoye ni supprime. `/load-adhesion-files` reste reservee au titulaire et a la presidence.
 
+Quota des messages prives du staff: `/adhesion-perimee`, ainsi que `/adhesion-valide` avec `message-valide` ou `message-perimee` et `/get-adhesion` avec `message` vers un `membre` ou un `role`, font ecrire au bot un texte choisi par l'auteur. Ces envois partagent un quota par auteur: 10 envois remis et 20 essais par heure (un envoi vers un role compte pour un). Les textes par defaut et les envois dans un `channel` n'y sont pas soumis. Le quota vit en memoire (identifiant Discord de l'auteur et heure de ses envois de l'heure ecoulee) et repart de zero au redemarrage du bot.
+
 Par defaut, Discord n'affiche `/show-rappel-adhesion`, `/delete-rappel-adhesion` et `/adhesion-perimee` qu'aux administrateurs du serveur. Pour les ouvrir au role admin du bot: Parametres du serveur > Integrations > BlueGenji Bot, puis autoriser ce role sur chacune. Ce reglage ne remplace pas la verification du bot, qui refuse toujours un membre sans droit.
 
 ## 1) /get-adhesion
@@ -136,7 +138,7 @@ Options:
 
 Comportement:
 - Reservee au staff (voir « Droits »).
-- 10 messages par heure au plus pour un meme auteur: au-dela, le bot refuse et indique dans combien de minutes reessayer. Un message non remis (messages prives fermes, erreur Discord) ne compte pas.
+- Quota par auteur, partage avec les textes personnalises de `/adhesion-valide` et `/get-adhesion` (voir « Droits »): 10 messages remis par heure au plus; au-dela, le bot refuse et indique dans combien de minutes reessayer. Un message non remis (messages prives fermes, erreur Discord) ne compte pas dans ces 10, mais tout essai, remis ou non, compte dans une seconde limite de 20 essais par heure.
 - Envoi immediat en message prive.
 - Si `message` est vide, un message par defaut est utilise, bilingue (francais puis anglais) : le bot ne connait pas la langue du compte du site du membre.
 

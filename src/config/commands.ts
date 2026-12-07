@@ -319,7 +319,7 @@ const commands = {
         parameters: {
             description: "Lift a ban from the bot service (servers with 50+ members) (SERVER ADMIN / BOT ADMIN ROLE)",
             description_localizations: {
-                fr: "Lève une exclusion du service du bot (serveurs de 50 membres et plus) (ADMIN DU SERVEUR / RÔLE ADMIN DU BOT)",
+                fr: "Lève une exclusion du bot (serveurs de 50+ membres) (ADMIN DU SERVEUR / RÔLE ADMIN DU BOT)",
             },
             options: [
                 {

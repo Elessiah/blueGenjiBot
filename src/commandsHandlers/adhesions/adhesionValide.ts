@@ -5,6 +5,11 @@
  * eventuellement son attestation d'adhesion en piece jointe) et programmer le
  * rappel de peremption via `setupIntervalAdhesion` — une adhesion validee sans
  * date de peremption enregistree ne serait jamais relancee.
+ *
+ * Un texte personnalise (`message-valide` ou `message-perimee`) fait ecrire
+ * au nom du bot un texte libre : il passe par le quota partage des messages
+ * prives du staff (`check/staffDmQuota.ts`), comme `/adhesion-perimee`. Les
+ * textes par defaut n'y sont pas soumis (validation en serie d'une saison).
  */
 
 import { Attachment, AttachmentBuilder, ChatInputCommandInteraction, Client, GuildMember, MessageFlags } from "discord.js";
@@ -13,6 +18,8 @@ import { safeUser } from "../../safe/safeUser.js";
 import { ADHESION_EXPIRED_REMINDER_DM, ADHESION_VALID_DM } from "../../notifications/dmLanguage.js";
 import { setupIntervalAdhesion } from "../../adhesion/setupIntervalAdhesion.js";
 import { requireStaff } from "../../check/requireStaff.js";
+import { reserveStaffDm } from "../../check/staffDmQuota.js";
+import { langOf } from "../../tournament/staffMessageView.js";
 
 /**
  * @param client Client Discord.
@@ -33,10 +40,15 @@ async function adhesionValide(client: Client, interaction: ChatInputCommandInter
     const datePeremption = new Date(`${year}-${month}-${day}T00:00:00Z`);
     const adhesion: Attachment | null = interaction.options.getAttachment("adhesion");
     let messageValide: string | null = interaction.options.getString("message-valide");
+    let messagePerimee: string | null = interaction.options.getString("message-perimee");
+    const quota = messageValide || messagePerimee ? reserveStaffDm(interaction.user.id) : null;
+    if (quota && !quota.allowed) {
+        await safeReply(interaction, quota.refusal(langOf(interaction.locale)), true);
+        return;
+    }
     if (!messageValide) {
         messageValide = ADHESION_VALID_DM;
     }
-    let messagePerimee: string | null = interaction.options.getString("message-perimee");
     if (!messagePerimee) {
         messagePerimee = ADHESION_EXPIRED_REMINDER_DM;
     }
@@ -45,6 +57,7 @@ async function adhesionValide(client: Client, interaction: ChatInputCommandInter
     if (await safeUser(client, user.user, undefined, adhesion ? [new AttachmentBuilder(adhesion.url)] : undefined, messageValide)) {
         await interaction.followUp({ content: user.user.globalName + " a été prévenu avec succès !", flags: MessageFlags.Ephemeral });
     } else {
+        quota?.release();
         await interaction.followUp({ content: "Erreur lors de l'envoi du message à " + user.user.globalName + " ! Essaie de nouveau s'il te plait.", flags: MessageFlags.Ephemeral });
         return;
     }

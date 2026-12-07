@@ -64,7 +64,10 @@ export async function setTournamentLink(client: Client, interaction: ChatInputCo
         await safeReply(interaction, url === null
             ? `✅ ${label} : lien par défaut rétabli (<${shown}>).`
             : `✅ ${label} : nouveau lien enregistré (<${shown}>).`);
-        await sendLog(client, `/set-tournoi-lien: ${kind} ${url === null ? "rétabli par défaut" : "modifié"} par ${interaction.user.id}`);
+        // Staff anonyme sur Discord, nommé dans les journaux du serveur (pm2) seulement.
+        const change = url === null ? "rétabli par défaut" : "modifié";
+        console.log(`[set-tournoi-lien] ${kind} ${change} par ${interaction.user.id}`);
+        await sendLog(client, `/set-tournoi-lien: ${kind} ${change} par un membre du staff`);
     } catch (err) {
         await sendLog(client, `setTournamentLink handler error: ${(err as Error).message}`);
         await safeReply(interaction, "❌ Erreur inattendue, voir le journal du bot.");
