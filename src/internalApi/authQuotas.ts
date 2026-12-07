@@ -116,12 +116,13 @@ interface BulkWindowBudget { take(count: number, now: number): boolean }
  */
 function createBulkWindowBudget(capacity: number, windowMs: number): BulkWindowBudget {
   // Une date par place prise : au plus `max(capacity, count)`. Filtrées une à
-  // une, sans supposer l'ordre : une horloge qui recule ne fausse pas le compte.
+  // une, sans supposer l'ordre ; une date « à venir » (horloge reculée depuis)
+  // est oubliée, sans quoi la fenêtre resterait pleine aussi longtemps que le recul.
   let stamps: number[] = [];
   return {
     take(count, now) {
       if (count <= 0) { return true; }
-      stamps = stamps.filter((at) => at > now - windowMs);
+      stamps = stamps.filter((at) => at > now - windowMs && at <= now);
       if (stamps.length > 0 && stamps.length + count > capacity) { return false; }
       for (let i = 0; i < count; i++) { stamps.push(now); }
       return true;

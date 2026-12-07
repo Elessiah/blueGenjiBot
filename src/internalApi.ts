@@ -17,7 +17,7 @@ import express, { type Request, type Response, type NextFunction } from "express
 import type { Client } from "discord.js";
 import { getBddInstance } from "./bdd/Bdd.js";
 import { sendAlert, sendLog, sendLogConfirmed, type LogKind } from "./safe/sendLog.js";
-import { describeError, discordJsonCode, safeErrorDetail } from "./safe/errorGuards.js";
+import { describeError, safeErrorDetail } from "./safe/errorGuards.js";
 import { recordEvent, getBacklog, subscribe } from "./feed/feedBus.js";
 import { getSnapshotsBetween } from "./snapshots/dailySnapshot.js";
 import { listModules, isValidModule, setModuleEnabled, MODULE_KEYS, type ModuleKey } from "./modules/moduleGuard.js";
@@ -634,27 +634,41 @@ export function startInternalApi(client: Client) {
     // envoi refusé par le quota ne gonfle pas le signal « site revenu en arrière ».
     if (isLegacyLoginCode(code)) { warnLegacyLoginCode(); }
 
-    // Vrai une fois l'envoi lancé : un échec avant ne peut rien avoir écrit.
+    // Vrai une fois le message lui-même parti vers Discord : un échec avant
+    // (compte, ouverture du salon privé) ne peut rien avoir écrit.
     let sending = false;
+    // Vrai une fois le message remis : plus rien ne le dit raté.
+    let sent = false;
     try {
       const user = await client.users.fetch(discordId);
+      const dm = await user.createDM();
       // Langue du compte du site quand il existe ; sans elle (pas de compte,
       // site plus ancien qui ne l'envoie pas), un message bilingue. `purpose`
       // distingue un code de tag (certification, changement) d'une connexion.
       sending = true;
-      await user.send(loginCodeMessage(code, parseDmLocale(req.body?.locale), parseCodePurpose(req.body?.purpose)));
+      await dm.send(loginCodeMessage(code, parseDmLocale(req.body?.locale), parseCodePurpose(req.body?.purpose)));
+      sent = true;
       await recordEvent(client, 'auth', 'Code DM envoye a un joueur');
       res.json({ success: true });
     } catch (error) {
-      // Rien n'est parti — échec avant l'envoi, ou refus explicite de Discord
-      // (code JSON : messages privés fermés…) : la place du destinataire est
-      // rendue (le site efface lui aussi le défi). Un envoi coupé en route
-      // (délai, réseau, 5xx) a pu écrire le message : la place reste prise,
-      // sans quoi un même compte recevrait plus que les codes que la politique
-      // du bot annonce. Celle du quota global n'est jamais rendue : il compte
-      // les appels à Discord, et des envois ratés en boucle (messages privés
-      // fermés, identifiants inventés) usent le budget de requêtes invalides.
-      if (!sending || discordJsonCode(error) !== null) { slot.refund(); }
+      if (sent) {
+        // Message remis, échec d'après (journal du flux) : le joueur tient son
+        // code, la place reste prise et le site garde le défi.
+        if (!res.headersSent) { res.json({ success: true }); }
+        return;
+      }
+      // Rien n'est parti — échec avant le message (compte introuvable, salon
+      // privé pas ouvert) : la place du destinataire est rendue (le site efface
+      // lui aussi le défi). Une fois le message lancé, elle reste prise, même
+      // refusé avec un code JSON : discord.js réessaie un envoi expiré ou en
+      // `5xx`, et le refus lu peut être celui d'un nouvel essai alors que le
+      // premier a écrit — sans quoi un même compte recevrait plus que les codes
+      // que la politique du bot annonce (le site plafonne déjà chaque compte à
+      // moins : la place gardée d'un refus ne gêne personne). Celle du quota
+      // global n'est jamais rendue : il compte les appels à Discord, et des
+      // envois ratés en boucle (messages privés fermés, identifiants inventés)
+      // usent le budget de requêtes invalides.
+      if (!sending) { slot.refund(); }
       // Jamais l'identifiant Discord du joueur ni le code : le salon de logs est
       // un message Discord (« un joueur », RGPD_LOGS_AND_VISITS du site). Seul
       // le code d'erreur part, le texte de Discord pouvant citer la valeur reçue.

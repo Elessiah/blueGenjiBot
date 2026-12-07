@@ -67,6 +67,8 @@ const state = {
   unknownUsers: new Set<string>(),
   closedDms: new Set<string>(),
   abortedDms: new Set<string>(),
+  /** Destinataires dont l'ouverture du salon privé échoue (avant tout message). */
+  dmOpenFails: new Set<string>(),
   /** Membres des serveurs « maison » (notify/dm), par identifiant. */
   homeMembers: new Map<string, FakeMember>(),
   /** La recherche par pseudo ne répond jamais (expiration). */
@@ -90,7 +92,7 @@ function member(id: string, username: string): FakeMember {
     id,
     user: { username, discriminator: "0", bot: false },
     send: async (raw: string | { content: string }) => { const text = typeof raw === "string" ? raw : raw.content;
-      if (state.closedDms.has(id)) { throw new Error("Cannot send messages to this user"); }
+      if (state.closedDms.has(id)) { throw Object.assign(new Error("Cannot send messages to this user"), { code: 50007 }); }
       state.dms.push(`${id}: ${text}`);
       return { id: "dm" };
     },
@@ -136,13 +138,18 @@ const fakeClient = {
   users: {
     fetch: async (id: string) => {
       if (state.unknownUsers.has(id)) { throw new Error("Unknown User"); }
+      const send = async (raw: string | { content: string }) => { const text = typeof raw === "string" ? raw : raw.content;
+        if (state.closedDms.has(id)) { throw Object.assign(new Error("Cannot send messages to this user"), { code: 50007 }); }
+        if (state.abortedDms.has(id)) { throw Object.assign(new Error("This operation was aborted"), { name: "AbortError" }); }
+        state.dms.push(`${id}: ${text}`);
+        return { id: "dm" };
+      };
       return {
         id,
-        send: async (raw: string | { content: string }) => { const text = typeof raw === "string" ? raw : raw.content;
-          if (state.closedDms.has(id)) { throw Object.assign(new Error("Cannot send messages to this user"), { code: 50007 }); }
-          if (state.abortedDms.has(id)) { throw Object.assign(new Error("This operation was aborted"), { name: "AbortError" }); }
-          state.dms.push(`${id}: ${text}`);
-          return { id: "dm" };
+        send,
+        createDM: async () => {
+          if (state.dmOpenFails.has(id)) { throw Object.assign(new Error("This operation was aborted"), { name: "AbortError" }); }
+          return { send };
         },
       };
     },
@@ -208,6 +215,7 @@ test.beforeEach(() => {
   state.unknownUsers.clear();
   state.closedDms.clear();
   state.abortedDms.clear();
+  state.dmOpenFails.clear();
   state.homeMembers.clear();
   state.searchHangs = false;
   state.onSearch = () => {};
@@ -828,14 +836,29 @@ test("sendCode_legacySixDigit_warnsOnceWithoutCodeOrId", async (t) => {
   assert.ok(!lines[0].includes("042137") && !lines[0].includes("123456789012345678"));
 });
 
-test("sendCode_dmFails_refundsSlot", async () => {
-  // Rien n'est parti : la place est rendue, le quota compte ce qui part.
+test("sendCode_dmRefusedWithCode_keepsSlot", async () => {
+  // Message lancé puis refusé avec un code JSON : le refus peut suivre un
+  // premier essai qui a écrit (discord.js réessaie), la place reste prise.
   const body = { discordId: "123456789012345678", code: "7K3QX9MD" };
   state.closedDms.add(body.discordId);
   for (let i = 0; i < SEND_CODE_PER_ACCOUNT; i++) { await call("/internal/auth/send-code", { body }); }
   state.closedDms.delete(body.discordId);
   const res = await call("/internal/auth/send-code", { body });
+  assert.equal(res.status, 429);
+});
+
+test("sendCode_dmChannelOpenFails_refundsSlot", async () => {
+  // Échec à l'ouverture du salon privé : aucun message n'est parti, la place est rendue.
+  const body = { discordId: "123456789012345678", code: "7K3QX9MD" };
+  state.dmOpenFails.add(body.discordId);
+  for (let i = 0; i < SEND_CODE_PER_ACCOUNT; i++) {
+    const res = await call("/internal/auth/send-code", { body });
+    assert.equal(res.status, 500);
+  }
+  state.dmOpenFails.delete(body.discordId);
+  const res = await call("/internal/auth/send-code", { body });
   assert.equal(res.status, 200);
+  assert.equal(state.dms.length, 1);
 });
 
 test("sendCode_dmFails_globalPlaceNotRefunded", async () => {
@@ -988,7 +1011,7 @@ test("sendCode_discordErrorWithCode_logsCodeOnly", async () => {
 test("sendCode_errorWithoutCode_logsUnknownCode", async () => {
   state.abortedDms.add("123456789012345678");
   await call("/internal/auth/send-code", { body: { discordId: "123456789012345678", code: "111111" } });
-  assert.ok(state.logs.some((l) => l.startsWith("Failed to send auth code to a player: AbortError")), JSON.stringify(state.logs));
+  assert.ok(state.logs.includes("Failed to send auth code to a player: AbortError, code inconnu"), JSON.stringify(state.logs));
 });
 
 test("sendCode_sendAborted_keepsRecipientSlot", async () => {

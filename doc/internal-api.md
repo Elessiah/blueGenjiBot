@@ -68,11 +68,13 @@ Au démarrage et à chaque nouvelle session Discord, le bot relit l'historique d
   - Quota propre du bot : 150 codes par minute tous destinataires confondus,
     puis 10 codes par destinataire et par quart d'heure, au-delà **429**
     `TOO_MANY_CODE_REQUESTS` (en mémoire, rien n'est écrit ; le quota global
-    borne aussi le nombre de destinataires suivis). Un message privé qui
-    n'est sûrement pas parti — échec avant l'envoi, ou refus explicite de
-    Discord (code d'erreur JSON) — rend sa place **du destinataire** ; un envoi
-    coupé en route (délai, réseau, `5xx`), qui a pu écrire le message, la garde
-    (`DISCORD_DM_FAILED` dans les deux cas). Celle du quota global reste prise, car elle compte les appels à Discord
+    borne aussi le nombre de destinataires suivis). Un échec **avant** le
+    message lui-même (compte introuvable, salon privé pas ouvert) rend sa place
+    **du destinataire** ; une fois le message lancé, la place reste prise, même
+    refusé par Discord avec un code JSON — discord.js réessaie un envoi expiré
+    ou en `5xx`, et le refus lu peut suivre un premier essai qui a écrit
+    (`DISCORD_DM_FAILED` dans les deux cas). Un message remis reste un succès
+    (`200`) même si le journal qui suit échoue. Celle du quota global reste prise, car elle compte les appels à Discord
     (des échecs en boucle useraient le budget de requêtes invalides du bot).
     Le code à 6 chiffres n'est signalé que pour un envoi admis par le quota.
   - Envoie un DM Discord avec ce code, **rédigé par le bot**.

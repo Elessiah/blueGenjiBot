@@ -168,6 +168,13 @@ test("takeGatewayPartnerSearches_clockStepsBack_expiredPlacesStillFreed", () => 
   assert.equal(takeGatewayPartnerSearches(11, T0 + 59_000), true);
 });
 
+test("takeGatewayPartnerSearches_clockStepsBackFar_futurePlacesForgotten", () => {
+  // L'horloge recule de 10 minutes : les places datées « après » maintenant
+  // ne gardent pas la fenêtre pleine pendant tout le recul.
+  takeGatewayPartnerSearches(GATEWAY_PARTNER_SEARCHES_PER_MINUTE, T0);
+  assert.equal(takeGatewayPartnerSearches(1, T0 - 10 * 60 * 1000), true);
+});
+
 test("internalApiTokenCutsSite_blank_true", () => {
   assert.equal(internalApiTokenCutsSite("blank", "127.0.0.1"), true);
 });
