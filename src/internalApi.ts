@@ -17,7 +17,7 @@ import express, { type Request, type Response, type NextFunction } from "express
 import type { Client } from "discord.js";
 import { getBddInstance } from "./bdd/Bdd.js";
 import { sendAlert, sendLog, sendLogConfirmed, type LogKind } from "./safe/sendLog.js";
-import { describeError, safeErrorDetail } from "./safe/errorGuards.js";
+import { describeError, discordJsonCode, safeErrorDetail } from "./safe/errorGuards.js";
 import { recordEvent, getBacklog, subscribe } from "./feed/feedBus.js";
 import { getSnapshotsBetween } from "./snapshots/dailySnapshot.js";
 import { listModules, isValidModule, setModuleEnabled, MODULE_KEYS, type ModuleKey } from "./modules/moduleGuard.js";
@@ -30,6 +30,7 @@ import {
   sparklineFromBuckets,
   SPARKLINE_POINTS,
   createLineThrottle,
+  withSuppressed,
   resetProcessLogThrottle,
   logProcessError,
   internalErrorHandler,
@@ -39,12 +40,13 @@ import {
 } from "./internalApi/helpers.js";
 import { parseSiteVisitStats, saveSiteVisitStats } from "./siteVisits/siteVisits.js";
 import { parseDirectMessageRequest, parseRefereeAlert, refereeDmMessage as dmCopy } from "./notifications/notifications.js";
-import { loginCodeMessage, parseCodePurpose, parseDmLocale } from "./notifications/dmLanguage.js";
+import { isLegacyLoginCode, isLoginCode, loginCodeMessage, parseCodePurpose, parseDmLocale } from "./notifications/dmLanguage.js";
 import { deliverDirectMessages, alertLeadership, alertReferees, HomeGuildUnavailableError } from "./notifications/deliver.js";
-import { HandleResolutionTimeoutError, resolveDiscordHandle } from "./notifications/resolveHandle.js";
+import { HandleResolutionBusyError, HandleResolutionTimeoutError, resolveDiscordHandle } from "./notifications/resolveHandle.js";
 import { MESSAGE_RETENTION_DAYS } from "./privacy/retentionPeriods.js";
 import { formatNotify, parseNotify, sendOwnerDm } from "./internalApi/sancturai.js";
 import { registerVoiceRoutes } from "./voice/voiceRoutes.js";
+import { GATEWAY_SEARCH_BUDGET, MAX_HANDLE_LENGTH, takeResolveSlot, takeSendCodeSlot } from "./internalApi/authQuotas.js";
 import {
   announceLive,
   isLiveIssueFinal,
@@ -70,6 +72,25 @@ import {
 const MESSAGE_WINDOW_DAYS = MESSAGE_RETENTION_DAYS;
 const MESSAGE_WINDOW_SQL = `date >= datetime('now', '-${MESSAGE_WINDOW_DAYS} day')`;
 
+/** État d'`INTERNAL_API_TOKEN` : absent, défini mais vide (espaces seulement), ou sa valeur. */
+export type InternalApiTokenState = { state: "absent" } | { state: "blank" } | { state: "set"; value: string };
+
+/**
+ * Lit `INTERNAL_API_TOKEN` **une seule façon** pour toutes les routes, sans
+ * espaces autour, comme le site lit sa copie (`BOT_INTERNAL_TOKEN`) : un
+ * retour à la ligne collé dans le `.env` ne doit pas tout refuser. Une valeur
+ * faite d'espaces seulement n'est **pas** une absence : c'est une
+ * configuration ratée, refusée partout (503) — prise pour une absence, elle
+ * ouvrait l'API sans jeton sur la boucle locale.
+ * @returns L'état de la variable.
+ */
+export function internalApiToken(): InternalApiTokenState {
+  const raw = process.env.INTERNAL_API_TOKEN;
+  if (raw === undefined || raw === "") { return { state: "absent" }; }
+  const value = raw.trim();
+  return value === "" ? { state: "blank" } : { state: "set", value };
+}
+
 /**
  * Verifie le header `x-internal-token` avant de laisser passer une requete `/internal/*`.
  *
@@ -85,8 +106,12 @@ const MESSAGE_WINDOW_SQL = `date >= datetime('now', '-${MESSAGE_WINDOW_DAYS} day
  * @param next Passe la main a la route si le jeton correspond.
  */
 function authorize(req: Request, res: Response, next: NextFunction): void {
-  const expectedToken = process.env.INTERNAL_API_TOKEN;
-  if (!expectedToken) {
+  const token = internalApiToken();
+  if (token.state === "blank") {
+    res.status(503).json({ error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
+    return;
+  }
+  if (token.state === "absent") {
     if (!isLoopbackHost(process.env.INTERNAL_API_HOST)) {
       res.status(503).json({ error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
       return;
@@ -95,7 +120,7 @@ function authorize(req: Request, res: Response, next: NextFunction): void {
     return;
   }
 
-  if (!matchesToken(req.header("x-internal-token"), expectedToken)) {
+  if (!matchesToken(req.header("x-internal-token"), token.value)) {
     res.status(401).json({ error: "UNAUTHORIZED" });
     return;
   }
@@ -189,6 +214,72 @@ function queryInteger(value: unknown, fallback: number): number {
 const INTERNAL_ERROR_REPORT_COOLDOWN_MS = 10 * 60 * 1000;
 /** Étranglement des envois au salon de logs : routes (`catch`) et erreurs hors route. */
 const internalErrorReports = createLineThrottle(INTERNAL_ERROR_REPORT_COOLDOWN_MS);
+
+/**
+ * `?scope=discord` de `/internal/health`, lu sans dépendre de la casse, des
+ * espaces ni d'un paramètre répété (qui donne un tableau) : un appel mal formé
+ * ne retombe pas en silence sur la sonde complète, qui lit la base.
+ * @param scope Valeur brute de `req.query.scope`.
+ * @returns `true` pour la sonde du seul client Discord.
+ */
+export function isDiscordScope(scope: unknown): boolean {
+  const first = Array.isArray(scope) ? scope[0] : scope;
+  return typeof first === "string" && first.trim().toLowerCase() === "discord";
+}
+
+/** Longueur minimale attendue d'`INTERNAL_API_TOKEN`, celle que le site exige de sa copie. */
+export const INTERNAL_API_TOKEN_MIN_LENGTH = 64;
+
+/**
+ * Avertissement de démarrage sur la force d'`INTERNAL_API_TOKEN` (jamais sa
+ * valeur) : un jeton court se devine, et le bot n'a pas de verrouillage après
+ * des essais ratés. Ne bloque rien — le site audite déjà sa copie
+ * (`BOT_INTERNAL_TOKEN`) — mais se lit dans pm2.
+ * @param token Valeur brute de la variable.
+ * @param host Interface d'écoute (`INTERNAL_API_HOST`) : sans jeton, la boucle
+ *   locale laisse tout passer, une autre interface refuse tout.
+ * @returns La ligne à journaliser, ou `null` si le jeton est assez long. Une
+ *   absence est signalée (l'API est alors ouverte sur la boucle locale), une
+ *   valeur faite d'espaces seulement aussi : `authorize` la refuse partout.
+ */
+export function internalApiTokenWarning(token: string | undefined, host: string | undefined = undefined): string | null {
+  if (token !== undefined && token !== "" && token.trim() === "") {
+    return "INTERNAL_API_TOKEN : défini mais vide (espaces seulement), toutes les routes internes sont refusées (503).";
+  }
+  if (token === undefined || token === "") {
+    return isLoopbackHost(host)
+      ? "INTERNAL_API_TOKEN absent : API interne ouverte sans jeton sur la boucle locale (développement seulement ; en production, le définir)."
+      : "INTERNAL_API_TOKEN absent : interface non locale, toutes les routes internes sont refusées (503).";
+  }
+  const value = token.trim();
+  if (value.length >= INTERNAL_API_TOKEN_MIN_LENGTH) { return null; }
+  return `INTERNAL_API_TOKEN : ${value.length} caractères, ${INTERNAL_API_TOKEN_MIN_LENGTH} au moins attendus (openssl rand -hex 32).`;
+}
+
+/**
+ * `true` quand l'état du jeton refuse toutes les routes internes : valeur
+ * faite d'espaces seulement, ou absence sur une interface autre que la boucle
+ * locale. Le démarrage en fait une alerte au salon de logs.
+ * @param state État d'`INTERNAL_API_TOKEN` (`internalApiToken`).
+ * @param host Interface d'écoute (`INTERNAL_API_HOST`).
+ */
+export function internalApiTokenCutsSite(state: InternalApiTokenState["state"], host: string | undefined): boolean {
+  return state === "blank" || (state === "absent" && !isLoopbackHost(host));
+}
+
+/** Ligne pm2 d'un code à 6 chiffres reçu, au plus une par heure. */
+const legacyLoginCodeWarnings = createLineThrottle(60 * 60 * 1000);
+
+function warnLegacyLoginCode(): void {
+  const line = "/internal/auth/send-code : code à 6 chiffres reçu (ancienne forme, site à mettre à jour)";
+  const verdict = legacyLoginCodeWarnings.check(line);
+  if (verdict.emit) { console.warn(withSuppressed(line, verdict.suppressed)); }
+}
+
+/** Oublie la dernière ligne « code à 6 chiffres » (tests). */
+export function resetLegacyLoginCodeWarning(): void {
+  legacyLoginCodeWarnings.reset();
+}
 
 /**
  * Clé d'étranglement d'une ligne d'erreur : la ligne sans le statut HTTP final
@@ -344,7 +435,11 @@ export function startInternalApi(client: Client) {
     }
   }));
 
-  app.get("/internal/health", asyncRoute(async (_req: Request, res: Response) => {
+  // `?scope=discord` : le seul client Discord, sans la sonde SQLite. Le site
+  // l'appelle avant chaque demande anonyme de code de connexion ; une base
+  // occupée (sauvegarde, restauration) ne doit pas fermer la connexion alors
+  // qu'un message privé peut partir.
+  app.get("/internal/health", asyncRoute(async (req: Request, res: Response) => {
     const checks: Record<string, string | number> = {};
     let allOk = true;
     try {
@@ -353,10 +448,17 @@ export function startInternalApi(client: Client) {
       checks.latency = Math.max(0, Math.round(client.ws.ping));
       if ((checks.latency as number) > 1000) { allOk = false; }
     } catch { checks.discord = "error"; allOk = false; }
+    if (isDiscordScope(req.query.scope)) {
+      res.status(allOk ? 200 : 503).json({ status: allOk ? "healthy" : "unhealthy", checks });
+      return;
+    }
     try {
       const bdd = await getBddInstance();
       const probe = await bdd.get("Service", ["COUNT(*) AS total"], {}, { query: "1 = 1", values: [] }) as { total: number }[];
       checks.database = probe ? "ok" : "error";
+      // Une lecture qui ne lève pas mais ne rend rien (base fermée pendant une
+      // restauration) n'est pas une base saine.
+      if (!probe) { allOk = false; }
     } catch { checks.database = "error"; allOk = false; }
     res.status(allOk ? 200 : 503).json({ status: allOk ? "healthy" : "unhealthy", checks });
   }));
@@ -461,21 +563,36 @@ export function startInternalApi(client: Client) {
 
   app.post("/internal/auth/resolve", asyncRoute(async (req: Request, res: Response) => {
     const handle = String(req.body?.handle || "").trim();
-    if (!handle) {
+    // Un pseudo démesuré dépasserait la taille d'une requête de membres admise
+    // par la passerelle Discord, qui couperait la session du bot.
+    if (!handle || handle.length > MAX_HANDLE_LENGTH) {
       res.status(400).json({ error: "INVALID_PAYLOAD" });
+      return;
+    }
+    // Quota propre du bot, tous appelants confondus : chaque recherche balaie
+    // les serveurs et use le budget d'envois de la passerelle (relais compris).
+    if (!takeResolveSlot()) {
+      res.status(503).json({ error: "BOT_RESOLVE_BUSY" });
       return;
     }
 
     try {
       // Resolution partagee avec l'envoi de messages prives : meme traitement
       // des ID numeriques, des tags et du legacy "pseudo#1234".
-      const resolved = await resolveDiscordHandle(client, handle);
+      // Chaque serveur interrogé coûte une requête à la passerelle, sous des
+      // budgets bornés : au-delà, discord.js les empilerait sans fin. Les
+      // serveurs BlueGenji se réservent d'un coup, que le tag y soit ou non.
+      const resolved = await resolveDiscordHandle(client, handle, undefined, GATEWAY_SEARCH_BUDGET);
       if (!resolved) {
         res.status(404).json({ error: "DISCORD_USER_NOT_FOUND" });
         return;
       }
       res.json(resolved);
     } catch (error) {
+      if (error instanceof HandleResolutionBusyError) {
+        res.status(503).json({ error: "BOT_RESOLVE_BUSY" });
+        return;
+      }
       if (error instanceof HandleResolutionTimeoutError) {
         // Pas une panne : des serveurs n'ont pas répondu à temps. Le site
         // connaît ce code et le distingue d'un tag introuvable. Trace en
@@ -496,25 +613,76 @@ export function startInternalApi(client: Client) {
     const code = String(req.body?.code || "").trim();
 
     // Un identifiant Discord (snowflake) compte 17 à 20 chiffres : hors de
-    // cette forme, l'erreur de Discord recopierait la valeur reçue.
-    if (!/^\d{17,20}$/.test(discordId) || !/^\d{6}$/.test(code)) {
+    // cette forme, l'erreur de Discord recopierait la valeur reçue. Le code a
+    // 8 caractères base32 (6 chiffres pour un site pas encore déployé).
+    if (!/^\d{17,20}$/.test(discordId) || !isLoginCode(code)) {
       res.status(400).json({ error: "INVALID_PAYLOAD" });
       return;
     }
+    // Ancienne forme à 6 chiffres (~20 bits) : acceptée le temps du
+    // déploiement, mais signalée — un site revenu en arrière se voit ainsi
+    // dans pm2. Ni le code ni le destinataire.
+    // Quota propre du bot par destinataire : un site défaillant ou un jeton
+    // fuité ne fait pas écrire le bot sans fin à un même joueur.
+    // Quota global d'abord (il borne aussi la mémoire du quota par destinataire).
+    const slot = takeSendCodeSlot(discordId);
+    if (!slot.allowed) {
+      res.status(429).json({ error: "TOO_MANY_CODE_REQUESTS" });
+      return;
+    }
+    // Compté seulement s'il est admis par le quota (qu'il parte ou non) : un
+    // envoi refusé par le quota ne gonfle pas le signal « site revenu en arrière ».
+    if (isLegacyLoginCode(code)) { warnLegacyLoginCode(); }
 
+    // Vrai une fois le message lui-même parti vers Discord : un échec avant
+    // (compte, ouverture du salon privé) ne peut rien avoir écrit.
+    let sending = false;
+    // Vrai une fois le message remis : plus rien ne le dit raté.
+    let sent = false;
     try {
       const user = await client.users.fetch(discordId);
+      const dm = await user.createDM();
       // Langue du compte du site quand il existe ; sans elle (pas de compte,
       // site plus ancien qui ne l'envoie pas), un message bilingue. `purpose`
       // distingue un code de tag (certification, changement) d'une connexion.
-      await user.send(loginCodeMessage(code, parseDmLocale(req.body?.locale), parseCodePurpose(req.body?.purpose)));
+      sending = true;
+      await dm.send(loginCodeMessage(code, parseDmLocale(req.body?.locale), parseCodePurpose(req.body?.purpose)));
+      sent = true;
       await recordEvent(client, 'auth', 'Code DM envoye a un joueur');
       res.json({ success: true });
     } catch (error) {
+      if (sent) {
+        // Message remis, échec d'après (journal du flux) : le joueur tient son
+        // code, la place reste prise et le site garde le défi.
+        if (!res.headersSent) { res.json({ success: true }); }
+        return;
+      }
+      // Rien n'est parti — échec avant le message (compte introuvable, salon
+      // privé pas ouvert) : la place du destinataire est rendue (le site efface
+      // lui aussi le défi). Une fois le message lancé, elle reste prise, même
+      // refusé avec un code JSON : discord.js réessaie un envoi expiré ou en
+      // `5xx`, et le refus lu peut être celui d'un nouvel essai alors que le
+      // premier a écrit — sans quoi un même compte recevrait plus que les codes
+      // que la politique du bot annonce (le site plafonne déjà chaque compte à
+      // moins : la place gardée d'un refus ne gêne personne). Celle du quota
+      // global n'est jamais rendue : il compte les appels à Discord, et des
+      // envois ratés en boucle (messages privés fermés, identifiants inventés)
+      // usent le budget de requêtes invalides.
+      if (!sending) { slot.refund(); }
       // Jamais l'identifiant Discord du joueur ni le code : le salon de logs est
       // un message Discord (« un joueur », RGPD_LOGS_AND_VISITS du site). Seul
       // le code d'erreur part, le texte de Discord pouvant citer la valeur reçue.
       await reportRouteFailure(client, "Failed to send auth code to a player", safeErrorDetail(error));
+      // Message lancé, échec sans refus net de Discord (pas de code JSON :
+      // délai, `5xx`, connexion coupée) : il a pu arriver — un premier essai
+      // remis avant le nouvel essai raté. `DISCORD_DM_UNCERTAIN` dit au site
+      // de garder le défi (effacé, il ferait refuser le code reçu). Un refus
+      // net (`50007`, messages privés fermés) ou un échec avant le message :
+      // `DISCORD_DM_FAILED`, rien n'est arrivé.
+      if (sending && discordJsonCode(error) === null) {
+        res.status(502).json({ error: "DISCORD_DM_UNCERTAIN" });
+        return;
+      }
       res.status(500).json({ error: "DISCORD_DM_FAILED" });
     }
   }));
@@ -543,12 +711,14 @@ export function startInternalApi(client: Client) {
    * boucle locale (contrairement a authorize).
    */
   app.post("/internal/sancturai/notify", asyncRoute(async (req: Request, res: Response) => {
-    const expected = process.env.INTERNAL_API_TOKEN;
-    if (!expected) {
+    // Même lecture qu'`authorize` (sans espaces autour) : sinon le même en-tête
+    // passait le contrôle commun puis échouait ici.
+    const expected = internalApiToken();
+    if (expected.state !== "set") {
       res.status(503).json({ error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
       return;
     }
-    if (!matchesToken(req.header("x-internal-token"), expected)) {
+    if (!matchesToken(req.header("x-internal-token"), expected.value)) {
       res.status(401).json({ error: "UNAUTHORIZED" });
       return;
     }
@@ -677,7 +847,7 @@ export function startInternalApi(client: Client) {
     // boucle locale : un processus de la machine, ou une requête que le site
     // se laisserait forger vers 127.0.0.1, ne doit pas suffire à réveiller
     // 1 200 membres.
-    if (!process.env.INTERNAL_API_TOKEN) {
+    if (internalApiToken().state !== "set") {
       res.status(503).json({ error: "INTERNAL_API_TOKEN_NOT_CONFIGURED" });
       return;
     }
@@ -1012,6 +1182,11 @@ export function startInternalApi(client: Client) {
 
   const port = Number(process.env.INTERNAL_API_PORT || 4400);
   const host = process.env.INTERNAL_API_HOST || "127.0.0.1";
+  const tokenWarning = internalApiTokenWarning(process.env.INTERNAL_API_TOKEN, host);
+  if (tokenWarning) { console.warn(`[internalApi] ${tokenWarning}`); }
+  // Un jeton vide, ou absent hors boucle locale, coupe le site du bot (503
+  // partout) : une alerte qui notifie, pm2 seul ne se lit pas à temps.
+  if (internalApiTokenCutsSite(internalApiToken().state, host)) { void sendAlert(client, `Internal API : ${tokenWarning}`); }
 
   const server = app.listen(port, host, () => {
     console.log(`Internal API listening on http://${host}:${port}`);

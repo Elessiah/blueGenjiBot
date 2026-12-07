@@ -137,11 +137,16 @@ export function createRateLimiter(limit: number, windowMs: number): RateLimiter 
 
     return {
         take(key: string, now: number = Date.now()): RateLimitVerdict {
-            if (usages.size >= SWEEP_THRESHOLD && now - lastSweep >= Math.min(windowMs, SWEEP_MIN_INTERVAL_MS)) {
+            // Horloge reculée depuis le dernier balayage : il repart d'ici
+            // plutôt que d'attendre que l'horloge rattrape l'ancien instant.
+            const sweepDue = now < lastSweep || now - lastSweep >= Math.min(windowMs, SWEEP_MIN_INTERVAL_MS);
+            if (usages.size >= SWEEP_THRESHOLD && sweepDue) {
                 lastSweep = now;
                 sweep(now);
             }
-            const recent = (usages.get(key) ?? []).filter((time) => time > now - windowMs);
+            // Un usage daté « à venir » (horloge reculée depuis) est oublié :
+            // sans quoi la fenêtre resterait pleine aussi longtemps que le recul.
+            const recent = (usages.get(key) ?? []).filter((time) => time > now - windowMs && time <= now);
             if (recent.length >= limit) {
                 usages.set(key, recent);
                 scheduleExpiry(key, recent[recent.length - 1] + windowMs - now, now);

@@ -21,7 +21,7 @@ SERV_RIVALS=                    # serveur BlueGenji Marvel Rivals (idem)
 PASSWORD=
 INTERNAL_API_HOST=
 INTERNAL_API_PORT=4400          # défaut
-INTERNAL_API_TOKEN=             # doit matcher BOT_INTERNAL_TOKEN côté appbluegenji
+INTERNAL_API_TOKEN=             # doit matcher BOT_INTERNAL_TOKEN côté appbluegenji ; 64 caractères au moins (openssl rand -hex 32), lu sans espaces autour ; plus court, un avertissement au démarrage (pm2) ; fait d'espaces seulement, toutes les routes internes répondent 503 (alerte au salon de logs) ; absent, API ouverte sans jeton sur la boucle locale (développement seulement, avertissement pm2)
 SANCTURAI_INTERNAL_URL=         # /sancturai-reply : URL de SancturAI, http en boucle locale seulement (127.0.0.1, localhost, [::1]), ex. http://127.0.0.1:8300
 SANCTURAI_INTERNAL_TOKEN=       # /sancturai-reply : jeton x-internal-token envoyé à SancturAI
 GUILD_ID=                       # facultatif — surcharge les serveurs démarchés par /internal/notify/dm
@@ -31,7 +31,7 @@ BACKUP_ARCHIVE_DIR=             # /restore-backup : dossier local d'archives .ta
 BACKUP_RCLONE_REMOTE=           # /restore-backup : remote:dossier des archives (facultatif)
 BACKUP_AGE_IDENTITY=            # /restore-backup : clé privée age (défaut ~/.bluegenji-backup.key)
 SITE_INTERNAL_URL=              # /message-tournoi et relais des annonces GETI : URL du site en boucle locale (http vers 127.0.0.1, localhost ou [::1]), ex. http://127.0.0.1:3000
-SITE_INTERNAL_TOKEN=            # /message-tournoi et relais des annonces GETI : jeton x-internal-token envoyé au site, égal à SITE_INTERNAL_TOKEN côté appbluegenji ; 32 caractères au moins (openssl rand -hex 32), distinct d'INTERNAL_API_TOKEN
+SITE_INTERNAL_TOKEN=            # /message-tournoi et relais des annonces GETI : jeton x-internal-token envoyé au site, égal à SITE_INTERNAL_TOKEN côté appbluegenji ; 64 caractères au moins (openssl rand -hex 32), distinct d'INTERNAL_API_TOKEN
 VOICE_CATEGORY_ID=              # catégorie des salons vocaux de match (défaut 676735851119640577, serveur BlueGenji)
 ABSENCE_CHANNEL_ID=             # salon « Absences » où /absence note les absences (défaut 1511777057896399009, serveur BlueGenji)
 ```

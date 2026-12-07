@@ -12,9 +12,11 @@ Si `INTERNAL_API_TOKEN` est défini, chaque requête doit envoyer l'en-tête:
 
 - `x-internal-token: <INTERNAL_API_TOKEN>`
 
+La valeur est lue sans espaces autour, de la même façon par toutes les routes. Une valeur faite d'espaces seulement n'est pas une absence : toutes les routes internes répondent alors **503** `INTERNAL_API_TOKEN_NOT_CONFIGURED`, et le démarrage l'écrit dans pm2 et l'envoie en alerte au salon de logs. Une absence (variable non définie ou `INTERNAL_API_TOKEN=` sans valeur) ouvre l'API sans jeton sur la boucle locale (développement) : le démarrage l'écrit aussi dans pm2. Sur une autre interface (`INTERNAL_API_HOST`), une absence refuse toutes les routes internes (**503**) : le démarrage l'écrit dans pm2 et l'envoie aussi en alerte au salon de logs.
+
 ## Appels du bot vers le site (deux exceptions)
 
-Le sens est toujours site → bot, **sauf** `/message-tournoi` (décision du 2026-11-25) : le droit d'écrire aux participants d'un tournoi est celui du **site** (permission `tournaments` du compte rattaché à l'identifiant Discord de l'auteur), et seul le site connaît les engagés, leurs rôles, leur langue et leurs réglages. Le bot appelle donc `POST <SITE_INTERNAL_URL>/api/internal/tournament-message` avec l'en-tête `x-internal-token: <SITE_INTERNAL_TOKEN>` (jeton propre à ce sens, distinct d'`INTERNAL_API_TOKEN`) et le corps `{ mode: "preview" | "send", discordId, tournamentId, categories, message }`. `SITE_INTERNAL_URL` doit être du http en boucle locale (`http://127.0.0.1:3000` en production) : le jeton ne quitte jamais la machine ; aucune redirection n'est suivie. Le site refuse tout appel passé par nginx (`403 INTERNAL_ROUTE_LOOPBACK_ONLY`, dernière entrée de `X-Forwarded-For` ou `X-Real-IP` hors boucle locale) et tout jeton de moins de 32 caractères ou égal à `INTERNAL_API_TOKEN` (`503`). Le site rend le tournoi (`tournament` : numéro et nom) et des **nombres** seulement sur les destinataires (`recipients`, `delivery`, jamais un nom ni un identifiant), ou `{ error: <CODE> }` ; l'aperçu rend en plus `quoted` (le texte tel que les participants le liront, déjà neutralisé, affiché tel quel dans l'aperçu) et `linkBase` (racine publique du site : un lien `tournoi` vers un autre hôte est refusé) ; tant que la nouvelle sélection n'est pas comptée, **Envoyer** ne part pas ; il envoie lui-même les messages privés par `POST /internal/notify/dm`, comme toute notification. Le site répond au plus tard au bout de 40 s : un envoi plus long continue sur le site et le bilan porte `delivery.pending: true` (« l'envoi continue, ne le relance pas »). `delivery.unconfirmed` compte les messages privés d'un lot resté sans bilan du bot (peut-être remis) : le bot l'annonce, « ne le relance pas ». Site injoignable : le bot le dit à l'auteur (message éphémère), sans planter ; un envoi sans bilan lisible (délai, connexion coupée en route, réponse illisible) est annoncé « peut-être parti », jamais « réessaie ». Sans `SITE_INTERNAL_URL` ni `SITE_INTERNAL_TOKEN`, la commande répond qu'elle n'est pas configurée.
+Le sens est toujours site → bot, **sauf** `/message-tournoi` (décision du 2026-11-25) : le droit d'écrire aux participants d'un tournoi est celui du **site** (permission `tournaments` du compte rattaché à l'identifiant Discord de l'auteur), et seul le site connaît les engagés, leurs rôles, leur langue et leurs réglages. Le bot appelle donc `POST <SITE_INTERNAL_URL>/api/internal/tournament-message` avec l'en-tête `x-internal-token: <SITE_INTERNAL_TOKEN>` (jeton propre à ce sens, distinct d'`INTERNAL_API_TOKEN`) et le corps `{ mode: "preview" | "send", discordId, tournamentId, categories, message }`. `SITE_INTERNAL_URL` doit être du http en boucle locale (`http://127.0.0.1:3000` en production) : le jeton ne quitte jamais la machine ; aucune redirection n'est suivie. Le site refuse tout appel passé par nginx (`403 INTERNAL_ROUTE_LOOPBACK_ONLY`, dernière entrée de `X-Forwarded-For` ou `X-Real-IP` hors boucle locale) et tout jeton de moins de 64 caractères ou égal à `INTERNAL_API_TOKEN` (`503`). Le site rend le tournoi (`tournament` : numéro et nom) et des **nombres** seulement sur les destinataires (`recipients`, `delivery`, jamais un nom ni un identifiant), ou `{ error: <CODE> }` ; l'aperçu rend en plus `quoted` (le texte tel que les participants le liront, déjà neutralisé, affiché tel quel dans l'aperçu) et `linkBase` (racine publique du site : un lien `tournoi` vers un autre hôte est refusé) ; tant que la nouvelle sélection n'est pas comptée, **Envoyer** ne part pas ; il envoie lui-même les messages privés par `POST /internal/notify/dm`, comme toute notification. Le site répond au plus tard au bout de 40 s : un envoi plus long continue sur le site et le bilan porte `delivery.pending: true` (« l'envoi continue, ne le relance pas »). `delivery.unconfirmed` compte les messages privés d'un lot resté sans bilan du bot (peut-être remis) : le bot l'annonce, « ne le relance pas ». Site injoignable : le bot le dit à l'auteur (message éphémère), sans planter ; un envoi sans bilan lisible (délai, connexion coupée en route, réponse illisible) est annoncé « peut-être parti », jamais « réessaie ». Sans `SITE_INTERNAL_URL` ni `SITE_INTERNAL_TOKEN`, la commande répond qu'elle n'est pas configurée.
 
 **Annonces GETI** (seconde exception, décision du 2026-11-27) : le bot lit six salons d'annonces de recrutement Overwatch du serveur BlueGenji — je cherche un joueur, une équipe, un remplaçant, un staff, un scrim, un cast — et recopie leurs annonces vers le site, qui les réunit sur une page de recherche. Deux sortes d'annonces y paraissent, toutes deux recopiées : celles qu'un membre écrit directement dans le salon, et celles que GETI Bot (réseau tiers d'annonces) y relaie depuis les serveurs abonnés ; les avis de GETI Bot qui ne sont pas des relais (« Ton annonce a été publié… » : premier encart sans l'en-tête d'un relais, mention de l'auteur puis son pseudo et son serveur d'origine), les messages de tout autre bot et les messages système sont laissés ; un message sans texte (pièce jointe seule, texte vidé par une modification) est transmis, et le site retire la copie qu'il gardait. Le bot ne lit rien dans le texte et **n'écrit rien** dans ces salons (ni réponse, ni réaction) : il transmet le message brut (contenu, auteur, encarts, dates), le site l'analyse et le garde 14 jours — 7 pour une recherche de scrim. Même porte que `/message-tournoi` (`SITE_INTERNAL_URL` en boucle locale, en-tête `x-internal-token: <SITE_INTERNAL_TOKEN>`, aucune redirection suivie) ; sans ces deux variables, le relais reste inactif.
 
@@ -39,12 +41,47 @@ Au démarrage et à chaque nouvelle session Discord, le bot relit l'historique d
     `windowDays` dans la réponse). Le site lit les deux noms pendant le
     déploiement.
 
+- `GET /internal/health`
+  - `{ status, checks: { discord, latency, database } }`, **200** si tout va,
+    **503** sinon. Le site l'appelle avant de répondre à une demande de code de
+    connexion : seul `checks.discord === "ok"` compte (un message privé peut
+    partir) — absent ou autre, il dit « bot non joignable » plutôt que « code
+    envoyé ». La résolution du tag et l'envoi viennent après sa réponse.
+  - `?scope=discord` : le client Discord seul (`{ status, checks: { discord,
+    latency } }`), **sans** la sonde de la base — c'est la forme qu'appelle le
+    site : une base occupée (sauvegarde) ne ferme pas la connexion par code.
+    Le paramètre est lu sans casse ni espaces (`?scope=Discord` vaut aussi ;
+    répété, seule la première valeur compte). Une base qui ne lève pas mais
+    ne rend rien compte comme une panne (`database: "error"`, **503**).
+
 - `POST /internal/auth/send-code`
-  - Body: `{ "discordId": "123...", "code": "123456", "locale": "fr", "purpose": "login" }`
+  - Body: `{ "discordId": "123...", "code": "7K3QX9MD", "locale": "fr", "purpose": "login" }`
   - `discordId` : identifiant Discord (17 à 20 chiffres), sinon **400**
     `INVALID_PAYLOAD`. En cas d'échec d'envoi, le journal ne porte que le code
     d'erreur de Discord, jamais son texte (qui peut citer l'identifiant reçu).
-  - Envoie un DM Discord avec un code à six chiffres, **rédigé par le bot**.
+  - `code` : **8 caractères** de l'alphabet base32 de Crockford (chiffres et
+    majuscules sans `I`, `L`, `O`, `U`), tiré, haché et vérifié par le site
+    seul. Six chiffres restent acceptés le temps du déploiement (bot déployé
+    avant le site), mais signalés dans pm2 (une ligne par heure au plus, sans
+    le code ni le destinataire) : un site revenu à l'ancienne forme se voit.
+    Toute autre forme : **400** `INVALID_PAYLOAD`.
+  - Quota propre du bot : 150 codes par minute tous destinataires confondus,
+    puis 10 codes par destinataire et par quart d'heure, au-delà **429**
+    `TOO_MANY_CODE_REQUESTS` (en mémoire, rien n'est écrit ; le quota global
+    borne aussi le nombre de destinataires suivis). Un échec **avant** le
+    message lui-même (compte introuvable, salon privé pas ouvert) rend sa place
+    **du destinataire** ; une fois le message lancé, la place reste prise, même
+    refusé par Discord avec un code JSON — discord.js réessaie un envoi expiré
+    ou en `5xx`, et le refus lu peut suivre un premier essai qui a écrit
+    (**500** `DISCORD_DM_FAILED` pour un échec avant le message ou un refus net
+    de Discord, code JSON à l'appui : rien n'est arrivé ; **502**
+    `DISCORD_DM_UNCERTAIN` pour un message lancé puis perdu sans refus net —
+    délai, `5xx`, connexion coupée : il a pu arriver, le site garde alors le
+    défi au lieu de l'effacer). Un message remis reste un succès
+    (`200`) même si le journal qui suit échoue. Celle du quota global reste prise, car elle compte les appels à Discord
+    (des échecs en boucle useraient le budget de requêtes invalides du bot).
+    Le code à 6 chiffres n'est signalé que pour un envoi admis par le quota.
+  - Envoie un DM Discord avec ce code, **rédigé par le bot**.
     `purpose` en dit l'objet : `"login"` (défaut, et toute autre valeur) pour
     la connexion au site par Discord ; `"handle"` pour la certification ou le
     changement du tag Discord d'un compte du site — le message dit alors qu'il
@@ -97,6 +134,46 @@ Au démarrage et à chaque nouvelle session Discord, le bot relit l'historique d
 - `POST /internal/auth/resolve`
   - Body: `{ "handle": "pseudo" }` (ID numérique, `pseudo`, ou legacy
     `pseudo#1234`).
+  - 64 caractères au plus (un pseudo Discord en compte 32), sinon **400**
+    `INVALID_PAYLOAD` : une requête de membres plus longue dépasserait la
+    taille admise par la passerelle, qui couperait la session du bot.
+  - Quota propre du bot : 300 recherches par minute, tous appelants
+    confondus, au-delà **503** `BOT_RESOLVE_BUSY` (chaque recherche balaie les
+    serveurs). Au-dessus de ce que le site peut demander (sa file en lance 128
+    par minute au plus). La borne utile est celle de la passerelle : chaque
+    serveur interrogé coûte une requête de membres (la passerelle en admet 120
+    par shard, tout le bot confondu). Budgets : 60 par minute vers les serveurs
+    BlueGenji, 30 vers les partenaires — soit 90 au plus, sauf la minute où une
+    recherche balaie plus de 30 partenaires (voir plus bas). Chaque recherche
+    réserve **d'un coup** tous les serveurs BlueGenji, que le joueur y soit ou
+    non (sinon **503** `BOT_RESOLVE_BUSY` sans rien interroger) : son coût en
+    budget des serveurs BlueGenji ne dépend pas du joueur. Capacité réelle : 60
+    divisé par le nombre de serveurs BlueGenji, soit 30 recherches par pseudo
+    par minute avec les deux serveurs de l'association, tags inventés compris
+    — une rafale au-delà, quelle qu'elle soit, rend `BOT_RESOLVE_BUSY` à tous
+    le reste de la minute (l'identifiant numérique, qui ne cherche rien, passe
+    tant que le quota de 300 appels par minute n'est pas atteint). Un tag que
+    les serveurs BlueGenji n'ont pas rendu à temps réserve ensuite, d'un coup,
+    **tous** les partenaires (toutes les places ou aucune) : 30 divisé par le
+    nombre de partenaires recherches par minute, une seule dès 16 partenaires.
+    Plus de partenaires que les 30 places : la recherche passe quand la minute
+    est vide, une par minute, et envoie alors cette minute-là une requête par
+    partenaire atteint avant son échéance, au-delà des 30 (discord.js met en
+    file ce qui dépasse la limite de la passerelle).
+  - Limites connues :
+    - Une recherche par minute vers les partenaires suffit à leur fermer la
+      connexion par tag : un joueur qui n'est que sur un partenaire passe alors
+      par son identifiant numérique ou le bouton Discord.
+    - Le recours au budget des partenaires et la durée de la réponse (une vague
+      contre deux) disent si le tag est sur un serveur BlueGenji — une
+      appartenance que rejoindre le serveur rend publique. La demande de code
+      du site répond avant de chercher, mais ne ferme pas ce canal : qui envoie
+      un tag puis le sien, compte d'un seul partenaire, lit au message privé
+      reçu ou non si le premier a pris le budget des partenaires. Les parcours
+      connectés du site qui résolvent un tag avant de répondre (certification,
+      changement de tag) disent, eux, si un tag est sur un serveur du bot.
+    - Budget refusé, sans avoir trouvé le joueur : **503** `BOT_RESOLVE_BUSY`,
+      jamais 404 — un serveur non interrogé n'a rien constaté.
   - Retourne `{ "discordId": "...", "matchedBy": "id" | "tag" }`, ou 404
     (`DISCORD_USER_NOT_FOUND`) si aucun membre des serveurs du bot ne
     correspond. Seul le `username` est comparé : `globalName` et le surnom de

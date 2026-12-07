@@ -88,6 +88,37 @@ export class HandleResolutionTimeoutError extends Error {
 }
 
 /**
+ * Budgets de requêtes à la passerelle d'une recherche par pseudo.
+ *
+ * `takeHome` réserve **d'un coup** tous les serveurs BlueGenji (toutes les
+ * places ou aucune), avant toute requête : le coût ne dépend pas de la
+ * présence du joueur. `takePartners` réserve de même **d'un coup** tous les
+ * partenaires, au moment d'interroger le premier.
+ */
+export interface GatewaySearchBudget {
+  takeHome(count: number): boolean;
+  takePartners(count: number): boolean;
+}
+
+/** Budget sans limite (tests, appels hors connexion). */
+const UNLIMITED_BUDGET: GatewaySearchBudget = Object.freeze({ takeHome: () => true, takePartners: () => true });
+
+/**
+ * Le budget de requêtes à la passerelle manquait pour interroger tous les
+ * serveurs, et aucun de ceux interrogés n'a rendu le joueur.
+ *
+ * Ni une absence (des serveurs n'ont pas été interrogés) ni une échéance : la
+ * route en fait un `503 BOT_RESOLVE_BUSY`, que le site traite comme une
+ * recherche expirée.
+ */
+export class HandleResolutionBusyError extends Error {
+  constructor() {
+    super("BOT_RESOLVE_BUSY");
+    this.name = "HandleResolutionBusyError";
+  }
+}
+
+/**
  * Lit un identifiant Discord tel que l'app le transmet.
  *
  * Accepte un ID numérique, un `pseudo` (format actuel, unique globalement) et
@@ -331,26 +362,53 @@ const PRODUCTION_SEARCH_OPTIONS: Readonly<SearchOptions> = Object.freeze({
  * @param client Client Discord.
  * @param handle ID, `pseudo`, ou legacy `pseudo#1234` (préfixe `@` toléré).
  * @param options Délai total et parallélisme (défauts de production).
+ * @param budget Budgets de la passerelle : les serveurs BlueGenji réservés
+ *   d'un coup avant toute requête (refus : `BOT_RESOLVE_BUSY` sans rien
+ *   interroger), tous les partenaires d'un coup avant le premier (refus : aucun
+ *   interrogé).
  * @returns L'ID résolu, ou `null` si aucun membre ne correspond.
  * @throws {HandleResolutionTimeoutError} Des serveurs n'avaient pas répondu à l'échéance.
+ * @throws {HandleResolutionBusyError} Des serveurs n'ont pas été interrogés, faute de budget.
  */
 export async function resolveDiscordHandle(
   client: Client,
   handle: string,
   options: SearchOptions = PRODUCTION_SEARCH_OPTIONS,
+  budget: GatewaySearchBudget = UNLIMITED_BUDGET,
 ): Promise<HandleResolution | null> {
   const parsed = parseDiscordHandle(handle);
   if (!parsed) { return null; }
   if (parsed.kind === "id") { return { discordId: parsed.discordId, matchedBy: "id" }; }
 
   const guilds = [...client.guilds.cache.values()];
+  const waves = resolutionWaves(guilds, homeGuildIds(process.env));
+  const homes = new Set(waves[0]);
+  // Tous les serveurs BlueGenji d'un coup, trouvé ou non : le budget ne
+  // dépend pas du joueur cherché.
+  if (homes.size > 0 && !budget.takeHome(homes.size)) { throw new HandleResolutionBusyError(); }
+  let skipped = false;
+  const partnerCount = waves[1].length;
+  let partnersGranted: boolean | undefined;
   const outcome = await searchInWaves(
-    resolutionWaves(guilds, homeGuildIds(process.env)),
-    (guild, remainingMs) => findGuildMemberByHandle(guild, parsed, remainingMs + FETCH_GRACE_MS),
+    waves,
+    (guild, remainingMs) => {
+      if (!homes.has(guild)) {
+        // Tous les partenaires d'un coup, au premier : une recherche ne vide
+        // pas le budget à mi-chemin, et n'en interroge aucun sans les avoir tous.
+        partnersGranted ??= budget.takePartners(partnerCount);
+        if (!partnersGranted) {
+          skipped = true;
+          return Promise.resolve(null);
+        }
+      }
+      return findGuildMemberByHandle(guild, parsed, remainingMs + FETCH_GRACE_MS);
+    },
     options,
   );
 
   if (outcome.status === "found") { return { discordId: outcome.value.id, matchedBy: "tag" }; }
   if (outcome.status === "timeout") { throw new HandleResolutionTimeoutError(); }
+  // Un serveur non interrogé n'a rien constaté : pas d'« introuvable ».
+  if (skipped) { throw new HandleResolutionBusyError(); }
   return null;
 }

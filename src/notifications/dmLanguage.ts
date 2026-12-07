@@ -217,9 +217,43 @@ export function parseCodePurpose(value: unknown): CodePurpose {
 }
 
 /**
+ * Forme d'un code de connexion transmis par le site.
+ *
+ * - **8 caractères** de l'alphabet base32 de Crockford (chiffres et majuscules
+ *   sans `I`, `L`, `O`, `U`, qui se confondent avec `1`, `0` ou `V`) : la forme
+ *   actuelle, tirée par le site (40 bits) ;
+ * - **6 chiffres** : l'ancienne forme, encore acceptée le temps du déploiement
+ *   (le bot est déployé avant le site, qui envoie alors encore des chiffres).
+ *
+ * Le site seul tire, hache et vérifie le code ; le bot ne fait que l'écrire.
+ * Toute autre valeur est refusée : l'erreur de Discord la recopierait.
+ */
+export const LOGIN_CODE_PATTERN = /^(?:\d{6}|[0-9A-HJKMNP-TV-Z]{8})$/;
+
+/**
+ * Le code a-t-il l'ancienne forme à 6 chiffres ? Acceptée encore, mais
+ * signalée par la route d'envoi : branche à retirer une fois le site à
+ * 8 caractères déployé partout.
+ * @param code Code déjà validé par {@link isLoginCode}.
+ * @returns `true` pour 6 chiffres.
+ */
+export function isLegacyLoginCode(code: string): boolean {
+  return /^\d{6}$/.test(code);
+}
+
+/**
+ * Le code reçu a-t-il une forme envoyable ({@link LOGIN_CODE_PATTERN}) ?
+ * @param code Code reçu du site, déjà débarrassé de ses espaces.
+ * @returns `true` pour un code de 8 caractères base32 ou de 6 chiffres.
+ */
+export function isLoginCode(code: string): boolean {
+  return LOGIN_CODE_PATTERN.test(code);
+}
+
+/**
  * Message du code envoyé en privé (`/internal/auth/send-code`).
  * Le français du code de connexion est celui envoyé depuis toujours, inchangé.
- * @param code Code à six chiffres.
+ * @param code Code de connexion ({@link isLoginCode}).
  * @param locale Langue du compte, ou `null` si elle est inconnue.
  * @param purpose Objet du code (connexion par défaut).
  * @returns Le message à envoyer.
