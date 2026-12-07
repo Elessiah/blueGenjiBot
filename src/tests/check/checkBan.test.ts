@@ -19,11 +19,13 @@ import {
   MAX_QUEUED_BAN_NOTICES,
   checkBan as checkBanNow,
   forgetBanVerdict,
+  readBanReason,
   readBanVerdict,
   settleBanNotices,
   stopBanNotices,
 } from "../../check/checkBan.js";
-import type { Client } from "discord.js";
+import type { Client, TextChannel } from "discord.js";
+import { BAN_REASON_UNAVAILABLE } from "../../notifications/dmLanguage.js";
 
 /** `checkBan`, puis l'attente de l'avis parti en arrière-plan. */
 async function checkBan(...args: Parameters<typeof checkBanNow>): ReturnType<typeof checkBanNow> {
@@ -152,7 +154,9 @@ test("reste BANNED quand le message de motif a ete efface", async () => {
   await seedBan("banni-3");
   const verdict = await checkBan(fakeClient("message", trace), "banni-3");
   assert.equal(verdict, "BANNED");
-  assert.deepEqual(trace.dms, []);
+  // L'avis part quand même, en disant le motif indisponible (il ne levait plus à chaque essai).
+  assert.equal(trace.dms.length, 1);
+  assert.match(trace.dms[0], /motif indisponible/);
 });
 
 test("reste BANNED quand le compte du banni n'existe plus", async () => {
@@ -923,4 +927,49 @@ test("checkBan_restoringDatabase_unknownWithoutLog", async () => {
     setBddRestoring(false);
     await getBddInstance();
   }
+});
+
+/** Faux salon de journal : `messages.fetch` rend `result`, ou lève si `result` est une erreur. */
+function reasonChannel(result: unknown, fetched: string[]): TextChannel {
+  return {
+    messages: {
+      fetch: async (id: string) => {
+        fetched.push(id);
+        if (result instanceof Error) throw result;
+        return result;
+      },
+    },
+  } as unknown as TextChannel;
+}
+
+test("readBanReason_emptyId_returnsUnavailableWithoutFetch", async () => {
+  const fetched: string[] = [];
+
+  const actual = await readBanReason(fakeClient("none", newTrace()), reasonChannel({ content: "x" }, fetched), "");
+
+  assert.equal(actual, BAN_REASON_UNAVAILABLE);
+  assert.deepEqual(fetched, []);
+});
+
+test("readBanReason_fetchThrows_returnsUnavailable", async () => {
+  const actual = await readBanReason(fakeClient("none", newTrace()), reasonChannel(new Error("Unknown Message"), []), "800000000000000042");
+
+  assert.equal(actual, BAN_REASON_UNAVAILABLE);
+});
+
+test("readBanReason_collectionInsteadOfMessage_returnsUnavailable", async () => {
+  const actual = await readBanReason(fakeClient("none", newTrace()), reasonChannel(new Map(), []), "800000000000000042");
+
+  assert.equal(actual, BAN_REASON_UNAVAILABLE);
+});
+
+test("readBanReason_messageWithText_returnsContent", async () => {
+  const actual = await readBanReason(fakeClient("none", newTrace()), reasonChannel({ content: "Spam" }, []), "800000000000000042");
+
+  assert.equal(actual, "Spam");
+});
+
+test("readBanReason_unavailableText_bilingual", () => {
+  assert.equal(BAN_REASON_UNAVAILABLE.includes("motif indisponible : contactez le staff BlueGenji"), true);
+  assert.equal(BAN_REASON_UNAVAILABLE.includes("reason unavailable: contact the BlueGenji staff"), true);
 });

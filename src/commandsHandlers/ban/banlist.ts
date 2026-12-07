@@ -182,7 +182,7 @@ async function banlist(client: Client,
         (user) => describeBan(client, logChannel, user, lang, lookups));
     msg += lines.join("");
     if (lookups.reasonFailures > 0) {
-        await sendLog(client, `ban-list: ${lookups.reasonFailures} motif(s) illisible(s) dans le salon de journal.`);
+        await sendLog(client, `ban-list: ${lookups.reasonFailures} motif(s) absent(s) ou illisible(s) dans le salon de journal.`);
     }
     const chunks = splitForDiscord(msg);
     await safeReply(interaction, chunks[0], true, true);
@@ -219,8 +219,12 @@ async function describeBan(client: Client, logChannel: TextChannel | null, user:
     let reason: string = unknown.reason;
     // Une exclusion posée quand le salon de journal était injoignable porte un
     // `id_reason` vide : `messages.fetch("")` rendrait une collection (pas un
-    // message), et la ligne — donc toute la liste — échouerait.
-    if (logChannel && Date.now() <= lookups.deadline && SNOWFLAKE.test(user.id_reason ?? "")) {
+    // message), et la ligne — donc toute la liste — échouerait. Elle compte
+    // parmi les motifs illisibles du journal : le staff apprend qu'une
+    // exclusion n'a pas de motif consigné.
+    if (!SNOWFLAKE.test(user.id_reason ?? "")) {
+        lookups.reasonFailures++;
+    } else if (logChannel && Date.now() <= lookups.deadline) {
         try {
             const message = await logChannel.messages.fetch(user.id_reason);
             if (typeof message?.content === "string") {

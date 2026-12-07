@@ -311,15 +311,18 @@ const commands = {
     "ban-list": {
         handler: banlist,
         parameters: {
-            description: "Affiche la liste des exclusions de tout le reseau (STAFF BLUEGENJI)",
+            description: "Show the network-wide ban list (BlueGenji staff)",
+            description_localizations: {
+                fr: "Affiche la liste des exclusions de tout le réseau (STAFF BLUEGENJI)",
+            },
         }
     },
     "unban": {
         handler: unban,
         parameters: {
-            description: "Lift a ban from the bot service (BLUEGENJI STAFF, from a BlueGenji server)",
+            description: "Lift a ban (BlueGenji staff: owner/presidency anywhere, admins from a BlueGenji server)",
             description_localizations: {
-                fr: "Lève une exclusion du bot (STAFF BLUEGENJI, depuis un serveur BlueGenji)",
+                fr: "Lève une exclusion (staff BlueGenji : titulaire/présidence partout, admins d'un serveur BlueGenji)",
             },
             options: [
                 {

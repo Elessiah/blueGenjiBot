@@ -29,7 +29,7 @@ const OWNER = process.env.OWNER_ID as string;
 const TARGET = "500000000000000001";
 const MODERATOR = "400000000000000001";
 
-type World = { replies: string[]; logs: string[]; ownerDms: string[]; trace: string[] };
+type World = { replies: string[]; logs: string[]; ownerDms: string[]; trace: string[]; reasonLogFails?: boolean };
 
 function fakeClient(world: World): Client {
   let next = 0;
@@ -45,7 +45,12 @@ function fakeClient(world: World): Client {
       fetch: async (id: string) => {
         if (id === process.env.INFO_SERV) {
           return {
-            send: async (raw: string | { content: string }) => { const text = typeof raw === "string" ? raw : raw.content; world.logs.push(text); return { id: `admin-msg-${++next}` }; },
+            send: async (raw: string | { content: string }) => {
+              const text = typeof raw === "string" ? raw : raw.content;
+              if (world.reasonLogFails && text.startsWith("**Reason:**")) throw new Error("Discord unavailable");
+              world.logs.push(text);
+              return { id: `admin-msg-${++next}` };
+            },
             messages: { delete: async (msgId: string) => { world.trace.push(`admin-delete ${msgId}`); } },
           };
         }
@@ -59,15 +64,16 @@ function fakeClient(world: World): Client {
   } as unknown as Client;
 }
 
-type Setup = { guild?: { id: string; memberCount: number } | null; memberId?: string };
+type Setup = { guild?: { id: string; memberCount: number } | null; memberId?: string; locale?: string; reasonLogFails?: boolean };
 
 function run(setup: Setup = {}): { world: World; call: () => Promise<boolean> } {
-  const world: World = { replies: [], logs: [], ownerDms: [], trace: [] };
+  const world: World = { replies: [], logs: [], ownerDms: [], trace: [], reasonLogFails: setup.reasonLogFails };
   const client = fakeClient(world);
   const memberId = setup.memberId ?? OWNER;
   const guild = setup.guild === undefined ? { id: "600000000000000001", memberCount: 80 } : setup.guild;
   const interaction = {
     client,
+    locale: setup.locale ?? "en-US",
     deferReply: async () => {},
     editReply: async ({ content }: { content: string }) => { world.replies.push(content); },
     guild: guild && { ...guild, members: { cache: new Map() } },
@@ -198,6 +204,41 @@ test("ban_relayCleanupThrows_resyncAlreadyRequested", async () => {
   }
 
   assert.equal(resyncs.count(), 1);
+});
+
+test("ban_reasonLogFails_refusedAndNoticeRemoved", async () => {
+  const { world, call } = run({ reasonLogFails: true });
+
+  const actual = await call();
+
+  assert.equal(actual, false);
+  assert.deepEqual(await sql("SELECT * FROM Ban"), []);
+  assert.ok(world.trace.includes("admin-delete admin-msg-1"), "l'avis déjà publié est retiré");
+  assert.deepEqual(world.replies, ["The reason could not be written to the moderation log: nothing was recorded, please try again in a moment."]);
+});
+
+test("ban_reasonLogFailsFrenchLocale_refusedInFrench", async () => {
+  const { world, call } = run({ reasonLogFails: true, locale: "fr" });
+
+  await call();
+
+  assert.deepEqual(world.replies, ["Le motif n'a pas pu être consigné au journal de modération : rien n'a été enregistré, réessaie dans un instant."]);
+});
+
+test("ban_frenchLocale_confirmedInFrench", async () => {
+  const { world, call } = run({ locale: "fr" });
+
+  assert.equal(await call(), true);
+
+  assert.deepEqual(world.replies, ["Le membre a bien été exclu !"]);
+});
+
+test("ban_frenchLocaleWithoutPermission_refusedInFrench", async () => {
+  const { world, call } = run({ memberId: MODERATOR, locale: "fr" });
+
+  assert.equal(await call(), false);
+
+  assert.match(world.replies[0], /^Tu n'as pas la permission d'exclure un utilisateur/);
 });
 
 test("verdict indisponible (base fermée) : refus sans rien publier", async () => {

@@ -10,10 +10,24 @@ import {reserveStaffDm} from "../check/staffDmQuota.js";
 import {langOf, type Lang} from "../tournament/staffMessageView.js";
 
 /** Réponses de `/broadcast`, dans les deux langues du bot. */
-export const BROADCAST_TEXTS: Record<Lang, {refused: string; done: string}> = {
-    fr: {refused: "Tu n'as pas la permission de diffuser un message !", done: "Diffusion effectuée !"},
-    en: {refused: "You don't have permission to broadcast!", done: "Broadcast executed!"},
+export const BROADCAST_TEXTS: Record<Lang, {refused: string; done: (delivered: number) => string; notDelivered: string}> = {
+    fr: {
+        refused: "Tu n'as pas la permission de diffuser un message !",
+        done: (delivered) => `Diffusion effectuée dans ${delivered} salon(s) partenaire(s) !`,
+        notDelivered: "Diffusion non effectuée : aucun salon partenaire ne l'a reçue. Elle ne compte pas dans ton quota d'envois.",
+    },
+    en: {
+        refused: "You don't have permission to broadcast!",
+        done: (delivered) => `Broadcast delivered to ${delivered} partner channel(s)!`,
+        notDelivered: "Broadcast not delivered: no partner channel received it. It does not count towards your sending quota.",
+    },
 };
+
+/**
+ * En-tête du message diffusé, lu dans des salons partenaires des deux langues
+ * (le bot ne connaît pas la langue d'un salon) : les deux, côte à côte.
+ */
+export const BROADCAST_HEADER = "# Annonce des développeurs · Developer Announcement";
 
 /**
  * Diffuse un message administratif vers tous les channels partenaires.
@@ -42,7 +56,7 @@ async function broadcast(client: Client,
         const bdd: Bdd = await getBddInstance();
         await interaction.deferReply({flags: MessageFlags.Ephemeral});
         const targets: {id_channel: string}[] = await bdd.get("ChannelPartner", ["id_channel"]) as {id_channel: string}[];
-        const msg = `# Developer Announcement Broadcast!\n> ${interaction.options.getString("message")}`;
+        const msg = `${BROADCAST_HEADER}\n> ${interaction.options.getString("message")}`;
         for (const target of targets) {
             try {
                 const channel: TextChannel | null = await client.channels.fetch(target.id_channel) as TextChannel | null;
@@ -57,7 +71,9 @@ async function broadcast(client: Client,
     } finally {
         if (delivered === 0) quota.release();
     }
-    await safeReply(interaction, BROADCAST_TEXTS[langOf(interaction.locale)].done, true, true);
+    // Rien de remis : l'auteur ne lit pas « effectuée » (et son quota lui est rendu).
+    const texts = BROADCAST_TEXTS[langOf(interaction.locale)];
+    await safeReply(interaction, delivered === 0 ? texts.notDelivered : texts.done(delivered), true, true);
     return true;
 }
 

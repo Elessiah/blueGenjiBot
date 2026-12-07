@@ -4,7 +4,7 @@ import type {Bdd} from "../bdd/Bdd.js";
 import { getBddInstance} from "../bdd/Bdd.js";
 import {sendLog} from "../safe/sendLog.js";
 import {withdrawBanNotice} from "../privacy/staffLogRetention.js";
-import {banNoticeMessage} from "../notifications/dmLanguage.js";
+import {BAN_REASON_UNAVAILABLE, banNoticeMessage} from "../notifications/dmLanguage.js";
 import {safeErrorDetail} from "../safe/errorGuards.js";
 import {isBddRestoringError} from "../bdd/restoringError.js";
 
@@ -236,12 +236,7 @@ async function notifyBannedUser(client: Client, banInfo: BanInfo, now: number): 
         await sendLog(client, "Failed to fetch admin channel for ban reason");
         return;
     }
-    const reasonMsg = await logChannel.messages.fetch(banInfo.id_reason);
-    if (!reasonMsg) {
-        await sendLog(client, "Failed to fetch ban reason in admin channel");
-        return;
-    }
-    const banReason = banNoticeMessage(banInfo.date, reasonMsg.content);
+    const banReason = banNoticeMessage(banInfo.date, await readBanReason(client, logChannel, banInfo.id_reason));
     // Un seul avis à la fois dans la conversation : l'ancien est effacé **avant**
     // l'envoi. S'il ne peut pas l'être (Discord indisponible), la purge de nuit le
     // réessaie ; refusé pour de bon, il ne sera jamais effacé. Si même son
@@ -406,6 +401,36 @@ export async function readBanVerdict(idUser: string): Promise<BanVerdict> {
     } catch {
         return "UNKNOWN";
     }
+}
+
+/**
+ * Texte du motif d'une exclusion, lu au salon de journal. Une exclusion posée
+ * quand ce salon était injoignable porte un `id_reason` vide :
+ * `messages.fetch("")` rend une collection (pas un message) et l'avis levait
+ * à chaque essai — jamais remis. Motif illisible (identifiant vide, message
+ * supprimé ou refusé, résultat sans texte) : l'avis part avec {@link BAN_REASON_UNAVAILABLE}.
+ * @param client Client Discord, pour le journal.
+ * @param logChannel Salon de journal du staff.
+ * @param idReason Identifiant du message du motif.
+ * @returns Le motif, ou le texte « motif indisponible ».
+ */
+export async function readBanReason(client: Client, logChannel: TextChannel, idReason: string | null | undefined): Promise<string> {
+    if (!idReason) {
+        await sendLog(client, "Ban notice: no readable reason recorded for this exclusion");
+        return BAN_REASON_UNAVAILABLE;
+    }
+    try {
+        const message: unknown = await logChannel.messages.fetch(idReason);
+        const content = (message as { content?: unknown } | null)?.content;
+        if (typeof content === "string" && content.length > 0) {
+            return content;
+        }
+    } catch (error) {
+        await sendLog(client, `Ban notice: reason unreadable: ${safeErrorDetail(error)}`);
+        return BAN_REASON_UNAVAILABLE;
+    }
+    await sendLog(client, "Ban notice: reason unreadable");
+    return BAN_REASON_UNAVAILABLE;
 }
 
 export {checkBan};

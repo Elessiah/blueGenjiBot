@@ -63,3 +63,20 @@ test("fillBlueCommands_allDescriptions_atMost100Chars", async () => {
 
   assert.deepEqual(tooLong(blue as unknown as Record<string, { parameters: unknown }>), []);
 });
+
+test("fillBlueCommands_broadcastAndContactAdmin_haveFrenchLocalizations", async () => {
+  const client = {
+    users: { fetch: async () => ({ username: "x", send: async () => ({ id: "dm" }) }) },
+    channels: { fetch: async () => ({ send: async () => ({ id: "log" }) }) },
+    guilds: { fetch: async () => ({ name: "g" }) },
+  } as unknown as Client;
+
+  const blue = await fillBlueCommands(client);
+  const broadcast = blue.broadcast.parameters as unknown as Described;
+  const contact = blue["contact-admin-server"].parameters as unknown as Described;
+
+  assert.match(broadcast.description_localizations?.fr ?? "", /^Envoie un message dans tous les salons partenaires/);
+  assert.equal(broadcast.options?.[0].description_localizations?.fr, "Message à diffuser");
+  assert.match(contact.description_localizations?.fr ?? "", /^Envoie un message aux administrateurs d'un serveur/);
+  assert.deepEqual(contact.options?.map((o) => o.description_localizations?.fr), ["Serveur visé", "Contenu de ton message"]);
+});

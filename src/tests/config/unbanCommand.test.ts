@@ -26,8 +26,23 @@ test("unbanCommand_description_hasFrenchLocalization", () => {
 test("unbanCommand_description_namesBlueGenjiStaffWithoutMemberThreshold", () => {
   const params = commands.unban.parameters as unknown as UnbanParameters & { description: string };
 
-  assert.match(params.description, /BLUEGENJI STAFF/);
-  assert.match(params.description_localizations?.fr ?? "", /STAFF BLUEGENJI/);
+  assert.match(params.description, /BlueGenji staff/);
+  assert.match(params.description_localizations?.fr ?? "", /staff BlueGenji/);
   assert.doesNotMatch(params.description, /50/);
   assert.doesNotMatch(params.description_localizations?.fr ?? "", /50/);
+});
+
+test("unbanCommand_description_ownerPresidencyFromAnyServer", () => {
+  const params = commands.unban.parameters as unknown as UnbanParameters & { description: string };
+
+  // Comme les conditions d'utilisation : titulaire et présidence depuis tout serveur.
+  assert.match(params.description, /owner\/presidency anywhere, admins from a BlueGenji server/);
+  assert.match(params.description_localizations?.fr ?? "", /titulaire\/présidence partout, admins d'un serveur BlueGenji/);
+});
+
+test("banListCommand_description_englishWithFrenchLocalization", () => {
+  const params = commands["ban-list"].parameters as unknown as UnbanParameters & { description: string };
+
+  assert.equal(params.description, "Show the network-wide ban list (BlueGenji staff)");
+  assert.equal(params.description_localizations?.fr, "Affiche la liste des exclusions de tout le réseau (STAFF BLUEGENJI)");
 });

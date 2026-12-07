@@ -1,7 +1,7 @@
 /**
  * Staff BlueGenji au sens des commandes réservées au réseau entier
- * (`/ban-list`, `/unban`) : le titulaire du bot et la présidence, d'où qu'ils
- * lancent la commande, et le staff d'un serveur BlueGenji (`checkPermissions`
+ * (`/ban-list`, `/unban`) : le titulaire du bot et la présidence, depuis tout
+ * serveur où le bot est installé, et le staff d'un serveur BlueGenji (`checkPermissions`
  * — administrateur du serveur ou rôle admin du bot — lancé **depuis**
  * `SERV_GENJI` / `SERV_RIVALS`).
  *

@@ -14,7 +14,7 @@ process.env.INFO_SERV = "log-channel";
 
 import type { ChatInputCommandInteraction, Client } from "discord.js";
 import { closeBddInstance, getBddInstance } from "../../bdd/Bdd.js";
-import { broadcast } from "../../commandsHandlers/broadcast.js";
+import { broadcast, BROADCAST_HEADER } from "../../commandsHandlers/broadcast.js";
 import { reserveStaffDm, resetStaffDmQuotaForTests, STAFF_DM_LIMIT } from "../../check/staffDmQuota.js";
 
 /** Faux client : les messages postés dans les salons partenaires vont dans `posted`. */
@@ -101,7 +101,7 @@ test("broadcast_frenchLocaleDelivered_confirmedInFrench", async () => {
 
   await broadcast(fakeClient([]), fakeInteraction(replies, "fr"));
 
-  assert.equal(replies.at(-1), "Diffusion effectuée !");
+  assert.equal(replies.at(-1), "Diffusion effectuée dans 1 salon(s) partenaire(s) !");
 });
 
 test("broadcast_englishLocaleDelivered_confirmedInEnglish", async () => {
@@ -109,5 +109,30 @@ test("broadcast_englishLocaleDelivered_confirmedInEnglish", async () => {
 
   await broadcast(fakeClient([]), fakeInteraction(replies, "en-US"));
 
-  assert.equal(replies.at(-1), "Broadcast executed!");
+  assert.equal(replies.at(-1), "Broadcast delivered to 1 partner channel(s)!");
+});
+
+test("broadcast_noChannelReceived_repliesNotDeliveredInFrench", async () => {
+  const replies: string[] = [];
+
+  await broadcast(fakeClient([], true), fakeInteraction(replies, "fr"));
+
+  assert.equal(replies.at(-1), "Diffusion non effectuée : aucun salon partenaire ne l'a reçue. Elle ne compte pas dans ton quota d'envois.");
+});
+
+test("broadcast_noChannelReceived_repliesNotDeliveredInEnglish", async () => {
+  const replies: string[] = [];
+
+  await broadcast(fakeClient([], true), fakeInteraction(replies, "en-US"));
+
+  assert.match(replies.at(-1) ?? "", /^Broadcast not delivered: no partner channel received it/);
+});
+
+test("broadcast_posted_startsWithBilingualHeader", async () => {
+  const posted: string[] = [];
+
+  await broadcast(fakeClient(posted), fakeInteraction([]));
+
+  assert.equal(posted[0], `${BROADCAST_HEADER}\n> Annonce`);
+  assert.equal(BROADCAST_HEADER, "# Annonce des développeurs · Developer Announcement");
 });

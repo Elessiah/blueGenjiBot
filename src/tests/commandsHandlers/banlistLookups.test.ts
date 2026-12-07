@@ -118,6 +118,16 @@ test("describeBan_emptyReasonId_noFetchAndLabelled", async () => {
   assert.match(line, /pour `Motif illisible`/);
 });
 
+test("describeBan_emptyReasonId_countedInFailures", async () => {
+  const { client } = countingClient();
+  const channel = { messages: { fetch: async () => new Map() } } as unknown as TextChannel;
+  const lookups = newBanLookups();
+
+  await describeBan(client, channel, ban("u1", "mod", ""), "fr", lookups);
+
+  assert.equal(lookups.reasonFailures, 1);
+});
+
 test("describeBan_fetchReturnsNonMessage_labelledAndCounted", async () => {
   const { client } = countingClient();
   const channel = { messages: { fetch: async () => new Map() } } as unknown as TextChannel;

@@ -269,8 +269,8 @@ async function sendInteractiveMsg(
  * Affiche la configuration des adhésions avec pagination interactive.
  *
  * Réservée au staff (`requireStaff`) : la liste dit quels membres sont visés
- * par un rappel d'adhésion (donc qui est, ou n'est plus, adhérent), qui l'a
- * programmé et avec quel texte, et donne les numéros que supprime
+ * par un rappel d'adhésion (donc qui est, ou n'est plus, adhérent), avec quel
+ * texte et à quelle cadence (jamais son auteur), et donne les numéros que supprime
  * `/delete-rappel-adhesion`. Le staff d'un serveur ne voit que les rappels
  * de ce serveur ; le titulaire et la présidence, ceux de tous.
  * @param client Client Discord utilisé pour les appels API.

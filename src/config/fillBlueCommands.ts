@@ -85,10 +85,14 @@ async function fillBlueCommands(client: Client) {
             handler: broadcast,
             parameters: {
                 description: "Send a message on all services. Use with precautions ! (Admin only)",
+                description_localizations: {
+                    fr: "Envoie un message dans tous les salons partenaires. À utiliser avec prudence ! (Admin)",
+                },
                 options: [
                     {
                         name: "message",
                         description: "Broadcast message",
+                        description_localizations: {fr: "Message à diffuser"},
                         type: ApplicationCommandOptionType.String,
                         required: true
                     }
@@ -99,10 +103,14 @@ async function fillBlueCommands(client: Client) {
             handler: contactAdminServer,
             parameters: {
                 description: "Send a message to the admins of a specific server using the bot (Admin only)",
+                description_localizations: {
+                    fr: "Envoie un message aux administrateurs d'un serveur, par le bot (Admin)",
+                },
                 options: [
                     {
                         name: "server",
                         description: "Server targeted",
+                        description_localizations: {fr: "Serveur visé"},
                         type: ApplicationCommandOptionType.String,
                         required: true,
                         choices: serverChoices,
@@ -110,6 +118,7 @@ async function fillBlueCommands(client: Client) {
                     {
                         name: "message",
                         description: "Content of your message",
+                        description_localizations: {fr: "Contenu de ton message"},
                         type: ApplicationCommandOptionType.String,
                         required: true,
                     }

@@ -116,6 +116,8 @@ function fakeClient(trace: string[], setup: ServerSetup): Client {
 type InteractionSetup = { allowed?: boolean; server?: string | null; message?: string | null; locale?: string };
 
 function fakeInteraction(trace: string[], client: Client, setup: InteractionSetup): ChatInputCommandInteraction {
+  // Comme discord.js : une interaction différée ne se « reply » plus (InteractionAlreadyReplied).
+  let deferred = false;
   return {
     client,
     user: { id: "caller" },
@@ -124,8 +126,11 @@ function fakeInteraction(trace: string[], client: Client, setup: InteractionSetu
     options: {
       getString: (name: string) => (name === "server" ? (setup.server ?? null) : (setup.message ?? null)),
     },
-    deferReply: async (opts: unknown) => { trace.push("deferReply " + JSON.stringify(opts)); },
-    reply: async (opts: { content: string; flags?: unknown }) => { trace.push(`reply${opts.flags ? " (éphémère)" : ""} ${opts.content}`); },
+    deferReply: async (opts: unknown) => { deferred = true; trace.push("deferReply " + JSON.stringify(opts)); },
+    reply: async (opts: { content: string; flags?: unknown }) => {
+      if (deferred) throw new Error("The reply to this interaction has already been sent or deferred.");
+      trace.push(`reply${opts.flags ? " (éphémère)" : ""} ${opts.content}`);
+    },
     editReply: async (opts: { content: string }) => { trace.push("editReply " + opts.content); },
   } as unknown as ChatInputCommandInteraction;
 }
@@ -167,7 +172,7 @@ test("commande sans serveur : différée puis refusée", async () => {
   const trace: string[] = [];
   const client = fakeClient(trace, {});
   assert.equal(await contactAdminServer(client, fakeInteraction(trace, client, { server: null, message: "m" })), false);
-  assert.deepEqual(trace, [DEFER, "reply (éphémère) Failed to retrieve the parameter 'server'. Please try again !"]);
+  assert.deepEqual(trace, [DEFER, "editReply Failed to retrieve the parameter 'server'. Please try again !"]);
 });
 
 test("serveur illisible : réponse puis journal, ou journal seul en appel interne", async () => {
@@ -177,7 +182,7 @@ test("serveur illisible : réponse puis journal, ou journal seul en appel intern
   assert.equal(await contactAdminServer(client, undefined, "g2", "m"), false);
   assert.deepEqual(trace, [
     DEFER, "guilds.fetch g1",
-    "reply (éphémère) Internal error : Failed to fetch the targeted server ! Please try again.",
+    "editReply Internal error : Failed to fetch the targeted server ! Please try again.",
     "log Failed to fetch the targeted server : Unknown Guild",
     "guilds.fetch g2",
     "log Failed to fetch the targeted server : Unknown Guild",
@@ -337,7 +342,7 @@ test("message absent : refus en réponse, ou au journal en appel interne", async
   assert.equal(await contactAdminServer(client, fakeInteraction(trace, client, { server: "g1", message: null })), false);
   assert.equal(await contactAdminServer(client, undefined, "g1", ""), false);
   assert.deepEqual(trace, [
-    DEFER, "guilds.fetch g1", "reply (éphémère) Parameter 'message' not found. Please try again.",
+    DEFER, "guilds.fetch g1", "editReply Parameter 'message' not found. Please try again.",
     "guilds.fetch g1", "log Parameter 'message' not found. Please try again.",
   ]);
 });
@@ -360,7 +365,7 @@ test("un administrateur aux MP fermés : journalisé par identifiant, l'envoi re
     "log SafeUser failed : Cannot send messages to this user",
     "dm:a2 Salut",
     "log Erreur pour l'envoies au admins : \nEchec de l'envoi pour le compte a1\n",
-    "editReply Message successfully sent to 2 admin(s) !",
+    "editReply Message delivered to 1 of 2 admin(s): the others did not receive it (closed direct messages or Discord error).",
   ]);
 });
 
@@ -425,14 +430,14 @@ test("contactAdminServer_frenchLocaleNoServer_refusedInFrench", async () => {
   const trace: string[] = [];
   const client = fakeClient(trace, {});
   assert.equal(await contactAdminServer(client, fakeInteraction(trace, client, { server: null, message: "m", locale: "fr" })), false);
-  assert.deepEqual(trace, [DEFER, "reply (éphémère) Impossible de lire le paramètre 'server'. Réessaie !"]);
+  assert.deepEqual(trace, [DEFER, "editReply Impossible de lire le paramètre 'server'. Réessaie !"]);
 });
 
 test("contactAdminServer_frenchLocaleNoMessage_refusedInFrenchLoggedInEnglishInternally", async () => {
   const trace: string[] = [];
   const client = fakeClient(trace, { roles: [{ id: "admin", admin: true, members: ["a1"] }] });
   assert.equal(await contactAdminServer(client, fakeInteraction(trace, client, { server: "g1", message: null, locale: "fr" })), false);
-  assert.ok(trace.includes("reply (éphémère) Paramètre 'message' introuvable. Réessaie."));
+  assert.ok(trace.includes("editReply Paramètre 'message' introuvable. Réessaie."));
 });
 
 test("contactAdminServer_frenchLocaleDelivered_confirmedInFrench", async () => {
@@ -441,6 +446,46 @@ test("contactAdminServer_frenchLocaleDelivered_confirmedInFrench", async () => {
   const client = fakeClient(trace, { roles: [{ id: "admin", admin: true, members: ["a1"] }] });
   assert.equal(await contactAdminServer(client, fakeInteraction(trace, client, { server: "g1", message: "Bonjour", locale: "fr" })), true);
   assert.equal(trace.at(-1), "editReply Message envoyé à 1 administrateur(s) !");
+});
+
+test("contactAdminServer_frenchServerUnreadable_refusalEditsDeferredReply", async () => {
+  const trace: string[] = [];
+  const client = fakeClient(trace, { fetch: "throw" });
+
+  await contactAdminServer(client, fakeInteraction(trace, client, { server: "g1", message: "m", locale: "fr" }));
+
+  assert.ok(trace.includes("editReply Erreur interne : le serveur visé est introuvable ! Réessaie."));
+  assert.equal(trace.some((t) => t.startsWith("log safeReply failed")), false);
+});
+
+test("contactAdminServer_frenchSomeAdminsClosedDms_reportsDeliveredOfTotal", async () => {
+  await setAdminRole("g1", null);
+  const trace: string[] = [];
+  const client = fakeClient(trace, { roles: [{ id: "admin", admin: true, members: ["a1", "a2"] }], closedDms: ["a1"] });
+
+  await contactAdminServer(client, fakeInteraction(trace, client, { server: "g1", message: "Salut", locale: "fr" }));
+
+  assert.equal(trace.at(-1), "editReply Message remis à 1 administrateur(s) sur 2 : les autres ne l'ont pas reçu (messages privés fermés ou erreur Discord).");
+});
+
+test("contactAdminServer_frenchAllAdminsClosedDms_repliesNotDelivered", async () => {
+  await setAdminRole("g1", null);
+  const trace: string[] = [];
+  const client = fakeClient(trace, { roles: [{ id: "admin", admin: true, members: ["a1"] }], closedDms: ["a1"] });
+
+  await contactAdminServer(client, fakeInteraction(trace, client, { server: "g1", message: "Salut", locale: "fr" }));
+
+  assert.equal(trace.at(-1), "editReply Message non remis : aucun administrateur ne l'a reçu (messages privés fermés ou erreur Discord). Il ne compte pas dans ton quota d'envois.");
+});
+
+test("contactAdminServer_englishAllAdminsClosedDms_repliesNotDelivered", async () => {
+  await setAdminRole("g1", null);
+  const trace: string[] = [];
+  const client = fakeClient(trace, { roles: [{ id: "admin", admin: true, members: ["a1"] }], closedDms: ["a1"] });
+
+  await contactAdminServer(client, fakeInteraction(trace, client, { server: "g1", message: "Salut" }));
+
+  assert.match(trace.at(-1) ?? "", /^editReply Message not delivered: no admin received it/);
 });
 
 test("ferme la base à la fin de la suite", async () => {
