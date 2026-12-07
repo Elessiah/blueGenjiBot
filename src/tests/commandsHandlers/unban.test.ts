@@ -10,6 +10,7 @@ const TMP_DIR = path.join(os.tmpdir(), `bgenji-unban-${randomUUID()}`);
 fs.mkdirSync(TMP_DIR, { recursive: true });
 process.env.BDD_PATH = path.join(TMP_DIR, "bot.sqlite");
 process.env.OWNER_ID = "900000000000000001";
+process.env.PRESIDENT = "900000000000000002";
 process.env.INFO_SERV = "800000000000000001";
 process.env.SERV_GENJI = "700000000000000001";
 process.env.SERV_RIVALS = "700000000000000002";
@@ -282,4 +283,106 @@ test("unban_whileRestoring_unavailableReplyAndNoThrow", async () => {
   }
 
   assert.deepEqual(replies, [UNBAN_TEXTS.en.unavailable]);
+});
+
+// D118 (2026-12-07) : /unban réservée au staff BlueGenji.
+const PARTNER_GUILD = "700000000000000099";
+const PARTNER_ADMIN = "600000000000000001";
+const allowed = async () => true;
+const denied = async () => false;
+
+/** Interaction `/unban id_ban:<target>` d'un auteur donné, sur un serveur donné. */
+function gatedInteraction(target: string, author: string, guildId: string, replies: string[], locale = "fr"): ChatInputCommandInteraction {
+  return {
+    client: fakeClient(),
+    reply: async ({ content }: { content: string }) => { replies.push(content); },
+    editReply: async () => undefined,
+    guild: { id: guildId, memberCount: 500, members: { cache: new Map() } },
+    guildId,
+    user: { id: author },
+    member: { id: author },
+    channel: {},
+    locale,
+    options: { getString: () => target },
+  } as unknown as ChatInputCommandInteraction;
+}
+
+/** Pose une exclusion de `target`. */
+async function banRow(target: string): Promise<void> {
+  const bdd = await getBddInstance();
+  await bdd.set("Ban", ["id_user", "id_moderator", "id_reason"], [target, "400000000000000001", "reason-gate"]);
+}
+
+async function bansOf(target: string): Promise<number> {
+  const bdd = await getBddInstance();
+  return (await bdd.raw<{ id_user: string }>("SELECT id_user FROM Ban WHERE id_user = ?", [target])).length;
+}
+
+test("unban_partnerAdminOf50PlusServer_refusedBanKept", async () => {
+  const target = "500000000000000101";
+  await banRow(target);
+  const replies: string[] = [];
+
+  const actual = await unban(fakeClient(), gatedInteraction(target, PARTNER_ADMIN, PARTNER_GUILD, replies), allowed);
+
+  assert.equal(actual, false);
+  assert.deepEqual(replies, [UNBAN_TEXTS.fr.noPermission]);
+  assert.equal(await bansOf(target), 1);
+});
+
+test("unban_partnerAdminEnglish_refusalInEnglishAsksStaff", async () => {
+  const replies: string[] = [];
+
+  await unban(fakeClient(), gatedInteraction("500000000000000102", PARTNER_ADMIN, PARTNER_GUILD, replies, "en-US"), allowed);
+
+  assert.deepEqual(replies, [UNBAN_TEXTS.en.noPermission]);
+  assert.match(UNBAN_TEXTS.en.noPermission, /contact BlueGenji staff/);
+});
+
+test("unban_blueGenjiServerNonStaff_refused", async () => {
+  const target = "500000000000000103";
+  await banRow(target);
+  const replies: string[] = [];
+
+  const actual = await unban(fakeClient(), gatedInteraction(target, PARTNER_ADMIN, process.env.SERV_GENJI as string, replies), denied);
+
+  assert.equal(actual, false);
+  assert.equal(await bansOf(target), 1);
+});
+
+test("unban_blueGenjiStaffFromRivals_banLifted", async () => {
+  const target = "500000000000000104";
+  await banRow(target);
+  const replies: string[] = [];
+
+  const actual = await unban(fakeClient(), gatedInteraction(target, PARTNER_ADMIN, process.env.SERV_RIVALS as string, replies), allowed);
+
+  assert.equal(actual, true);
+  assert.deepEqual(replies, [UNBAN_TEXTS.fr.done]);
+  assert.equal(await bansOf(target), 0);
+});
+
+test("unban_ownerFromPartnerGuild_banLiftedWithoutCheck", async () => {
+  const target = "500000000000000105";
+  await banRow(target);
+
+  await unban(fakeClient(), gatedInteraction(target, OWNER, PARTNER_GUILD, []), denied);
+
+  assert.equal(await bansOf(target), 0);
+});
+
+test("unban_presidentFromPartnerGuild_banLifted", async () => {
+  const target = "500000000000000106";
+  await banRow(target);
+
+  await unban(fakeClient(), gatedInteraction(target, process.env.PRESIDENT as string, PARTNER_GUILD, []), denied);
+
+  assert.equal(await bansOf(target), 0);
+});
+
+test("unban_refusal_neverMentionsMemberThreshold", () => {
+  assert.doesNotMatch(UNBAN_TEXTS.fr.noPermission, /50/);
+  assert.doesNotMatch(UNBAN_TEXTS.en.noPermission, /50/);
+  assert.match(UNBAN_TEXTS.fr.noPermission, /staff BlueGenji/);
+  assert.match(UNBAN_TEXTS.en.noPermission, /BlueGenji staff/);
 });

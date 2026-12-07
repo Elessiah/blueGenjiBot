@@ -18,7 +18,7 @@ import {langOf} from "../tournament/staffMessageView.js";
  * salons partenaires.
  * @param client Client Discord utilisé pour les appels API.
  * @param interaction Interaction utilisateur en cours.
- * @returns `false` si permissions insuffisantes; sinon `true` après tentative de diffusion globale (même avec erreurs partielles).
+ * @returns `false` si permissions insuffisantes ou quota des envois du staff atteint (l'auteur a reçu le refus) ; sinon `true` après tentative de diffusion globale (même avec erreurs partielles).
  */
 async function broadcast(client: Client,
                          interaction: ChatInputCommandInteraction): Promise<boolean> {

@@ -87,23 +87,27 @@ async function getAdhesion(client: Client,
         );
         return;
     }
-    // Sans permission, rien ne part vers le rôle : l'auteur reçoit sa copie.
-    let roleMembers: GuildMember[] | null = null;
-    if (!memberPermMissing && role !== null) {
-        const check = await checkRole(client, interaction, role, member, {intInterval, withChannel: channel !== null, lang});
-        if (check === REFUSED) return;
-        roleMembers = check;
-    }
     // Sans permission, l'auteur ne reçoit que sa propre copie : pas de quota.
     // Avec, tout envoi en message privé à un membre ou à un rôle compte, texte
     // par défaut compris : sans cela, un compte détourné relançait sans fin
-    // l'envoi à un rôle de 50 membres.
+    // l'envoi à un rôle de 50 membres. Le quota est réservé **avant** la
+    // lecture des membres du rôle (`checkRole`), qui relit toute la liste des
+    // membres du serveur chez Discord : un compte au bout de son quota ne la
+    // fait plus relire en boucle.
     const quota = !memberPermMissing && (member !== null || role !== null)
         ? reserveStaffDm(interaction.user.id)
         : null;
     if (quota && !quota.allowed) {
         await safeFollowUp(interaction, quota.refusal(lang), true, []);
         return;
+    }
+    // Sans permission, rien ne part vers le rôle : l'auteur reçoit sa copie.
+    let roleMembers: GuildMember[] | null = null;
+    if (!memberPermMissing && role !== null) {
+        const check = await checkRoleReleasing(quota,
+            () => checkRole(client, interaction, role, member, {intInterval, withChannel: channel !== null, lang}));
+        if (check === REFUSED) return;
+        roleMembers = check;
     }
     const refusals: string[] = [];
     const dmStats: DmStats = {delivered: 0};
@@ -119,6 +123,25 @@ async function getAdhesion(client: Client,
             { message, channel, member, role },
             { intInterval, nextTransmission }
         );
+    }
+}
+
+/**
+ * Lit les membres du rôle visé (`checkRole`) et, si la lecture refuse ou
+ * lève, rend l'envoi réservé (l'essai reste compté) : rien n'est parti.
+ * @param quota Réservation du quota, ou `null` sans quota.
+ * @param check Lecture du rôle.
+ * @returns Le résultat de la lecture.
+ */
+async function checkRoleReleasing(quota: StaffDmReservation | null,
+                                  check: () => ReturnType<typeof checkRole>): ReturnType<typeof checkRole> {
+    try {
+        const result = await check();
+        if (result === REFUSED && quota?.allowed) quota.release();
+        return result;
+    } catch (error) {
+        if (quota?.allowed) quota.release();
+        throw error;
     }
 }
 

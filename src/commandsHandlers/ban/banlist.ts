@@ -10,7 +10,7 @@ import {sendLog} from "../../safe/sendLog.js";
 import {splitForDiscord} from "../../utils/splitForDiscord.js";
 import {cutText} from "../../utils/cutText.js";
 import {safeErrorDetail} from "../../safe/errorGuards.js";
-import {isBlueGenjiGuild} from "../admin/setTournamentLink.js";
+import {isBlueGenjiStaff} from "../../check/blueGenjiStaff.js";
 import {langOf, type Lang} from "../../tournament/staffMessageView.js";
 import type {PermissionCheck} from "../../check/requireStaff.js";
 import {warnRefusalOnce} from "../../check/refusalWarn.js";
@@ -18,9 +18,9 @@ import {warnRefusalOnce} from "../../check/refusalWarn.js";
 /** Refus de `/ban-list`, dans les deux langues du bot. */
 export const BANLIST_REFUSAL: Record<Lang, string> = {
     fr: "La liste des exclusions du réseau est réservée au staff BlueGenji (depuis un serveur BlueGenji).\n" +
-        "Pour lever une exclusion avec /unban, utilise l'identifiant Discord du joueur concerné.",
+        "Pour faire lever une exclusion, contacte le staff BlueGenji.",
     en: "The network ban list is reserved for BlueGenji staff (from a BlueGenji server).\n" +
-        "To lift a ban with /unban, use the Discord ID of the player concerned.",
+        "To have a ban lifted, contact BlueGenji staff.",
 };
 
 /** Base indisponible (restauration), dans les deux langues du bot. */
@@ -102,30 +102,20 @@ export async function mapWithConcurrency<T, R>(items: readonly T[], limit: numbe
 }
 
 /**
- * Qui lit la liste complète des exclusions : le titulaire et la présidence,
- * d'où qu'ils la demandent, et le staff d'un serveur BlueGenji
- * (`checkPermissions` lancé **depuis** `SERV_GENJI` / `SERV_RIVALS`).
+ * Qui lit la liste complète des exclusions : le staff BlueGenji
+ * ({@link isBlueGenjiStaff}).
  *
  * Avant, `checkPermissions` seul suffisait : l'administrateur de **tout**
- * serveur où le bot est installé — y compris un serveur créé pour l'occasion —
- * lisait la liste de tout le réseau (pseudos, modérateurs, motifs). Pas de
- * liste énumérable sans droit : un administrateur partenaire garde
- * `/ban-user-…` et `/unban` (par l'identifiant Discord du joueur), pas la
- * liste.
+ * serveur où le bot est installé lisait la liste de tout le réseau (pseudos,
+ * modérateurs, motifs). Un administrateur partenaire garde `/ban-user-…`, pas
+ * la liste ni `/unban`.
  * @param interaction Interaction `/ban-list`.
  * @param check Vérification des droits (défaut : `checkPermissions`).
  * @returns `true` si l'auteur peut lire la liste.
  */
 export async function canReadBanList(interaction: ChatInputCommandInteraction,
                                      check: PermissionCheck = checkPermissions): Promise<boolean> {
-    const userId = interaction.user.id;
-    if (userId === process.env.OWNER_ID || userId === process.env.PRESIDENT) {
-        return true;
-    }
-    if (!isBlueGenjiGuild(interaction.guildId)) {
-        return false;
-    }
-    return check(interaction);
+    return isBlueGenjiStaff(interaction, check);
 }
 
 /**

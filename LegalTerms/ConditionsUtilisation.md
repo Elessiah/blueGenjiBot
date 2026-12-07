@@ -2,7 +2,7 @@
 
 # Conditions d'Utilisation — BlueGenji Bot
 
-**Dernière mise à jour** : 29 novembre 2026
+**Dernière mise à jour** : 8 décembre 2026
 
 > Copie du texte publié sur [https://bluegenji-esport.fr/terms-of-service-bot](https://bluegenji-esport.fr/terms-of-service-bot), **qui fait foi** en cas de divergence. Ne modifiez pas ce fichier à la main : il est régénéré depuis le site (`lib/shared/bot-legal-content.ts` d'AppBlueGenji).
 
@@ -40,7 +40,7 @@ Chacun reste responsable des annonces qu'il publie : le Bot les recopie telles q
 
 ## 04. Modération du relais
 
-Les administrateurs de tout serveur où le Bot est installé et qui compte au moins 50 membres, comptes de bots compris — seuil dont les serveurs de l'association sont dispensés — (ou les titulaires du rôle d'administration du Bot que ces serveurs désignent), ainsi que le titulaire du Bot et la présidence de l'association depuis ces mêmes serveurs, peuvent **exclure un utilisateur du relais** en cas de manquement à ces conditions : il ne peut plus utiliser les commandes du Bot, ses annonces ne sont plus relayées et les copies de celles que le Bot suit encore (au moins les 7 derniers jours) sont retirées. L'exclusion vaut pour tout le réseau de serveurs partenaires ; son motif est obligatoire et consigné au journal de modération.
+Les administrateurs de tout serveur où le Bot est installé et qui compte au moins 50 membres, comptes de bots compris — seuil dont les serveurs de l'association sont dispensés — (ou les titulaires du rôle d'administration du Bot que ces serveurs désignent), ainsi que le titulaire du Bot et la présidence de l'association depuis ces mêmes serveurs, peuvent **exclure un utilisateur du relais** en cas de manquement à ces conditions : il ne peut plus utiliser les commandes du Bot, ses annonces ne sont plus relayées et les copies de celles que le Bot suit encore (au moins les 7 derniers jours) sont retirées. L'exclusion vaut pour tout le réseau de serveurs partenaires ; son motif est obligatoire et consigné au journal de modération. Seul le staff de l'association — le titulaire du Bot et la présidence de l'association, d'où qu'ils la lancent, et les administrateurs (ou titulaires du rôle d'administration du Bot) des serveurs de l'association, depuis ces serveurs — lève une exclusion (**/unban**) ; les administrateurs des autres serveurs le lui demandent.
 
 L'association peut aussi restreindre ou suspendre l'accès au Bot en cas de manquement. Une exclusion se conteste par les moyens indiqués à la section Contact.
 

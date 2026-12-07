@@ -20,7 +20,8 @@ import { manageDistribution } from "./messages/manageDistribution.js";
 import { sendAlert, sendLog } from "./safe/sendLog.js";
 import { installProcessGuards, reportError } from "./safe/processGuards.js";
 import { isBddRestoringError } from "./bdd/restoringError.js";
-import { replyRestoring } from "./safe/replyRestoring.js";
+import { replyRestoring, UNAVAILABLE_REPLY } from "./safe/replyRestoring.js";
+import { langOf } from "./tournament/staffMessageView.js";
 import { safeReact } from "./safe/safeReact.js";
 import { safeReply } from "./safe/safeReply.js";
 import { updateCommands } from "./utils/updateCommands.js";
@@ -109,7 +110,7 @@ client.on("interactionCreate", async (interaction) => {
     if (banVerdict === "UNKNOWN") {
       await safeReply(
         interaction as ChatInputCommandInteraction,
-        "Service temporarily unavailable, please try again in a moment.",
+        UNAVAILABLE_REPLY[langOf(interaction.locale)],
       );
       return;
     }

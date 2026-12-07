@@ -291,3 +291,32 @@ test("getAdhesion_englishLocaleImmediateOverCap_refusalInEnglish", async () => {
   const reply = trace.find((t) => t.startsWith("followUp Sending failed!"));
   assert.match(reply ?? "", /\nDM sending refused: The role “Membres” has 51 members/);
 });
+
+test("getAdhesion_overQuotaRoleReminder_refusedBeforeMemberFetch", async () => {
+  // Au bout du quota, la liste des membres du serveur n'est plus relue chez
+  // Discord : le refus du quota vient avant la lecture du rôle.
+  resetStaffDmQuotaForTests();
+  for (let i = 0; i < STAFF_DM_LIMIT; i++) reserveStaffDm("owner-1");
+  const trace: string[] = [];
+  const setup: Setup = { members: 3, interval: "7", incompleteCache: true };
+
+  await getAdhesion(quietClient, fakeInteraction(trace, setup));
+
+  assert.equal(setup.fetches ?? 0, 0);
+  assert.match(trace[1], /^followUp Limite de 10 envois par heure atteinte/);
+  resetStaffDmQuotaForTests();
+});
+
+test("getAdhesion_roleRefusedByCheck_sendReleasedAttemptKept", async () => {
+  // Un rôle refusé (51 membres) n'envoie rien : l'envoi est rendu, l'essai
+  // reste compté (le compte peut encore envoyer ; il ne relit pas sans fin).
+  resetStaffDmQuotaForTests();
+  for (let i = 0; i < STAFF_DM_LIMIT - 1; i++) reserveStaffDm("owner-1");
+  await getAdhesion(quietClient, fakeInteraction([], { members: 51, interval: "30" }));
+  const trace: string[] = [];
+
+  await getAdhesion(quietClient, fakeInteraction(trace, { members: 2, message: "Texte libre" }));
+
+  assert.doesNotMatch(trace[1] ?? "", /Limite de/);
+  resetStaffDmQuotaForTests();
+});

@@ -317,9 +317,9 @@ const commands = {
     "unban": {
         handler: unban,
         parameters: {
-            description: "Lift a ban from the bot service (servers with 50+ members) (SERVER ADMIN / BOT ADMIN ROLE)",
+            description: "Lift a ban from the bot service (BLUEGENJI STAFF, from a BlueGenji server)",
             description_localizations: {
-                fr: "Lève une exclusion du bot (serveurs de 50+ membres) (ADMIN DU SERVEUR / RÔLE ADMIN DU BOT)",
+                fr: "Lève une exclusion du bot (STAFF BLUEGENJI, depuis un serveur BlueGenji)",
             },
             options: [
                 {

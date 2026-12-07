@@ -17,8 +17,8 @@ import { getBddInstance, resetBddInstance, setBddRestoring } from "../../bdd/Bdd
 import { setupIntervalAdhesion } from "../../adhesion/setupIntervalAdhesion.js";
 import { ITERATION_UNLIMITED } from "../../adhesion/iteration.js";
 import { nextTransmissionAfter } from "../../adhesion/nextTransmission.js";
-import { CUSTOM_DM_REMINDER_CAP_TEXTS, MAX_CUSTOM_DM_REMINDERS } from "../../adhesion/setupIntervalAdhesion.js";
-import type { ChatInputCommandInteraction, Client, GuildMember } from "discord.js";
+import { RECURRING_REMINDER_CAP_TEXTS, MAX_RECURRING_REMINDERS } from "../../adhesion/setupIntervalAdhesion.js";
+import type { ChatInputCommandInteraction, Client, GuildMember, TextChannel } from "discord.js";
 
 /**
  * Ce que la pose d'un rappel **ecrit**, et ce qu'elle refuse d'ecrire.
@@ -180,20 +180,20 @@ test("setupIntervalAdhesion_nullMessage_savedAsEmptyString", async () => {
 });
 
 test("setupIntervalAdhesion_sixthRecurringCustomDmReminder_refusedFrNotSaved", async () => {
-  for (let i = 0; i < MAX_CUSTOM_DM_REMINDERS; i++) {
+  for (let i = 0; i < MAX_RECURRING_REMINDERS; i++) {
     await poserVersMembre({ author: "auteur-cap", guild: "guild-1", message: "Texte libre" });
   }
 
   const trace = await poserVersMembre({ author: "auteur-cap", guild: "guild-1", message: "Texte libre" });
 
-  assert.equal((await rappelsDe("auteur-cap", "guild-1")).length, MAX_CUSTOM_DM_REMINDERS);
-  assert.deepEqual(trace.followUps, [CUSTOM_DM_REMINDER_CAP_TEXTS.fr]);
+  assert.equal((await rappelsDe("auteur-cap", "guild-1")).length, MAX_RECURRING_REMINDERS);
+  assert.deepEqual(trace.followUps, [RECURRING_REMINDER_CAP_TEXTS.fr]);
 });
 
 test("setupIntervalAdhesion_capReachedEnglishLocale_refusalInEnglish", async () => {
   const trace = await poserVersMembre({ author: "auteur-cap", guild: "guild-1", message: "Texte libre", locale: "en-US" });
 
-  assert.deepEqual(trace.followUps, [CUSTOM_DM_REMINDER_CAP_TEXTS.en]);
+  assert.deepEqual(trace.followUps, [RECURRING_REMINDER_CAP_TEXTS.en]);
 });
 
 test("setupIntervalAdhesion_capReachedOtherGuild_refusedNotSaved", async () => {
@@ -202,15 +202,15 @@ test("setupIntervalAdhesion_capReachedOtherGuild_refusedNotSaved", async () => {
   const trace = await poserVersMembre({ author: "auteur-cap", guild: "guild-2", message: "Texte libre" });
 
   assert.equal((await rappelsDe("auteur-cap", "guild-2")).length, 0);
-  assert.deepEqual(trace.followUps, [CUSTOM_DM_REMINDER_CAP_TEXTS.fr]);
+  assert.deepEqual(trace.followUps, [RECURRING_REMINDER_CAP_TEXTS.fr]);
 });
 
 test("setupIntervalAdhesion_capReachedFiniteRecurringReminder_refused", async () => {
   // Un rappel à nombre d'envois fini mais à cadence est récurrent : compté.
   const trace = await poserVersMembre({ author: "auteur-cap", guild: "guild-1", message: "Texte libre", iteration: 1 });
 
-  assert.equal((await rappelsDe("auteur-cap", "guild-1")).length, MAX_CUSTOM_DM_REMINDERS);
-  assert.deepEqual(trace.followUps, [CUSTOM_DM_REMINDER_CAP_TEXTS.fr]);
+  assert.equal((await rappelsDe("auteur-cap", "guild-1")).length, MAX_RECURRING_REMINDERS);
+  assert.deepEqual(trace.followUps, [RECURRING_REMINDER_CAP_TEXTS.fr]);
 });
 
 test("setupIntervalAdhesion_capReachedExpiryReminderWithoutInterval_saved", async () => {
@@ -218,26 +218,67 @@ test("setupIntervalAdhesion_capReachedExpiryReminderWithoutInterval_saved", asyn
   // pas récurrent : jamais refusé par le plafond.
   await poserVersMembre({ author: "auteur-cap", guild: "guild-1", message: "Texte libre", intInterval: 0, iteration: 1 });
 
-  assert.equal((await rappelsDe("auteur-cap", "guild-1")).length, MAX_CUSTOM_DM_REMINDERS + 1);
+  assert.equal((await rappelsDe("auteur-cap", "guild-1")).length, MAX_RECURRING_REMINDERS + 1);
 });
 
-test("setupIntervalAdhesion_capReachedDefaultText_saved", async () => {
-  await poserVersMembre({ author: "auteur-cap", guild: "guild-1", message: null });
+test("setupIntervalAdhesion_capReachedDefaultTextToMember_refusedNotSaved", async () => {
+  // Le texte par défaut vers un membre ou un rôle (jusqu'à 50 messages privés
+  // par envoi) est récurrent comme un autre : compté.
+  const trace = await poserVersMembre({ author: "auteur-cap", guild: "guild-1", message: null });
 
-  assert.equal((await rappelsDe("auteur-cap", "guild-1")).length, MAX_CUSTOM_DM_REMINDERS + 2);
+  assert.equal((await rappelsDe("auteur-cap", "guild-1")).length, MAX_RECURRING_REMINDERS + 1);
+  assert.deepEqual(trace.followUps, [RECURRING_REMINDER_CAP_TEXTS.fr]);
+});
+
+test("setupIntervalAdhesion_capReachedChannelOnlyReminder_refusedNotSaved", async () => {
+  // Un rappel récurrent vers un salon seul n'échappe plus au plafond.
+  const trace: Trace = { followUps: [] };
+  const interaction = {
+    ...fakeInteraction(trace),
+    guild: { id: "guild-3" },
+    user: { id: "auteur-cap" },
+  } as unknown as ChatInputCommandInteraction;
+  await setupIntervalAdhesion(
+    fakeClient(),
+    interaction,
+    { message: "spam", channel: { id: "salon-1" } as unknown as TextChannel, member: null, role: null },
+    { intInterval: 1, nextTransmission: new Date("2026-10-01T08:00:00Z") },
+  );
+
+  assert.equal((await rappelsDe("auteur-cap", "guild-3")).length, 0);
+  assert.deepEqual(trace.followUps, [RECURRING_REMINDER_CAP_TEXTS.fr]);
+});
+
+test("setupIntervalAdhesion_capCountsChannelAndDefaultTextReminders", async () => {
+  // Rappels récurrents mêlés (texte par défaut ou personnalisé) : le sixième, sur un autre serveur, est refusé.
+  for (let i = 0; i < MAX_RECURRING_REMINDERS; i++) {
+    await poserVersMembre({ author: "auteur-mixte", guild: "guild-1", message: i % 2 === 0 ? null : "Texte" });
+  }
+
+  const trace = await poserVersMembre({ author: "auteur-mixte", guild: "guild-2", message: null });
+
+  assert.equal((await rappelsDe("auteur-mixte", "guild-2")).length, 0);
+  assert.deepEqual(trace.followUps, [RECURRING_REMINDER_CAP_TEXTS.fr]);
+});
+
+test("setupIntervalAdhesion_capRefusal_namesOtherServersInBothLanguages", () => {
+  assert.match(RECURRING_REMINDER_CAP_TEXTS.fr, /tous serveurs confondus/);
+  assert.match(RECURRING_REMINDER_CAP_TEXTS.fr, /serveur où il a été posé/);
+  assert.match(RECURRING_REMINDER_CAP_TEXTS.en, /across all servers/);
+  assert.match(RECURRING_REMINDER_CAP_TEXTS.en, /server where it was set/);
 });
 
 test("setupIntervalAdhesion_expiryRemindersWithoutInterval_doNotUseSlots", async () => {
   // Des rappels de péremption à texte (cadence 0) ne prennent pas de place :
   // l'auteur pose encore un rappel récurrent.
-  for (let i = 0; i < MAX_CUSTOM_DM_REMINDERS; i++) {
+  for (let i = 0; i < MAX_RECURRING_REMINDERS; i++) {
     await poserVersMembre({ author: "auteur-peremption", guild: "guild-1", message: "Péremption", intInterval: 0, iteration: 1 });
   }
 
   const trace = await poserVersMembre({ author: "auteur-peremption", guild: "guild-1", message: "Texte libre" });
 
-  assert.equal((await rappelsDe("auteur-peremption", "guild-1")).length, MAX_CUSTOM_DM_REMINDERS + 1);
-  assert.ok(!trace.followUps.includes(CUSTOM_DM_REMINDER_CAP_TEXTS.fr));
+  assert.equal((await rappelsDe("auteur-peremption", "guild-1")).length, MAX_RECURRING_REMINDERS + 1);
+  assert.ok(!trace.followUps.includes(RECURRING_REMINDER_CAP_TEXTS.fr));
 });
 
 test("setupIntervalAdhesion_englishLocaleScheduled_confirmationInEnglish", async () => {

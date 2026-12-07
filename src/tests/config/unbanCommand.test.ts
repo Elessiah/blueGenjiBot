@@ -22,3 +22,12 @@ test("unbanCommand_description_hasFrenchLocalization", () => {
 
   assert.match(params.description_localizations?.fr ?? "", /^Lève une exclusion/);
 });
+
+test("unbanCommand_description_namesBlueGenjiStaffWithoutMemberThreshold", () => {
+  const params = commands.unban.parameters as unknown as UnbanParameters & { description: string };
+
+  assert.match(params.description, /BLUEGENJI STAFF/);
+  assert.match(params.description_localizations?.fr ?? "", /STAFF BLUEGENJI/);
+  assert.doesNotMatch(params.description, /50/);
+  assert.doesNotMatch(params.description_localizations?.fr ?? "", /50/);
+});
