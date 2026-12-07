@@ -230,15 +230,19 @@ JSON
 }
 
 # Texte d'erreur du statut, relu tel quel sur Discord (/backup-check, rapport
-# du lundi) : un chemin absolu n'y garde que son dernier élément (ni compte ni
-# dossier d'installation) — le journal, lui, garde la cause complète.
+# du lundi) : un chemin absolu (en début de texte, après une espace, « ( », « = »
+# ou un guillemet) n'y garde que son dernier élément (ni compte ni dossier
+# d'installation) — le journal, lui, garde la cause complète. Seul le texte
+# jusqu'à une espace est réduit : les chemins de la configuration n'en
+# contiennent pas. Aucune cause ne cite un nom de remote : il ne va qu'au
+# journal.
 # Antislash, guillemet et caractères de contrôle (tabulation, retour chariot
 # d'une sortie rclone) casseraient le JSON, et un JSON invalide ferait
 # afficher au bot « aucune sauvegarde » au lieu de la vraie cause de l'échec
 # — ou retirerait l'échec de l'historique relu par le rapport du lundi.
 status_text() {
   printf '%s' "$1" | tr '\n\r\t' '   ' \
-    | sed -E 's#(^|[ (])/([^ ()]*/)?([^/ ()]+)/?#\1\3#g' \
+    | sed -E 's#(^|[ (='\''"])/([^ ()]*/)?([^/ ()]+)/?#\1\3#g' \
     | tr -d '\000-\037\\"'
 }
 

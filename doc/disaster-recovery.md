@@ -26,7 +26,7 @@ chiffrées, et le fournisseur du stockage n'a aucun moyen de les lire. Ils se
 gardent **hors de la machine** (gestionnaire de mots de passe, clé USB rangée
 hors ligne), **jamais dans un dépôt git** :
 
-- **Clé privée `age`** (`~/.bluegenji-backup.key`) : seule clé qui déchiffre les archives des bases. Post-quantique (`AGE-SECRET-KEY-PQ-1…`) ; pendant les 30 jours qui suivent le passage aux clés post-quantiques, le fichier porte aussi l'ancienne clé classique, seule à ouvrir les archives d'avant (`backup-onedrive.md`, « Passage aux clés post-quantiques ») : garder la copie **des deux** jusqu'à la purge de la dernière archive classique.
+- **Clé privée `age`** (`~/.bluegenji-backup.key`) : seule clé qui déchiffre les archives des bases. Post-quantique (`AGE-SECRET-KEY-PQ-1…`) ; après le passage aux clés post-quantiques, le fichier porte aussi l'ancienne clé classique, seule à ouvrir les archives d'avant, au moins 31 jours après la **dernière** sauvegarde chiffrée pour elle (un retour arrière repousse d'autant ce délai ; `backup-onedrive.md`, « Passage aux clés post-quantiques », étape 7) : garder la copie **des deux** jusqu'à la purge de la dernière archive classique, corbeille et versions du stockage comprises.
 - **`rclone.conf`** (`~/.config/rclone/rclone.conf` ; `rclone config file` donne le chemin exact) : accès au stockage distant (`distant`) et au remote chiffré des images (`distant-crypt`).
 - **Les deux mots de passe du remote `crypt`** (mot de passe et sel), en clair : `rclone.conf` ne les garde qu'obscurcis, et sans eux une copie perdue de `rclone.conf` rend les images irrécupérables.
 - **`.env` du bot** (`<bot>/.env`) : jeton du bot, `OWNER_ID`, `INTERNAL_API_TOKEN`, variables `BACKUP_*`.

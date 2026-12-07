@@ -179,9 +179,12 @@ sudo apt update && sudo apt install -y -t bookworm-backports golang-1.23-go
 puis remplacer `go` par `/usr/lib/go-1.23/bin/go` dans la commande `go install`
 du § 1 bis. Si `golang-1.23-go` a quitté les rétroportages (`apt` répond
 « Unable to locate package »), prendre le plus récent qui y reste
-(`apt-cache search '^golang-1\.2[3-9]-go$'`, même chemin avec son numéro), ou
-l'archive officielle de <https://go.dev/dl/> (`linux-arm64`), contrôlée par
-`sha256sum -c` contre la somme affichée sur cette page avant de la décompresser.
+(`apt-cache search '^golang-1\.2[3-9]-go$'`, même chemin avec son numéro) ; à
+défaut, vérifier la preuve Sigsum du § 1 bis sur une autre machine munie de
+Go 1.23 au moins (mêmes commandes, jusqu'à `PREUVE-OK`), puis copier l'archive
+vérifiée sur le Raspberry et y refaire le `sha256sum -c` avant de l'installer
+— jamais un Go téléchargé dont seule la page de téléchargement atteste la
+somme.
 
 **`rclone` ne doit pas venir d'APT** : Debian livre une version de 2022, trop
 ancienne pour certains fournisseurs (sur OneDrive, elle échoue à l'envoi en
@@ -478,19 +481,32 @@ s'efface : les fichiers classiques sont gardés à côté, pour le retour arriè
      && grep -q '^AGE-SECRET-KEY-1' ~/.bluegenji-backup.key \
      && cp -p ~/.bluegenji-backup.key ~/.bluegenji-backup-classique.key \
      && cmp ~/.bluegenji-backup.key ~/.bluegenji-backup-classique.key \
-     && (set -o pipefail; cat ~/.bluegenji-backup-pq.key ~/.bluegenji-backup-classique.key \
-           | install -m 600 /dev/stdin ~/.bluegenji-backup.key) \
+     && (set -o pipefail; cat ~/.bluegenji-backup-classique.key ~/.bluegenji-backup-pq.key \
+           | install -m 600 /dev/stdin ~/.bluegenji-backup.key.new) \
+     && test "$(grep -c '^AGE-SECRET-KEY-' ~/.bluegenji-backup.key.new)" = 2 \
+     && mv ~/.bluegenji-backup.key.new ~/.bluegenji-backup.key \
      && grep -c '^AGE-SECRET-KEY-' ~/.bluegenji-backup.key   # 2
    ```
 
-   Chaque commande ne part que si la précédente a réussi : rien n'est remplacé
-   tant que les deux clés n'ont pas été trouvées et que la copie classique n'est
-   pas identique à l'original (`cmp`) — un disque plein ne fait donc pas perdre
-   l'ancienne clé. Les deux clés privées passent directement dans le fichier
-   final, déjà en `600` : aucun fichier intermédiaire lisible par un autre
-   compte. Sans le `2` final, ne pas continuer :
-   `~/.bluegenji-backup-classique.key` garde l'ancienne clé intacte. Le
-   `test ! -e` empêche une seconde exécution d'écraser cette copie.
+   Chaque commande ne part que si la précédente a réussi : le fichier du bot
+   n'est remplacé (`mv`, d'un seul geste) qu'une fois le nouveau écrit en
+   entier avec ses deux clés, et la copie classique identique à l'original
+   (`cmp`) — un disque plein laisse donc `~/.bluegenji-backup.key` tel quel.
+   Les deux clés privées passent directement dans un fichier déjà en `600` :
+   aucun fichier intermédiaire lisible par un autre compte. La clé classique
+   reste **la première** du fichier : la version en service, qui cite en
+   entier la première clé de ce fichier quand une vérification échoue, n'y
+   lirait sinon que la clé post-quantique (≈ 2 000 caractères, refusée par
+   Discord). Le `test ! -e` empêche une seconde exécution d'écraser la copie
+   classique.
+
+   Sans le `2` final, ne pas continuer : l'ancien fichier est intact. Pour
+   recommencer (place libérée), retirer les restes, puis relancer le bloc :
+
+   ```bash
+   grep -q '^AGE-SECRET-KEY-1' ~/.bluegenji-backup.key \
+     && rm -f ~/.bluegenji-backup.key.new ~/.bluegenji-backup-classique.key
+   ```
 
 4. **Déployer** la version du bot qui porte le contrôle (bot d'abord, comme
    toujours). Les destinataires sont encore classiques : passer **aussitôt** à
@@ -502,14 +518,26 @@ s'efface : les fichiers classiques sont gardés à côté, pour le retour arriè
 
    ```bash
    cd <bot>
-   cp -p scripts/backup-recipients.txt scripts/backup-recipients-classique.txt
-   age-keygen -y ~/.bluegenji-backup-pq.key > scripts/backup-recipients.txt
-   grep -c '^age1pq1' scripts/backup-recipients.txt   # 1 (ou 2 avec la clé de secours)
-   ./scripts/backup-onedrive.sh
+   { test -e scripts/backup-recipients-classique.txt \
+       || cp -p scripts/backup-recipients.txt scripts/backup-recipients-classique.txt; } \
+     && ! grep -q '^age1pq1' scripts/backup-recipients-classique.txt \
+     && age-keygen -y ~/.bluegenji-backup-pq.key > scripts/backup-recipients.txt.new \
+     && mv scripts/backup-recipients.txt.new scripts/backup-recipients.txt \
+     && grep -c '^age1pq1' scripts/backup-recipients.txt \
+     && ./scripts/backup-onedrive.sh
    ```
 
+   `grep -c` affiche `1` ; une clé de secours post-quantique s'ajoute ensuite
+   à la fin du fichier (`2`). La copie classique n'est faite qu'une fois, et le
+   bloc s'arrête si elle porte déjà une clé post-quantique : le retour arrière
+   doit toujours y retrouver les destinataires classiques. Si l'essai échoue
+   (réseau, stockage), corriger puis relancer **seulement**
+   `./scripts/backup-onedrive.sh`.
+
    Le script doit finir par `Sauvegarde … envoyée`, et `"ok": true` dans le
-   statut. Noter la date : c'est celle du passage, qui compte pour l'étape 7.
+   statut. Noter la date de la **dernière sauvegarde classique** — celle qui a
+   précédé cet essai, d'ordinaire celle de 23 h 49 la veille : l'étape 7 compte
+   ses 31 jours à partir d'elle.
 6. **Vérifier** : `/backup-check` rend trois « ✅ » ; l'empreinte affichée est
    celle de ta copie hors ligne de la nouvelle clé (§ « Vérification de
    restauration »). Puis, depuis une autre machine munie d'`age` 1.3.0 au
@@ -527,8 +555,10 @@ s'efface : les fichiers classiques sont gardés à côté, pour le retour arriè
    Nextcloud, depuis son interface). Alors seulement :
 
    ```bash
-   install -m 600 ~/.bluegenji-backup-pq.key ~/.bluegenji-backup.key
-   rm ~/.bluegenji-backup-classique.key ~/.bluegenji-backup-pq.key scripts/backup-recipients-classique.txt
+   install -m 600 ~/.bluegenji-backup-pq.key ~/.bluegenji-backup.key.new \
+     && cmp ~/.bluegenji-backup-pq.key ~/.bluegenji-backup.key.new \
+     && mv ~/.bluegenji-backup.key.new ~/.bluegenji-backup.key \
+     && rm ~/.bluegenji-backup-classique.key ~/.bluegenji-backup-pq.key scripts/backup-recipients-classique.txt
    ```
 
    et détruire la copie hors ligne de l'ancienne clé. `/backup-check` doit

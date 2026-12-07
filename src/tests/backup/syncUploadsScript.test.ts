@@ -478,3 +478,15 @@ test("backupRunningMarker_releaseWithSymlinkedMarker_removesLinkKeepsTarget", { 
   assert.equal(marker, null);
   assert.deepEqual(files, ["status.json.running.victim"]);
 });
+
+test("syncUploads_failureMessages_carryNoRemoteName", () => {
+  // Le texte d'un `die` remonte au statut de la sauvegarde, relu sur Discord :
+  // le nom du remote et la destination ne vont qu'au journal.
+  const dies = SCRIPT.split("\n").filter((line) => /\bdie "/.test(line));
+  for (const line of dies) {
+    assert.doesNotMatch(line.slice(line.indexOf('die "')), /\$\{?(UPLOADS_RCLONE_REMOTE|RCLONE_REMOTE|DEST|QUARANTINE_DEST|JOURNAL_DEST)\b/, line);
+  }
+  for (const destination of ["DEST", "QUARANTINE_DEST", "JOURNAL_DEST"]) {
+    assert.match(SCRIPT, new RegExp(`echo "\\[uploads\\] destination : \\$${destination}" >&2; die "`));
+  }
+});

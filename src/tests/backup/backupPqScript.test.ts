@@ -179,7 +179,7 @@ test("checkPqRecipients_classicKey_refusedWithLineNumberNotContent", skipNoBash,
   const result = runPqSection("v1.4.0", `${PQ_KEY}\n# ancienne clé\n${CLASSIC_KEY}\n`);
 
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /destinataire non post-quantique \(\S*backup-recipients\.txt, ligne 3\)/);
+  assert.match(result.stderr, /destinataire non post-quantique \([^()]*backup-recipients\.txt, ligne 3\)/);
   assert.equal(result.stderr.includes(CLASSIC_KEY), false);
 });
 
@@ -216,7 +216,7 @@ test("checkPqRecipients_uppercasePrefix_refused", skipNoBash, () => {
   const result = runPqSection("v1.4.0", `${PQ_KEY.toUpperCase()}\n`);
 
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /destinataire non post-quantique \(\S*backup-recipients\.txt, ligne 1\)/);
+  assert.match(result.stderr, /destinataire non post-quantique \([^()]*backup-recipients\.txt, ligne 1\)/);
 });
 
 test("checkPqRecipients_classicKey_statusFileNameOnlyLogFullPath", skipNoBash, () => {
@@ -227,7 +227,7 @@ test("checkPqRecipients_classicKey_statusFileNameOnlyLogFullPath", skipNoBash, (
   assert.equal(result.status, 1);
   assert.match(result.stdout, /^STATUT : destinataire non post-quantique \(backup-recipients\.txt, ligne 1\)/m);
   assert.doesNotMatch(result.stdout, /bluegenji-pq-/);
-  assert.match(result.stderr, /\(\S*\/bluegenji-pq-\S*\/backup-recipients\.txt, ligne 1\)/);
+  assert.match(result.stderr, /\([^()]*\/bluegenji-pq-[^()]*\/backup-recipients\.txt, ligne 1\)/);
 });
 
 test("checkPqRecipients_noKey_statusFileNameOnly", skipNoBash, () => {
@@ -242,7 +242,7 @@ test("checkPqRecipients_missingFile_statusFileNameOnly", skipNoBash, () => {
 
   assert.equal(result.status, 1);
   assert.match(result.stdout, /^STATUT : clé de chiffrement absente \(backup-recipients\.txt\)$/m);
-  assert.match(result.stderr, /clé de chiffrement absente \(\S*\/bluegenji-pq-/);
+  assert.match(result.stderr, /clé de chiffrement absente \([^()]*\/bluegenji-pq-/);
 });
 
 test("statusText_absolutePathInParentheses_keepsLastElement", skipNoBash, () => {
@@ -261,6 +261,18 @@ test("statusText_trailingSlash_keepsLastDirectoryName", skipNoBash, () => {
   const actual = runStatusText("clé de chiffrement absente (/home/u/scripts/)");
 
   assert.equal(actual, "clé de chiffrement absente (scripts)");
+});
+
+test("statusText_absolutePathAfterEquals_keepsLastElement", skipNoBash, () => {
+  const actual = runStatusText("réglage BACKUP_CONFIG=/home/u/bot/scripts/backup-onedrive.env illisible");
+
+  assert.equal(actual, "réglage BACKUP_CONFIG=backup-onedrive.env illisible");
+});
+
+test("statusText_absolutePathsInQuotes_keepLastElement", skipNoBash, () => {
+  const actual = runStatusText(`chemins '/home/u/a/base.sqlite' et "/home/u/c/my.cnf"`);
+
+  assert.equal(actual, "chemins 'base.sqlite' et my.cnf");
 });
 
 test("statusText_relativePathAndRemote_unchanged", skipNoBash, () => {
@@ -317,8 +329,13 @@ function writeStubs(dir: string): void {
   // Chaque appel rclone est consigné ; aucun remote n'est listé.
   // Verrou partagé avec la synchronisation des images : toujours obtenu.
   stub("flock", "exit 0");
-  // RCLONE_STUB_FAIL=copy fait échouer l'envoi de l'archive.
-  stub("rclone", 'echo "$*" >> "$RCLONE_STUB_LOG"; [[ "$1" != "${RCLONE_STUB_FAIL:-}" ]]');
+  // RCLONE_STUB_FAIL=copy fait échouer l'envoi de l'archive ; `listremotes`
+  // rend RCLONE_STUB_REMOTES (« nom: type »).
+  stub("rclone", [
+    'echo "$*" >> "$RCLONE_STUB_LOG"',
+    'if [[ "$1" == "listremotes" ]]; then printf \'%s\\n\' "${RCLONE_STUB_REMOTES:-}"; exit 0; fi',
+    '[[ "$1" != "${RCLONE_STUB_FAIL:-}" ]]',
+  ].join("\n"));
 }
 
 /** Exécute le script entier avec de faux binaires ; rend le statut JSON et les appels rclone. */
@@ -330,6 +347,8 @@ function runFullBackup(version: string, recipients: string, envOverrides: (dir: 
     fs.writeFileSync(`${dir}/database.sqlite`, "base");
     fs.writeFileSync(`${dir}/recipients.txt`, recipients);
     fs.writeFileSync(`${dir}/rclone.log`, "");
+    fs.mkdirSync(`${dir}/site/public/uploads`, { recursive: true });
+    fs.writeFileSync(`${dir}/site/public/uploads/logo.png`, "png");
     const shDir = bashPath(dir);
     const result = spawnSync("bash", [SCRIPT_PATH], {
       encoding: "utf8",
@@ -432,4 +451,26 @@ test("backupScript_rcloneCopyFails_statusGenericLogHasDestination", skipNoFullRu
   assert.equal(result.statusJson.ok, false);
   assert.equal(result.statusJson.error, "envoi rclone de l'archive impossible");
   assert.match(result.stderr, /destination : distant:BlueGenji\/backups/);
+});
+
+/** Dossier d'images non vide (créé par runFullBackup) : la synchronisation dépasse son garde-fou du dossier vide. */
+function uploadsEnv(dir: string): Record<string, string> {
+  return { UPLOADS_DIR: `${dir}/site/public/uploads`, UPLOADS_LOCK_FILE: `${dir}/uploads.lock` };
+}
+
+test("backupScript_uploadsRemoteUnknown_statusCarriesNoRemoteName", skipNoFullRun, () => {
+  // Cause relayée du script des images : le nom du remote reste au journal.
+  const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`, (dir) => ({ ...uploadsEnv(dir), RCLONE_STUB_REMOTES: "" }));
+
+  assert.equal(result.status, 1);
+  assert.equal(result.statusJson.error, "bases envoyées, mais images non synchronisées : remote rclone des images inconnu (UPLOADS_RCLONE_REMOTE)");
+  assert.match(result.stderr, /\[uploads\] remote : distant$/m);
+});
+
+test("backupScript_uploadsSyncFails_statusGenericLogHasDestination", skipNoFullRun, () => {
+  const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`, (dir) => ({ ...uploadsEnv(dir), RCLONE_STUB_REMOTES: "distant: crypt", RCLONE_STUB_FAIL: "sync" }));
+
+  assert.equal(result.status, 1);
+  assert.equal(result.statusJson.error, "bases envoyées, mais images non synchronisées : synchronisation des images impossible");
+  assert.match(result.stderr, /\[uploads\] destination : distant:/);
 });
