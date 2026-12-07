@@ -48,16 +48,18 @@ let lastOwnerNoticeAt = Number.NEGATIVE_INFINITY;
  * @param idMsg Objet optionnel recevant les IDs des messages de log envoyés (owner/admin).
  * @param copyToOwner Envoyer aussi le message en privé au titulaire (`OWNER_ID`) ; par défaut, seulement quand `idMsg` est fourni (comportement d'origine).
  * @param kind `log` (défaut) : envoyé en `@silent`, sans notification ; `alert` : notifie (salon et copie privée).
- * @returns `true` dès qu'un envoi de log aboutit; `false` si les tentatives échouent ou si le canal admin est inaccessible.
+ * @returns `true` dès qu'un envoi de log aboutit ou compte comme fait ; `false` si le canal admin est absent.
+ *   La copie au titulaire est rejouée jusqu'à trois fois, puis abandonnée : le salon est servi quand même.
  */
 async function sendLog(client: Client,
                        message: string = "Error",
                        idMsg?: idSendLogMsg,
                        copyToOwner: boolean = idMsg !== undefined,
                        kind: LogKind = "log") : Promise<boolean> {
+    let owner: User | null = null;
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
         try {
-            const owner: User = await client.users.fetch(process.env.OWNER_ID as string);
+            owner ??= await client.users.fetch(process.env.OWNER_ID as string);
             if (copyToOwner) {
                 const sent = await owner.send(logPayload(message, kind));
                 if (idMsg) {
@@ -71,7 +73,11 @@ async function sendLog(client: Client,
             console.error("Erreur while sending to the owner : ", describeError(error));
         }
     }
-    return false;
+    // Titulaire illisible ou messages privés fermés à chaque essai : le salon
+    // de supervision est servi quand même. Il est le journal de référence —
+    // `/ban` refuse une exclusion dont le motif n'y est pas publié, et une
+    // copie privée impossible bloquait sinon toute exclusion du réseau.
+    return postToAdminChannel(client, owner, message, kind, idMsg);
 }
 
 /**
@@ -81,13 +87,13 @@ async function sendLog(client: Client,
  * déjà dans la voie de secours — et compte comme un envoi fait. Seul l'accès
  * refusé est signalé au titulaire.
  * @param client Client Discord utilisé pour les appels API.
- * @param owner Titulaire, prévenu d'un accès refusé.
+ * @param owner Titulaire, prévenu d'un accès refusé (`null` s'il est illisible).
  * @param message Contenu du log.
  * @param kind Nature de l'envoi (`log` : `@silent`).
  * @param idMsg Reçoit l'identifiant du message publié, s'il est fourni.
  * @returns `false` si le salon n'existe pas, `true` sinon.
  */
-async function postToAdminChannel(client: Client, owner: User, message: string, kind: LogKind, idMsg?: idSendLogMsg): Promise<boolean> {
+async function postToAdminChannel(client: Client, owner: User | null, message: string, kind: LogKind, idMsg?: idSendLogMsg): Promise<boolean> {
     try {
         const admin_channel: TextChannel | null = await client.channels.fetch(process.env.INFO_SERV as string) as TextChannel;
         if (!admin_channel)
@@ -101,7 +107,7 @@ async function postToAdminChannel(client: Client, owner: User, message: string, 
         // rejet non capturé, donc un arrêt du process.
         if (errorCode(error) === MISSING_ACCESS) {
             try {
-                await owner.send({ content: "Missing Access to admin channel", allowedMentions: NO_MENTIONS });
+                await owner?.send({ content: "Missing Access to admin channel", allowedMentions: NO_MENTIONS });
             } catch { /* le canal de secours est lui aussi injoignable */ }
         }
     }

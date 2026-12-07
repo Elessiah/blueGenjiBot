@@ -43,15 +43,31 @@ export const UNBAN_TEXTS: Record<Lang, {
 };
 
 /**
- * Retire un utilisateur de la liste de bannissement.
+ * Retire un utilisateur de la liste de bannissement (gestionnaire de `/unban`).
+ *
+ * Deux paramètres seulement : `main.ts` appelle tout gestionnaire avec
+ * `(client, interaction, guildId)`, et un troisième paramètre y recevrait
+ * l'identifiant du serveur — la vérification des droits passe donc par
+ * {@link unbanWith}.
  * @param client Client Discord utilisé pour les appels API.
  * @param interaction Interaction utilisateur en cours.
- * @param check Vérification des droits sur le serveur (défaut : `checkPermissions`).
  * @returns `false` si préconditions/permissions/paramètres invalides; `true` quand la commande est traitée (ID inconnu ou débannissement effectué).
  */
 async function unban(client: Client,
-                     interaction: ChatInputCommandInteraction,
-                     check: PermissionCheck = checkPermissions): Promise<boolean> {
+                     interaction: ChatInputCommandInteraction): Promise<boolean> {
+    return unbanWith(client, interaction, checkPermissions);
+}
+
+/**
+ * Corps de `/unban`, avec la vérification des droits sur le serveur fournie.
+ * @param client Client Discord utilisé pour les appels API.
+ * @param interaction Interaction utilisateur en cours.
+ * @param check Vérification des droits sur le serveur.
+ * @returns Voir {@link unban}.
+ */
+async function unbanWith(client: Client,
+                         interaction: ChatInputCommandInteraction,
+                         check: PermissionCheck): Promise<boolean> {
     const texts = UNBAN_TEXTS[langOf(interaction.locale)];
     const guild: Guild | null = interaction.guild;
     if (!guild) {
@@ -125,4 +141,4 @@ async function unban(client: Client,
     return true;
 }
 
-export {unban};
+export {unban, unbanWith};

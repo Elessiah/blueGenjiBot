@@ -164,10 +164,10 @@ test("autre échec du salon (lecture ou envoi) : silencieux, un succès", async 
   }
 });
 
-test("titulaire illisible trois fois : trois lignes à la console, échec", async () => {
+test("titulaire illisible trois fois : trois lignes à la console, le salon est servi quand même", async () => {
   const r = await run({ ownerFetchFailures: Infinity }, { message: "X" });
-  assert.equal(r.ok, false);
-  assert.deepEqual(r.trace, ["users.fetch owner-1", "users.fetch owner-1", "users.fetch owner-1"]);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.trace, ["users.fetch owner-1", "users.fetch owner-1", "users.fetch owner-1", "channels.fetch admin-channel-1", "admin.send X"]);
   assert.deepEqual(r.errors, Array(3).fill("Erreur while sending to the owner :  Gateway indisponible"));
 });
 
@@ -178,23 +178,34 @@ test("titulaire illisible une fois : second essai complet", async () => {
   assert.equal(r.errors.length, 1);
 });
 
-test("copie au titulaire refusée : tout l'essai est rejoué", async () => {
+test("copie au titulaire refusée : la copie est rejouée, le titulaire lu une fois", async () => {
   const idMsg: idSendLogMsg = { owner: "", admin: "" };
   const r = await run({ ownerSendFailures: 2 }, { message: "X", idMsg });
   assert.equal(r.ok, true);
   assert.deepEqual(r.trace, [
     "users.fetch owner-1", "owner.send échoue",
-    "users.fetch owner-1", "owner.send échoue",
-    "users.fetch owner-1", "owner.send X", "channels.fetch admin-channel-1", "admin.send X",
+    "owner.send échoue",
+    "owner.send X", "channels.fetch admin-channel-1", "admin.send X",
   ]);
   assert.deepEqual(r.errors, Array(2).fill("Erreur while sending to the owner :  DM fermés"));
   assert.deepEqual(idMsg, { owner: "owner-msg-3", admin: "admin-msg" });
 });
 
-test("copie au titulaire refusée trois fois : le salon n'est jamais servi", async () => {
-  const r = await run({ ownerSendFailures: 3 }, { message: "X", copyToOwner: true });
-  assert.equal(r.ok, false);
-  assert.ok(!r.trace.some((line) => line.startsWith("channels.fetch")));
+test("copie au titulaire refusée trois fois : le salon est servi quand même, une seule fois", async () => {
+  const idMsg: idSendLogMsg = { owner: "", admin: "" };
+  const r = await run({ ownerSendFailures: 3 }, { message: "X", idMsg });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.trace, [
+    "users.fetch owner-1", "owner.send échoue", "owner.send échoue", "owner.send échoue",
+    "channels.fetch admin-channel-1", "admin.send X",
+  ]);
+  assert.deepEqual(idMsg, { owner: "", admin: "admin-msg" });
+});
+
+test("titulaire illisible, salon d'accès refusé : aucun avis au titulaire, sans lever", async () => {
+  const r = await run({ ownerFetchFailures: Infinity, channel: "missing-access" }, { message: "X", copyToOwner: true });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.trace.at(-1), "channels.fetch admin-channel-1");
 });
 
 async function runConfirmed(setup: Setup, message: string) {

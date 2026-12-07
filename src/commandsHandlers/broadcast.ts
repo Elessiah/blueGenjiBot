@@ -8,6 +8,8 @@ import {safeReply} from "../safe/safeReply.js";
 import {sendLog} from "../safe/sendLog.js";
 import {reserveStaffDm} from "../check/staffDmQuota.js";
 import {langOf, type Lang} from "../tournament/staffMessageView.js";
+import {isBddRestoringError} from "../bdd/restoringError.js";
+import {safeErrorDetail} from "../safe/errorGuards.js";
 
 /** Réponses de `/broadcast`, dans les deux langues du bot. */
 export const BROADCAST_TEXTS: Record<Lang, {refused: string; done: (delivered: number) => string; notDelivered: string}> = {
@@ -68,6 +70,12 @@ async function broadcast(client: Client,
                 await sendLog(client, "Broadcast channel has failed one time : " + (e as TypeError).message);
             }
         }
+    } catch (error) {
+        // Restauration en cours : `main.ts` répond « revient sous peu ». Toute
+        // autre erreur (lecture des salons…) laissait la réponse différée sans
+        // suite : l'auteur lit « non effectuée » ci-dessous.
+        if (isBddRestoringError(error)) throw error;
+        await sendLog(client, "Broadcast failed: " + safeErrorDetail(error));
     } finally {
         if (delivered === 0) quota.release();
     }

@@ -29,7 +29,7 @@ const OWNER = process.env.OWNER_ID as string;
 const TARGET = "500000000000000001";
 const MODERATOR = "400000000000000001";
 
-type World = { replies: string[]; logs: string[]; ownerDms: string[]; trace: string[]; reasonLogFails?: boolean };
+type World = { replies: string[]; logs: string[]; ownerDms: string[]; trace: string[]; reasonLogFails?: boolean; ownerDmsClosed?: boolean };
 
 function fakeClient(world: World): Client {
   let next = 0;
@@ -37,7 +37,10 @@ function fakeClient(world: World): Client {
     users: {
       fetch: async (id: string) => ({
         id,
-        send: async (raw: string | { content: string }) => { const text = typeof raw === "string" ? raw : raw.content; world.ownerDms.push(text); return { id: `owner-msg-${++next}` }; },
+        send: async (raw: string | { content: string }) => {
+          if (world.ownerDmsClosed) throw Object.assign(new Error("Cannot send messages to this user"), { code: 50007 });
+          const text = typeof raw === "string" ? raw : raw.content; world.ownerDms.push(text); return { id: `owner-msg-${++next}` };
+        },
         createDM: async () => ({ messages: { delete: async (msgId: string) => { world.trace.push(`dm-delete ${msgId}`); } } }),
       }),
     },
@@ -64,10 +67,10 @@ function fakeClient(world: World): Client {
   } as unknown as Client;
 }
 
-type Setup = { guild?: { id: string; memberCount: number } | null; memberId?: string; locale?: string; reasonLogFails?: boolean };
+type Setup = { guild?: { id: string; memberCount: number } | null; memberId?: string; locale?: string; reasonLogFails?: boolean; ownerDmsClosed?: boolean };
 
 function run(setup: Setup = {}): { world: World; call: () => Promise<boolean> } {
-  const world: World = { replies: [], logs: [], ownerDms: [], trace: [], reasonLogFails: setup.reasonLogFails };
+  const world: World = { replies: [], logs: [], ownerDms: [], trace: [], reasonLogFails: setup.reasonLogFails, ownerDmsClosed: setup.ownerDmsClosed };
   const client = fakeClient(world);
   const memberId = setup.memberId ?? OWNER;
   const guild = setup.guild === undefined ? { id: "600000000000000001", memberCount: 80 } : setup.guild;
@@ -215,6 +218,21 @@ test("ban_reasonLogFails_refusedAndNoticeRemoved", async () => {
   assert.deepEqual(await sql("SELECT * FROM Ban"), []);
   assert.ok(world.trace.includes("admin-delete admin-msg-1"), "l'avis déjà publié est retiré");
   assert.deepEqual(world.replies, ["The reason could not be written to the moderation log: nothing was recorded, please try again in a moment."]);
+});
+
+test("ban_ownerDmsClosed_reasonStillLoggedAndBanRecorded", async () => {
+  const { world, call } = run({ ownerDmsClosed: true });
+
+  const actual = await call();
+
+  assert.equal(actual, true);
+  assert.deepEqual(world.logs, [
+    `*Un joueur (id ${TARGET}) a été exclu par un modérateur (id ${OWNER}).*`,
+    "**Reason:** triche avérée",
+  ]);
+  const [row] = await sql<Record<string, string | null>>("SELECT id_reason, id_reason_owner FROM Ban");
+  assert.deepEqual(row, { id_reason: "admin-msg-2", id_reason_owner: null });
+  assert.deepEqual(world.replies, ["Member has been successfully banned !"]);
 });
 
 test("ban_reasonLogFailsFrenchLocale_refusedInFrench", async () => {

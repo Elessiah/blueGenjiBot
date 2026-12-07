@@ -13,7 +13,8 @@ process.env.OWNER_ID = "owner-1";
 process.env.INFO_SERV = "log-channel";
 
 import type { ChatInputCommandInteraction, Client } from "discord.js";
-import { closeBddInstance, getBddInstance } from "../../bdd/Bdd.js";
+import { closeBddInstance, getBddInstance, resetBddInstance, setBddRestoring } from "../../bdd/Bdd.js";
+import { isBddRestoringError } from "../../bdd/restoringError.js";
 import { broadcast, BROADCAST_HEADER } from "../../commandsHandlers/broadcast.js";
 import { reserveStaffDm, resetStaffDmQuotaForTests, STAFF_DM_LIMIT } from "../../check/staffDmQuota.js";
 
@@ -135,4 +136,34 @@ test("broadcast_posted_startsWithBilingualHeader", async () => {
 
   assert.equal(posted[0], `${BROADCAST_HEADER}\n> Annonce`);
   assert.equal(BROADCAST_HEADER, "# Annonce des développeurs · Developer Announcement");
+});
+
+test("broadcast_errorAfterDefer_repliesNotDeliveredAndQuotaReleased", async () => {
+  useQuota(1);
+  const replies: string[] = [];
+  const interaction = {
+    ...fakeInteraction(replies, "en-US"),
+    options: { getString: () => { throw new Error("option lost"); } },
+  } as unknown as ChatInputCommandInteraction;
+
+  const actual = await broadcast(fakeClient([]), interaction);
+
+  assert.equal(actual, true);
+  assert.match(replies.at(-1) ?? "", /^Broadcast not delivered/);
+  assert.equal(reserveStaffDm("owner-1").allowed, true);
+});
+
+test("broadcast_bddRestoringAfterDefer_rethrownForMain", async () => {
+  useQuota(1);
+  const posted: string[] = [];
+  await resetBddInstance();
+  setBddRestoring(true);
+  try {
+    await assert.rejects(broadcast(fakeClient(posted), fakeInteraction([])), (error: unknown) => isBddRestoringError(error));
+  } finally {
+    setBddRestoring(false);
+  }
+
+  assert.deepEqual(posted, []);
+  assert.equal(reserveStaffDm("owner-1").allowed, true);
 });

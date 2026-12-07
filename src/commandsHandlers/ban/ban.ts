@@ -15,6 +15,8 @@ import {langOf, type Lang} from "../../tournament/staffMessageView.js";
 /** Réponses de `/ban-user-of-this-server` et `/ban-user-of-another-server`, dans les deux langues du bot. */
 export const BAN_TEXTS: Record<Lang, {
     noGuild: string;
+    missingParameter: string;
+    userNotFound: string;
     tooSmall: string;
     noPermission: string;
     alreadyBanned: string;
@@ -25,6 +27,8 @@ export const BAN_TEXTS: Record<Lang, {
 }> = {
     fr: {
         noGuild: "Erreur lors de la vérification de ton droit d'exclure : le serveur est absent de l'interaction. Réessaie !",
+        missingParameter: "Un ou plusieurs paramètres manquent (membre introuvable sur ce serveur ?). Réessaie !",
+        userNotFound: "Utilisateur introuvable ! Réessaie !",
         tooSmall: "Ton serveur n'a pas assez de membres pour exclure un utilisateur.\n" +
             "Il en faut au moins 50.\n" +
             "Si nécessaire, contacte 'Elessiah' ou les administrateurs d'un serveur qui remplit cette condition.\n",
@@ -38,6 +42,8 @@ export const BAN_TEXTS: Record<Lang, {
     },
     en: {
         noGuild: "Error occured while checking your right to ban... Guild was not into the interaction. Please try again !",
+        missingParameter: "Missing one or more parameter (member not on this server?). Please try again.",
+        userNotFound: "User was not found! Please try again!",
         tooSmall: "Your server doesn't have enough members to ban users.\n" +
             "A minimum of 50 members is required.\n" +
             "If necessary, please contact 'Elessiah' or the administrators of a server that meets the requirements to take appropriate measures.\n",

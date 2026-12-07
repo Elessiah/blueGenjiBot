@@ -2,7 +2,8 @@ import type {ChatInputCommandInteraction, Client, User} from "discord.js";
 
 import {safeReply} from "../../safe/safeReply.js";
 
-import {ban} from "./ban.js";
+import {ban, BAN_TEXTS} from "./ban.js";
+import {langOf} from "../../tournament/staffMessageView.js";
 
 /**
  * Bannit un utilisateur en se basant sur son pseudo inter-serveurs.
@@ -15,12 +16,12 @@ async function ban_username(client: Client,
     const username: string | null = interaction.options.getString("username");
     const reason: string | null = interaction.options.getString("reason");
     if (!username || !reason) {
-        await safeReply(interaction, "Missing one or more parameter ! Please try again !");
+        await safeReply(interaction, BAN_TEXTS[langOf(interaction.locale)].missingParameter);
         return false;
     }
     const user: User | undefined = client.users.cache.find(u => u.tag === username);
     if (!user) {
-        await safeReply(interaction, "User was not find ! Please try again !");
+        await safeReply(interaction, BAN_TEXTS[langOf(interaction.locale)].userNotFound);
         return true;
     }
     return await ban(client, interaction, user, reason);
