@@ -229,12 +229,21 @@ JSON
   } || echo "[backup] historique des statuts non écrit." >&2
 }
 
+# Texte d'erreur du statut, relu tel quel sur Discord (/backup-check, rapport
+# du lundi) : un chemin absolu n'y garde que son dernier élément (ni compte ni
+# dossier d'installation) — le journal, lui, garde la cause complète.
+# Antislash, guillemet et caractères de contrôle (tabulation, retour chariot
+# d'une sortie rclone) casseraient le JSON, et un JSON invalide ferait
+# afficher au bot « aucune sauvegarde » au lieu de la vraie cause de l'échec
+# — ou retirerait l'échec de l'historique relu par le rapport du lundi.
+status_text() {
+  printf '%s' "$1" | tr '\n\r\t' '   ' \
+    | sed -E 's#(^|[ (])/([^ ()]*/)?([^/ ()]+)/?#\1\3#g' \
+    | tr -d '\000-\037\\"'
+}
+
 fail() {
-  # Antislash, guillemet et caractères de contrôle (tabulation, retour chariot
-  # d'une sortie rclone) casseraient le JSON, et un JSON invalide ferait
-  # afficher au bot « aucune sauvegarde » au lieu de la vraie cause de l'échec
-  # — ou retirerait l'échec de l'historique relu par le rapport du lundi.
-  STATUS_ERROR="$(printf '%s' "$1" | tr '\n\r\t' '   ' | tr -d '\000-\037\\"')"
+  STATUS_ERROR="$(status_text "$1")"
   # La cause part au journal d'abord : un statut impossible à écrire ne la tait pas.
   echo "[backup] ÉCHEC : $1" >&2
   write_status || true
@@ -275,8 +284,8 @@ age_version_supports_pq() {
 
 # Chaque ligne utile du fichier des destinataires doit être une clé `age1pq1…`
 # (alphabet bech32) ; commentaires (`#`) et lignes vides sont ignorés, comme par
-# age. Le refus cite le numéro de la ligne, jamais son contenu, et le nom du
-# fichier sans son chemin : le statut part tel quel sur Discord.
+# age. Le refus cite le numéro de la ligne, jamais son contenu (le chemin du
+# fichier ne va qu'au journal : voir status_text).
 check_pq_recipients() {
   local line number=0 count=0
   while IFS= read -r line || [[ -n "$line" ]]; do
@@ -284,21 +293,21 @@ check_pq_recipients() {
     line="${line%$'\r'}"
     [[ -z "$line" || "$line" == "#"* ]] && continue
     [[ "$line" =~ ^age1pq1[02-9ac-hj-np-z]+$ ]] \
-      || fail "destinataire non post-quantique (${AGE_RECIPIENTS_FILE##*/}, ligne $number) : seules les clés age1pq1 sont acceptées — voir doc/backup-onedrive.md"
+      || fail "destinataire non post-quantique ($AGE_RECIPIENTS_FILE, ligne $number) : seules les clés age1pq1 sont acceptées — voir doc/backup-onedrive.md"
     count=$((count + 1))
   done < "$AGE_RECIPIENTS_FILE"
-  (( count > 0 )) || fail "aucune clé de chiffrement dans ${AGE_RECIPIENTS_FILE##*/}"
+  (( count > 0 )) || fail "aucune clé de chiffrement dans $AGE_RECIPIENTS_FILE"
 }
 
 AGE_VERSION="$(age --version 2>/dev/null | head -n 1 | tr -d '\r' | cut -c 1-40)" || AGE_VERSION=""
 age_version_supports_pq "$AGE_VERSION" \
   || fail "age ${AGE_VERSION:-de version illisible} refusé : $AGE_PQ_MIN_VERSION au moins pour les clés post-quantiques — voir doc/backup-onedrive.md"
-[[ -f "$AGE_RECIPIENTS_FILE" ]] || fail "clé de chiffrement absente (${AGE_RECIPIENTS_FILE##*/})"
+[[ -f "$AGE_RECIPIENTS_FILE" ]] || fail "clé de chiffrement absente ($AGE_RECIPIENTS_FILE)"
 check_pq_recipients
 
 # --- 1. Snapshot SQLite -------------------------------------------------------
 # `.backup` (et non une copie fichier) : la base est lue pendant que le bot écrit.
-[[ -f "$BDD_PATH" ]] || fail "base SQLite introuvable (${BDD_PATH##*/})"
+[[ -f "$BDD_PATH" ]] || fail "base SQLite introuvable ($BDD_PATH)"
 sqlite3 "$BDD_PATH" ".backup '$WORK_DIR/database.sqlite'" \
   || fail "snapshot SQLite impossible"
 STATUS_PARTS="sqlite"
@@ -306,7 +315,7 @@ STATUS_PARTS="sqlite"
 # --- 2. Dump MySQL du site ----------------------------------------------------
 # Optionnel : sans identifiants configurés, la sauvegarde du bot part quand même.
 if [[ -n "$MYSQL_DEFAULTS_FILE" && -n "$DB_DATABASE" ]]; then
-  [[ -f "$MYSQL_DEFAULTS_FILE" ]] || fail "fichier d'identifiants MySQL introuvable (${MYSQL_DEFAULTS_FILE##*/})"
+  [[ -f "$MYSQL_DEFAULTS_FILE" ]] || fail "fichier d'identifiants MySQL introuvable ($MYSQL_DEFAULTS_FILE)"
   # --single-transaction : dump cohérent sans verrouiller le site en écriture.
   mysqldump --defaults-extra-file="$MYSQL_DEFAULTS_FILE" \
     --single-transaction --quick --routines --events \
@@ -334,7 +343,7 @@ STATUS_SIZE="$(stat -c %s "$ARCHIVE.age")"
 # --- 4. Envoi vers le stockage distant ---------------------------------------
 rclone copy "$ARCHIVE.age" "$RCLONE_REMOTE:$REMOTE_DIR" \
   --transfers 1 --retries 3 --low-level-retries 10 \
-  || fail "envoi rclone vers $RCLONE_REMOTE:$REMOTE_DIR impossible"
+  || { echo "[backup] destination : $RCLONE_REMOTE:$REMOTE_DIR" >&2; fail "envoi rclone de l'archive impossible"; }
 
 # --- 5. Rétention -------------------------------------------------------------
 # Un échec de purge ne doit pas invalider une sauvegarde déjà envoyée.

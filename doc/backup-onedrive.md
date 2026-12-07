@@ -167,10 +167,21 @@ sudo apt update && sudo apt install -y sqlite3 mariadb-client gnupg golang-go
 `gnupg` vérifie la signature de `rclone`, `golang-go` sert seulement à
 installer `sigsum-verify`, qui vérifie celle d'`age` (ci-dessous). Il faut
 **Go 1.23 au moins** (`go version`) : Debian 13 le livre ; sous Debian 12 /
-Raspberry Pi OS Bookworm (Go 1.19), prendre celui des rétroportages —
-`sudo apt install -y -t bookworm-backports golang-1.23-go` (dépôt
-`bookworm-backports` activé), puis remplacer `go` par `/usr/lib/go-1.23/bin/go`
-dans la commande `go install` du § 1 bis.
+Raspberry Pi OS Bookworm (Go 1.19), prendre celui des rétroportages Debian :
+
+```bash
+echo 'deb http://deb.debian.org/debian bookworm-backports main' \
+  | sudo tee /etc/apt/sources.list.d/bookworm-backports.list
+sudo apt update && sudo apt install -y -t bookworm-backports golang-1.23-go
+/usr/lib/go-1.23/bin/go version   # go1.23.x
+```
+
+puis remplacer `go` par `/usr/lib/go-1.23/bin/go` dans la commande `go install`
+du § 1 bis. Si `golang-1.23-go` a quitté les rétroportages (`apt` répond
+« Unable to locate package »), prendre le plus récent qui y reste
+(`apt-cache search '^golang-1\.2[3-9]-go$'`, même chemin avec son numéro), ou
+l'archive officielle de <https://go.dev/dl/> (`linux-arm64`), contrôlée par
+`sha256sum -c` contre la somme affichée sur cette page avant de la décompresser.
 
 **`rclone` ne doit pas venir d'APT** : Debian livre une version de 2022, trop
 ancienne pour certains fournisseurs (sur OneDrive, elle échoue à l'envoi en
@@ -436,10 +447,17 @@ croiser, la seconde attend la première au lieu de synchroniser en même temps.
 
 ### Passage aux clés post-quantiques (machine déjà en service)
 
-À faire **une fois**, sur le Raspberry, hors des heures de jeu, **avant** le
-déploiement de la version du bot qui refuse les clés classiques (ou dans la
-même fenêtre, avant la sauvegarde suivante de 23 h 49). Rien ne s'efface : les
-fichiers classiques sont gardés à côté, pour le retour arrière.
+À faire **une fois**, sur le Raspberry, hors des heures de jeu. Rien ne
+s'efface : les fichiers classiques sont gardés à côté, pour le retour arrière.
+
+- **Étapes 1 à 3 : à tout moment avant le déploiement.** Elles ne changent rien
+  pour la version en service : les destinataires restent classiques.
+- **Étapes 4 et 5 : dans la même fenêtre, l'une juste après l'autre**, avant la
+  sauvegarde suivante de 23 h 49. La nouvelle version refuse les destinataires
+  classiques (la sauvegarde échouerait) ; l'ancienne affiche la clé publique
+  des destinataires **en entier** — une clé post-quantique (≈ 2 000 caractères)
+  ferait refuser par Discord le rapport du lundi et `/backup-check`. Elle ne doit
+  donc jamais tourner avec des destinataires post-quantiques.
 
 1. **Installer `age` 1.4.0** (§ 1 bis) ; `age --version` affiche `v1.4.0`.
 2. **Créer la clé post-quantique**, à côté de l'ancienne :
@@ -455,38 +473,55 @@ fichiers classiques sont gardés à côté, pour le retour arrière.
    envoyées, que `/restore-backup` doit pouvoir relire jusqu'à leur purge.
 
    ```bash
-   cp -p ~/.bluegenji-backup.key ~/.bluegenji-backup-classique.key
-   cat ~/.bluegenji-backup-pq.key ~/.bluegenji-backup-classique.key | install -m 600 /dev/stdin ~/.bluegenji-backup.key
-   grep -c '^AGE-SECRET-KEY-' ~/.bluegenji-backup.key   # 2
+   test ! -e ~/.bluegenji-backup-classique.key \
+     && grep -q '^AGE-SECRET-KEY-PQ-1' ~/.bluegenji-backup-pq.key \
+     && grep -q '^AGE-SECRET-KEY-1' ~/.bluegenji-backup.key \
+     && cp -p ~/.bluegenji-backup.key ~/.bluegenji-backup-classique.key \
+     && cmp ~/.bluegenji-backup.key ~/.bluegenji-backup-classique.key \
+     && (set -o pipefail; cat ~/.bluegenji-backup-pq.key ~/.bluegenji-backup-classique.key \
+           | install -m 600 /dev/stdin ~/.bluegenji-backup.key) \
+     && grep -c '^AGE-SECRET-KEY-' ~/.bluegenji-backup.key   # 2
    ```
 
-   Les deux clés privées passent directement dans le fichier final, déjà en
-   `600` : aucun fichier intermédiaire lisible par un autre compte.
+   Chaque commande ne part que si la précédente a réussi : rien n'est remplacé
+   tant que les deux clés n'ont pas été trouvées et que la copie classique n'est
+   pas identique à l'original (`cmp`) — un disque plein ne fait donc pas perdre
+   l'ancienne clé. Les deux clés privées passent directement dans le fichier
+   final, déjà en `600` : aucun fichier intermédiaire lisible par un autre
+   compte. Sans le `2` final, ne pas continuer :
+   `~/.bluegenji-backup-classique.key` garde l'ancienne clé intacte. Le
+   `test ! -e` empêche une seconde exécution d'écraser cette copie.
 
-4. **Remplacer les destinataires** — la nouvelle clé seule, plus une clé de
+4. **Déployer** la version du bot qui porte le contrôle (bot d'abord, comme
+   toujours). Les destinataires sont encore classiques : passer **aussitôt** à
+   l'étape 5.
+5. **Remplacer les destinataires** — la nouvelle clé seule, plus une clé de
    secours **post-quantique** s'il y en avait une (à régénérer avec
-   `age-keygen -pq` : l'ancienne ligne classique serait refusée) :
+   `age-keygen -pq` : l'ancienne ligne classique serait refusée) — puis
+   **essayer à la main** :
 
    ```bash
    cd <bot>
    cp -p scripts/backup-recipients.txt scripts/backup-recipients-classique.txt
    age-keygen -y ~/.bluegenji-backup-pq.key > scripts/backup-recipients.txt
    grep -c '^age1pq1' scripts/backup-recipients.txt   # 1 (ou 2 avec la clé de secours)
+   ./scripts/backup-onedrive.sh
    ```
 
-5. **Déployer** la version du bot qui porte le contrôle (bot d'abord, comme
-   toujours), puis **essayer à la main** : `./scripts/backup-onedrive.sh` doit
-   finir par `Sauvegarde … envoyée`, et `"ok": true` dans le statut.
+   Le script doit finir par `Sauvegarde … envoyée`, et `"ok": true` dans le
+   statut. Noter la date : c'est celle du passage, qui compte pour l'étape 7.
 6. **Vérifier** : `/backup-check` rend trois « ✅ » ; l'empreinte affichée est
    celle de ta copie hors ligne de la nouvelle clé (§ « Vérification de
    restauration »). Puis, depuis une autre machine munie d'`age` 1.3.0 au
    moins, déchiffrer la nouvelle archive avec la seule copie de
    `~/.bluegenji-backup-pq.key` (contrôle périodique de
    `doc/disaster-recovery.md`).
-7. **Retirer l'ancienne clé — pas avant 31 jours.** Elle seule ouvre les
-   archives antérieures au passage. Attendre que `rclone lsf
-   distant:BlueGenji/backups` ne liste plus aucune archive datée d'avant le
-   passage (purge de `RETENTION_DAYS`), que le dossier local
+7. **Retirer l'ancienne clé — pas avant 31 jours** après la **dernière**
+   sauvegarde chiffrée pour elle : celle d'avant l'étape 5 ou, après un retour
+   arrière, celle d'avant le nouveau passage (les archives faites pendant le
+   retour arrière ne s'ouvrent qu'avec elle). Attendre que `rclone lsf
+   distant:BlueGenji/backups` ne liste plus aucune archive datée d'avant ce
+   dernier passage (purge de `RETENTION_DAYS`), que le dossier local
    `BACKUP_ARCHIVE_DIR` n'en garde plus, et que la corbeille et les versions du
    stockage soient vides (section « Suppression définitive » ; chez Hetzner /
    Nextcloud, depuis son interface). Alors seulement :
@@ -500,21 +535,24 @@ fichiers classiques sont gardés à côté, pour le retour arrière.
    toujours rendre trois « ✅ ».
 
 **Retour arrière.** Le fichier d'identités du bot (`~/.bluegenji-backup.key`)
-**garde ses deux clés** dans tous les cas : dès l'étape 4, une sauvegarde peut
-déjà être partie chiffrée pour la clé post-quantique (le cron de 23 h 49 lit
-`backup-recipients.txt`, même avec l'ancienne version du bot), et
-`/restore-backup` comme `/backup-check` ne la reliraient plus sans elle. Seuls
-les destinataires reviennent en arrière.
+**garde ses deux clés** dans tous les cas : dès l'étape 5, une sauvegarde peut
+déjà être partie chiffrée pour la clé post-quantique, et `/restore-backup`
+comme `/backup-check` ne la reliraient plus sans elle. Seuls les destinataires
+et la version du bot reviennent en arrière.
 
-- **Avant l'étape 5** (rien n'est encore déployé) : remettre les destinataires
-  classiques — `cp -p scripts/backup-recipients-classique.txt
-  scripts/backup-recipients.txt`. L'`age` officiel peut rester : il chiffre et
-  déchiffre aussi les clés classiques.
+- **Avant l'étape 4** (rien n'est déployé, destinataires classiques) : rien à
+  défaire. L'`age` officiel peut rester : il chiffre et déchiffre aussi les
+  clés classiques.
+- **Entre les étapes 4 et 5** : redéployer la version précédente du bot.
 - **Après l'étape 5** : le contrôle n'a **aucun réglage** pour revenir aux clés
   classiques. Une sauvegarde qui échoue se répare (le statut dit pourquoi :
   version d'`age`, ou numéro de la ligne refusée de `backup-recipients.txt`) ;
-  à défaut, redéployer la version précédente du bot **et** remettre les
-  destinataires classiques comme ci-dessus.
+  à défaut, dans la même fenêtre et dans cet ordre : **d'abord** remettre les
+  destinataires classiques (`cp -p scripts/backup-recipients-classique.txt
+  scripts/backup-recipients.txt`), **puis** redéployer la version précédente
+  du bot — jamais l'ancienne version avec des destinataires post-quantiques
+  (rapport du lundi refusé, voir plus haut). Un nouveau passage reprend aux
+  étapes 4 et 5, et repousse d'autant l'étape 7.
 - **Une archive post-quantique déjà envoyée** reste lisible tant que la clé
   post-quantique existe : ne jamais la retirer de `~/.bluegenji-backup.key` ni
   effacer `~/.bluegenji-backup-pq.key` (ou sa copie hors ligne) lors d'un retour

@@ -23,6 +23,21 @@ const FULL_RUN = BASH_PRESENT && process.platform !== "win32";
 const PQ_KEY = "age1pq1" + "q".repeat(1950);
 const CLASSIC_KEY = "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq";
 
+/** Fonction `status_text` du script, telle quelle. */
+function statusTextFunction(): string {
+  const start = SCRIPT.indexOf("status_text() {");
+  const end = SCRIPT.indexOf("\n}\n", start);
+  assert.ok(start > 0 && end > start, "status_text introuvable");
+  return SCRIPT.slice(start, end + 2);
+}
+
+/** Rend `status_text "<input>"` : le texte d'erreur que le statut porte jusqu'à Discord. */
+function runStatusText(input: string): string {
+  const result = spawnSync("bash", ["-c", `${statusTextFunction()}\nstatus_text "$1"`, "status_text", input], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout;
+}
+
 /** Section « 0 bis » seule, de son titre à celui de l'étape 1. */
 function pqSection(): string {
   const start = SCRIPT.indexOf("# --- 0 bis. Chiffrement post-quantique");
@@ -35,10 +50,16 @@ function tempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix)).split(path.sep).join("/");
 }
 
+/** Chemin absolu vu de bash : sous Windows (Git Bash), « C:/x » devient « /c/x », comme sur le Raspberry. */
+function bashPath(file: string): string {
+  return process.platform === "win32" ? file.replace(/^([A-Za-z]):\//, (_match, drive: string) => `/${drive.toLowerCase()}/`) : file;
+}
+
 /**
  * Joue la section « 0 bis » avec un `age` dont `--version` rend `version` et un
  * fichier de destinataires de contenu `recipients` (absent si `null`).
- * `fail` simulée : écrit sa cause et sort en 1, comme la vraie.
+ * `fail` simulée : écrit le texte du statut (vrai `status_text`) sur la sortie
+ * standard, la cause complète sur l'erreur, et sort en 1, comme la vraie.
  */
 function runPqSection(version: string, recipients: string | null): { status: number | null; stdout: string; stderr: string } {
   const dir = tempDir("bluegenji-pq-");
@@ -49,9 +70,10 @@ function runPqSection(version: string, recipients: string | null): { status: num
     }
     const script = [
       "set -euo pipefail",
-      `AGE_RECIPIENTS_FILE='${file}'`,
+      `AGE_RECIPIENTS_FILE='${bashPath(file)}'`,
       `age() { printf '%s\\n' '${version}'; }`,
-      `fail() { echo "ÉCHEC : $1" >&2; exit 1; }`,
+      statusTextFunction(),
+      `fail() { echo "STATUT : $(status_text "$1")"; echo "ÉCHEC : $1" >&2; exit 1; }`,
       pqSection(),
       "echo CONTROLES-OK",
     ].join("\n");
@@ -130,6 +152,7 @@ test("ageVersion_trailingText_refused", skipNoBash, () => {
   const result = runPqSection("v1.4.0 (patched)", `${PQ_KEY}\n`);
 
   assert.equal(result.status, 1);
+  assert.match(result.stderr, /age v1\.4\.0 \(patched\) refusé : 1\.3\.0 au moins/);
 });
 
 test("ageVersion_devel_refused", skipNoBash, () => {
@@ -156,7 +179,7 @@ test("checkPqRecipients_classicKey_refusedWithLineNumberNotContent", skipNoBash,
   const result = runPqSection("v1.4.0", `${PQ_KEY}\n# ancienne clé\n${CLASSIC_KEY}\n`);
 
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /destinataire non post-quantique \(backup-recipients\.txt, ligne 3\)/);
+  assert.match(result.stderr, /destinataire non post-quantique \(\S*backup-recipients\.txt, ligne 3\)/);
   assert.equal(result.stderr.includes(CLASSIC_KEY), false);
 });
 
@@ -193,28 +216,63 @@ test("checkPqRecipients_uppercasePrefix_refused", skipNoBash, () => {
   const result = runPqSection("v1.4.0", `${PQ_KEY.toUpperCase()}\n`);
 
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /destinataire non post-quantique \(backup-recipients\.txt, ligne 1\)/);
+  assert.match(result.stderr, /destinataire non post-quantique \(\S*backup-recipients\.txt, ligne 1\)/);
 });
 
-test("checkPqRecipients_classicKey_messageNamesFileWithoutHostPath", skipNoBash, () => {
-  // Le statut part tel quel sur Discord : ni compte ni chemin d'installation.
+test("checkPqRecipients_classicKey_statusFileNameOnlyLogFullPath", skipNoBash, () => {
+  // Le statut part tel quel sur Discord : ni compte ni chemin d'installation ;
+  // le journal garde le chemin complet, pour le diagnostic.
   const result = runPqSection("v1.4.0", `${CLASSIC_KEY}\n`);
 
-  assert.match(result.stderr, /\(backup-recipients\.txt, ligne 1\)/);
-  assert.doesNotMatch(result.stderr, /bluegenji-pq-/);
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /^STATUT : destinataire non post-quantique \(backup-recipients\.txt, ligne 1\)/m);
+  assert.doesNotMatch(result.stdout, /bluegenji-pq-/);
+  assert.match(result.stderr, /\(\S*\/bluegenji-pq-\S*\/backup-recipients\.txt, ligne 1\)/);
 });
 
-test("checkPqRecipients_noKey_messageNamesFileWithoutHostPath", skipNoBash, () => {
+test("checkPqRecipients_noKey_statusFileNameOnly", skipNoBash, () => {
   const result = runPqSection("v1.4.0", "# vide\n");
 
-  assert.match(result.stderr, /aucune clé de chiffrement dans backup-recipients\.txt$/m);
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /^STATUT : aucune clé de chiffrement dans backup-recipients\.txt$/m);
 });
 
-test("checkPqRecipients_missingFile_messageNamesFileWithoutHostPath", skipNoBash, () => {
+test("checkPqRecipients_missingFile_statusFileNameOnly", skipNoBash, () => {
   const result = runPqSection("v1.4.0", null);
 
-  assert.match(result.stderr, /clé de chiffrement absente \(backup-recipients\.txt\)/);
-  assert.doesNotMatch(result.stderr, /bluegenji-pq-/);
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /^STATUT : clé de chiffrement absente \(backup-recipients\.txt\)$/m);
+  assert.match(result.stderr, /clé de chiffrement absente \(\S*\/bluegenji-pq-/);
+});
+
+test("statusText_absolutePathInParentheses_keepsLastElement", skipNoBash, () => {
+  const actual = runStatusText("dossier des images introuvable (/home/u/apps/appbluegenji/public/uploads)");
+
+  assert.equal(actual, "dossier des images introuvable (uploads)");
+});
+
+test("statusText_absolutePathAfterSpace_keepsLastElement", skipNoBash, () => {
+  const actual = runStatusText("UPLOADS_DIR non renseigné dans /home/u/bot/scripts/backup-onedrive.env");
+
+  assert.equal(actual, "UPLOADS_DIR non renseigné dans backup-onedrive.env");
+});
+
+test("statusText_trailingSlash_keepsLastDirectoryName", skipNoBash, () => {
+  const actual = runStatusText("clé de chiffrement absente (/home/u/scripts/)");
+
+  assert.equal(actual, "clé de chiffrement absente (scripts)");
+});
+
+test("statusText_relativePathAndRemote_unchanged", skipNoBash, () => {
+  const actual = runStatusText("voir doc/backup-onedrive.md vers distant:BlueGenji/backups");
+
+  assert.equal(actual, "voir doc/backup-onedrive.md vers distant:BlueGenji/backups");
+});
+
+test("statusText_quotesBackslashControlChars_removedNewlineBecomesSpace", skipNoBash, () => {
+  const actual = runStatusText('a"b\\c\td\ne');
+
+  assert.equal(actual, "abc d e");
 });
 
 test("checkPqRecipients_missingFile_refused", skipNoBash, () => {
@@ -257,7 +315,10 @@ function writeStubs(dir: string): void {
     'cp "$1" "$out"',
   ].join("\n"));
   // Chaque appel rclone est consigné ; aucun remote n'est listé.
-  stub("rclone", 'echo "$*" >> "$RCLONE_STUB_LOG"');
+  // Verrou partagé avec la synchronisation des images : toujours obtenu.
+  stub("flock", "exit 0");
+  // RCLONE_STUB_FAIL=copy fait échouer l'envoi de l'archive.
+  stub("rclone", 'echo "$*" >> "$RCLONE_STUB_LOG"; [[ "$1" != "${RCLONE_STUB_FAIL:-}" ]]');
 }
 
 /** Exécute le script entier avec de faux binaires ; rend le statut JSON et les appels rclone. */
@@ -269,23 +330,24 @@ function runFullBackup(version: string, recipients: string, envOverrides: (dir: 
     fs.writeFileSync(`${dir}/database.sqlite`, "base");
     fs.writeFileSync(`${dir}/recipients.txt`, recipients);
     fs.writeFileSync(`${dir}/rclone.log`, "");
+    const shDir = bashPath(dir);
     const result = spawnSync("bash", [SCRIPT_PATH], {
       encoding: "utf8",
       timeout: 60_000,
       env: {
         ...process.env,
-        PATH: `${dir}/bin:${process.env.PATH ?? ""}`,
-        BACKUP_CONFIG: `${dir}/absent.env`,
-        BDD_PATH: `${dir}/database.sqlite`,
-        AGE_RECIPIENTS_FILE: `${dir}/recipients.txt`,
-        STATUS_FILE: `${dir}/status/backup-status.json`,
+        PATH: `${shDir}/bin:${process.env.PATH ?? ""}`,
+        BACKUP_CONFIG: `${shDir}/absent.env`,
+        BDD_PATH: `${shDir}/database.sqlite`,
+        AGE_RECIPIENTS_FILE: `${shDir}/recipients.txt`,
+        STATUS_FILE: `${shDir}/status/backup-status.json`,
         RCLONE_REMOTE: "distant",
         MYSQL_DEFAULTS_FILE: "",
         DB_DATABASE: "",
         UPLOADS_DIR: "",
         AGE_STUB_VERSION: version,
-        RCLONE_STUB_LOG: `${dir}/rclone.log`,
-        ...envOverrides(dir),
+        RCLONE_STUB_LOG: `${shDir}/rclone.log`,
+        ...envOverrides(shDir),
       },
     });
     return {
@@ -331,6 +393,8 @@ test("backupScript_classicRecipient_statusErrorCarriesNoHostPath", skipNoFullRun
   // Le statut est relu par /backup-check et le rapport du lundi, sur Discord.
   const result = runFullBackup("v1.4.0", `${CLASSIC_KEY}\n`);
 
+  assert.equal(result.status, 1);
+  assert.equal(result.statusJson.ok, false);
   assert.match(result.statusJson.error, /\(recipients\.txt, ligne 1\)/);
   assert.doesNotMatch(result.statusJson.error, /bluegenji-pq-full-/);
 });
@@ -349,4 +413,23 @@ test("backupScript_missingMysqlDefaults_statusErrorNamesFileWithoutPath", skipNo
   assert.equal(result.statusJson.ok, false);
   assert.match(result.statusJson.error, /fichier d'identifiants MySQL introuvable \(my\.cnf\)/);
   assert.doesNotMatch(result.statusJson.error, /bluegenji-pq-full-/);
+});
+
+test("backupScript_uploadsDirMissing_statusCarriesNoHostPath", skipNoFullRun, () => {
+  // Cause relayée du script des images : son chemin ne doit pas atteindre Discord.
+  const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`, (dir) => ({ UPLOADS_DIR: `${dir}/images-absentes`, UPLOADS_LOCK_FILE: `${dir}/uploads.lock` }));
+
+  assert.equal(result.status, 1);
+  assert.equal(result.statusJson.ok, false);
+  assert.match(result.statusJson.error, /images non synchronisées : dossier des images introuvable \(images-absentes\)/);
+  assert.doesNotMatch(result.statusJson.error, /bluegenji-pq-full-/);
+});
+
+test("backupScript_rcloneCopyFails_statusGenericLogHasDestination", skipNoFullRun, () => {
+  const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`, () => ({ RCLONE_STUB_FAIL: "copy" }));
+
+  assert.equal(result.status, 1);
+  assert.equal(result.statusJson.ok, false);
+  assert.equal(result.statusJson.error, "envoi rclone de l'archive impossible");
+  assert.match(result.stderr, /destination : distant:BlueGenji\/backups/);
 });
