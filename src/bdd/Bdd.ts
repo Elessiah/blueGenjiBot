@@ -5,6 +5,7 @@ import type {Database} from 'sqlite';
 import sqlite3 from 'sqlite3';
 
 import type {status, Query} from "../types.js";
+import {BDD_RESTORING_ERROR} from './restoringError.js';
 import {ranks, services} from '../utils/globals.js';
 import {toSQLiteDate} from '../utils/toSQLiteDatetime.js';
 import {RECRUIT_ROLE_CHOICES, SCRIM_LEVEL_CHOICES, normalizeLegacyChoice} from '../config/searchChoices.js';
@@ -34,6 +35,8 @@ import {
     REFEREE_ROLE_TABLE,
     ROLE_ADMIN_TABLE,
     SCRIM_TABLE,
+    SCRIM_AUTHOR_INDEX,
+    RECRUTE_AUTHOR_INDEX,
     SECURE_DELETE_PRAGMA,
     SERVER_INVITE_TABLE,
     SERVER_MODULE_TABLE,
@@ -56,6 +59,28 @@ import type {
 } from "./types.js";
 
 let bdd: Bdd;
+
+/**
+ * Vrai pendant qu'une restauration remplace le fichier de la base : entre la
+ * fermeture de l'ancienne connexion et la copie terminée, `getBddInstance()`
+ * refuse de rouvrir. Sans ce verrou, une commande lancée à ce moment rouvrait
+ * le fichier à moitié copié (ou tronqué), y recréait un schéma vide et
+ * répondait « rien » (aucune exclusion, aucun rappel) — tout en gardant une
+ * connexion ouverte sous la copie en cours.
+ */
+let restoring = false;
+
+/** Ouverture du singleton en cours, partagée par tous les appelants. */
+let opening: Promise<Bdd> | null = null;
+
+
+/**
+ * Pose ou lève le verrou de restauration (voir `restoring`).
+ * @param value `true` avant de fermer la base à remplacer, `false` une fois la copie finie.
+ */
+function setBddRestoring(value: boolean): void {
+  restoring = value;
+}
 
 /**
  * Étape du schéma : libellé de la ligne d'erreur, instruction SQL seule ou
@@ -96,9 +121,34 @@ function resolveBddPath(): string {
  * `lsof` sur la production pour être tranchée.
  *
  * @returns Instance Bdd prête à être utilisée.
+ * @throws Pendant qu'une restauration remplace le fichier (`setBddRestoring`).
  */
 async function getBddInstance(): Promise<Bdd> {
-  if (!bdd) {
+  if (bdd) {
+    return bdd;
+  }
+  if (restoring) {
+    // L'appelant traite l'erreur comme une base indisponible : mieux vaut
+    // « réessaie » qu'une réponse vide lue sur une base à moitié copiée.
+    throw new Error(BDD_RESTORING_ERROR);
+  }
+  return openBddInstance();
+}
+
+/**
+ * Ouvre le singleton, ou rejoint l'ouverture déjà en cours.
+ *
+ * `Bdd.create` attend la mise à niveau du schéma : deux appels arrivés pendant
+ * ce temps ouvraient chacun leur connexion, et la première, écrasée sans être
+ * fermée, pouvait plus tard écrire son WAL par-dessus une base restaurée. Une
+ * seule promesse d'ouverture est donc partagée.
+ * @returns Instance Bdd prête à être utilisée.
+ */
+function openBddInstance(): Promise<Bdd> {
+  if (bdd) {
+    return Promise.resolve(bdd);
+  }
+  if (!opening) {
     const configured = process.env.BDD_PATH?.trim();
     const absolute = resolveBddPath();
     if (!fs.existsSync(absolute)) {
@@ -107,9 +157,30 @@ async function getBddInstance(): Promise<Bdd> {
       console.warn(`[bdd] Aucun fichier à ${absolute} — création d'une base vide.`);
     }
     console.log(`[bdd] Base ouverte : ${absolute}${configured ? '' : ' (BDD_PATH non défini)'}`);
-    bdd = await Bdd.create(absolute);
+    opening = Bdd.create(absolute)
+      .then((created) => {
+        bdd = created;
+        return created;
+      })
+      .finally(() => {
+        opening = null;
+      });
   }
-  return bdd;
+  return opening;
+}
+
+/**
+ * Rouvre la base à la fin d'une restauration, verrou encore posé : les autres
+ * appelants restent refusés tant que la remise à niveau du schéma n'est pas
+ * finie, puis le verrou est levé (même si l'ouverture échoue).
+ * @returns Instance Bdd rouverte.
+ */
+async function reopenBddAfterRestore(): Promise<Bdd> {
+  try {
+    return await openBddInstance();
+  } finally {
+    restoring = false;
+  }
 }
 
 /**
@@ -138,6 +209,11 @@ async function closeBddInstance(): Promise<boolean> {
  * @returns `true` si une instance était ouverte, sinon `false`.
  */
 async function resetBddInstance(): Promise<boolean> {
+  if (opening) {
+    // Une ouverture lancée avant le verrou finirait après la copie et
+    // remplacerait le singleton : on l'attend pour la fermer ici.
+    await opening.catch(() => undefined);
+  }
   if (!bdd) {
     return false;
   }
@@ -318,6 +394,8 @@ class Bdd {
       ["DailySnapshot error: ", DAILY_SNAPSHOT_TABLE],
       ["Scrim error: ", SCRIM_TABLE],
       ["Recrute error: ", RECRUTE_TABLE],
+      ["Scrim author index error: ", SCRIM_AUTHOR_INDEX],
+      ["Recrute author index error: ", RECRUTE_AUTHOR_INDEX],
       ["UserLink error: ", DROP_USER_LINK],
       ["ServerModule oauth cleanup error: ", PURGE_RETIRED_MODULES],
       ["ServerInvite error: ", SERVER_INVITE_TABLE],
@@ -1241,6 +1319,6 @@ class Bdd {
   }
 }
 
-export { Bdd, getBddInstance, closeBddInstance, resetBddInstance, resolveBddPath };
+export { Bdd, getBddInstance, closeBddInstance, resetBddInstance, resolveBddPath, setBddRestoring, reopenBddAfterRestore, BDD_RESTORING_ERROR };
 
 

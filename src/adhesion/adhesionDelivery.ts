@@ -13,6 +13,12 @@ import {
     roleUnreadableNotice,
 } from "./adhesionNotices.js";
 
+/** Compte des messages privés effectivement remis aux membres visés. */
+export interface DmStats {
+    /** Messages privés remis. */
+    delivered: number;
+}
+
 /**
  * Remise des papiers d'adhésion à chaque type de cible.
  *
@@ -85,6 +91,8 @@ async function deliverToChannel(client: Client,
  * @param content Message joint.
  * @param author Auteur de l'envoi.
  * @param roleName Nom du rôle visé, repris dans l'avis sans destinataire.
+ * @param stats Compte, s'il est fourni, des messages privés remis (le quota
+ *   du staff n'est rendu que si aucun n'est parti).
  * @returns `true` si tous les destinataires ont reçu les papiers.
  */
 async function deliverToMembers(client: Client,
@@ -92,7 +100,8 @@ async function deliverToMembers(client: Client,
                                 files: AttachmentBuilder[],
                                 content: string,
                                 author: User,
-                                roleName: string | null): Promise<boolean> {
+                                roleName: string | null,
+                                stats?: DmStats): Promise<boolean> {
     if (recipients.length === 0) {
         // Ni pseudo ni identifiant : la ligne dit seulement que rien n'est parti.
         await logAdhesion(client, "sendAdhesion: aucun destinataire trouvé pour le rôle visé, envoi annulé.");
@@ -101,7 +110,9 @@ async function deliverToMembers(client: Client,
     }
     const failures: string[] = [];
     for (const recipient of recipients) {
-        if (!(await sendPrivately(client, recipient, files, content, "sendAdhesion safeUser target"))) {
+        if (await sendPrivately(client, recipient, files, content, "sendAdhesion safeUser target")) {
+            if (stats) stats.delivered += 1;
+        } else {
             failures.push(memberFailedLine(recipient));
         }
     }

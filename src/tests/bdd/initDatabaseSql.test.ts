@@ -46,16 +46,16 @@ const sha256 = (value: unknown): string => createHash("sha256").update(JSON.stri
 test("instructions envoyées : mêmes textes, même ordre, mêmes paramètres", async (t) => {
   const { calls, errors } = await play(t);
   assert.deepEqual(errors, []);
-  // 36 `exec` (30 créations ou réglages, PRAGMA et ALTER de ChannelPartner,
+  // 38 `exec` (32 créations ou réglages, PRAGMA et ALTER de ChannelPartner,
   // 4 ALTER de Ban), 5 `get` (une colonne vérifiée chacun), puis un `all` et
   // un `run` par service et par rang semés, et le `run` qui remet au texte
   // bilingue les rappels d'adhésion à l'ancien texte par défaut.
   assert.equal(calls.filter(([m]) => m === "all").length, services.length + ranks.length);
   assert.equal(calls.filter(([m]) => m === "run").length, services.length + ranks.length + 1);
-  assert.equal(calls.length, 36 + 5 + 2 * (services.length + ranks.length) + 1);
+  assert.equal(calls.length, 38 + 5 + 2 * (services.length + ranks.length) + 1);
   // Empreintes du jeu d'instructions (la table `Absence`, créée en dernier, est hors du préfixe).
-  assert.equal(sha256(calls.slice(0, -1)), "b7fb29c429ed3501c878135eddac74aee988f45593425d31f2278133d0259e53");
-  assert.equal(sha256(calls), "52e96e8c8db83025863334ad2fd6f1ced305e687411e4743cea295736b6e5292");
+  assert.equal(sha256(calls.slice(0, -1)), "6a2b733dd00cb363da805cda27dc2a5ae2cd458b218af38ef3fbf18882ecb073");
+  assert.equal(sha256(calls), "b5c86a3ca8393687e36bef472f9e1d36183dce434e9f3385d33bedde8a1709b1");
 });
 
 test("chaque étape en échec : son libellé, dans l'ordre, une fois", async (t) => {
@@ -64,7 +64,7 @@ test("chaque étape en échec : son libellé, dans l'ordre, une fois", async (t)
     "secure_delete error: ", "busy_timeout error: ", "OGMsg :", "MessageService : ", "DPMsg : ", "DPMsg id_og index : ",
     "ChannelPartner : ", "Service&Co", "ChannelPartnerService : ", "Ban : ", "Error rank filter : ",
     "ChannelPartnerRank: ", "AdhesionInterval error: ", "RoleAdmin error: ", "ServerModule error: ",
-    "FeedEvent error: ", "DailySnapshot error: ", "Scrim error: ", "Recrute error: ", "UserLink error: ",
+    "FeedEvent error: ", "DailySnapshot error: ", "Scrim error: ", "Recrute error: ", "Scrim author index error: ", "Recrute author index error: ", "UserLink error: ",
     "ServerModule oauth cleanup error: ", "ServerInvite error: ", "RefereeRole error: ", "SiteVisit error: ",
     "ActivityDaily error: ", "BotOwner error: ", "TournamentLink error: ",
     "MatchVoiceChannel error: ", "BanNoticeWithdrawal error: ", "Absence error: ",
@@ -78,6 +78,6 @@ test("chaque étape en échec : son libellé, dans l'ordre, une fois", async (t)
   const expected = errors.map(() => "exec");
   expected.splice(13, 0, "run");
   assert.deepEqual(calls.map(([m]) => m), expected);
-  assert.equal(sha256(calls.slice(0, -1)), "e102018d54b3ff0543f81538edcb4063b9881dcb7d6e97200346e3df8038dd96");
-  assert.equal(sha256(calls), "18fc8dc5624cf1a2d157a321d22167dd6045ba5155242426ca0d30397f57cf48");
+  assert.equal(sha256(calls.slice(0, -1)), "76b89ac679bd10f75b1c82f40b9e398878fe4181801ab5f8dbb228ca4eb8e235");
+  assert.equal(sha256(calls), "44f312717b369f93cf551696413746e9970be2c67c6aecf963a857bf06d6ab01");
 });

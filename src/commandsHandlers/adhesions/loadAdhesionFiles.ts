@@ -7,6 +7,9 @@ import {loadAdhesionPaths} from "../../adhesion/loadAdhesionPaths.js";
 import {saveAdhesionPaths} from "../../adhesion/saveAdhesionPaths.js";
 import {safeReply} from "../../safe/safeReply.js";
 import {sendLog} from "../../safe/sendLog.js";
+import {langOf} from "../../tournament/staffMessageView.js";
+import {warnRefusalOnce} from "../../check/refusalWarn.js";
+import {logRefusalOnce} from "../../check/requireStaff.js";
 
 const ADHESION_FILES = Object.freeze({
     ADHESION: 0,
@@ -107,8 +110,15 @@ async function loadAdhesionFiles(client: Client,
     let hasError: boolean = false;
 
     if (interaction.user.id != process.env.OWNER_ID && interaction.user.id != process.env.PRESIDENT) {
-        await safeReply(interaction, "You are not allowed to load adhesion files.");
-        await sendLog(client, "Le compte " + interaction.user.id + " a essayé de changer les fichiers d'adhésion.");
+        await safeReply(interaction, langOf(interaction.locale) === "en"
+            ? "You are not allowed to load adhesion files."
+            : "Tu n'as pas le droit de charger les fichiers d'adhésion.");
+        // Aucun identifiant de joueur dans un message Discord : il ne va que
+        // dans pm2.
+        warnRefusalOnce("load-adhesion-files", interaction.user.id, `[load-adhesion-files] refus pour le compte ${interaction.user.id}`);
+        // Une ligne au plus par période au salon : un script qui martèle la
+        // commande ne l'inonde pas.
+        await logRefusalOnce(client, "load-adhesion-files", "Un compte non autorisé a essayé de changer les fichiers d'adhésion (identifiant dans les journaux pm2).");
         return;
     }
 

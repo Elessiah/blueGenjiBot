@@ -11,6 +11,13 @@ Les commandes de cette page sont disponibles uniquement sur les serveurs BlueGen
 - `/adhesion-valide`: notifie un membre que son adhesion est validee et programme sa date de peremption.
 - `/adhesion-perimee`: notifie un membre que son adhesion est perimee.
 
+## Droits
+`/show-rappel-adhesion`, `/delete-rappel-adhesion`, `/adhesion-valide` et `/adhesion-perimee` sont reservees au staff: titulaire du bot, presidence, role admin du bot (`/set-bot-admin`) ou administrateur du serveur. Un membre sans ce droit recoit un refus, visible de lui seul, et rien n'est lu, envoye ni supprime. `/load-adhesion-files` reste reservee au titulaire et a la presidence.
+
+Quota des envois du staff: `/adhesion-perimee`, `/get-adhesion` vers un `membre` ou un `role` (avec ou sans `message`), `/adhesion-valide` avec `message-valide`, `message-perimee` ou une piece jointe `adhesion`, ainsi que `/contact-admin-server` et `/broadcast`, font ecrire le bot a d'autres. Ces envois partagent un quota par auteur: 10 envois remis et 20 essais par heure (un envoi vers un role, aux administrateurs d'un serveur ou a tous les salons partenaires compte pour un ; un envoi est rendu seulement si aucun destinataire ne l'a recu en message prive (le `channel` demande en meme temps ne compte pas, comme un envoi dans un `channel` seul), et reste compte des qu'un destinataire l'a recu en message prive, meme si le salon demande en meme temps ou d'autres membres echouent ; `/broadcast`, qui n'envoie aucun message prive, est rendu seulement si aucun salon partenaire ne l'a recu, et reste compte des qu'un salon l'a recu ; le texte `message-perimee` de `/adhesion-valide` part plus tard avec le rappel de peremption, hors quota). `/adhesion-perimee` compte toujours, meme avec son texte par defaut ; `/adhesion-valide` sans texte personnalise ni piece jointe et les envois de `/get-adhesion` dans un `channel` seul n'y sont pas soumis. Le quota vit en memoire (identifiant Discord de l'auteur et heure de ses envois et essais d'envoi, oublies une heure apres le dernier envoi ou essai) et repart de zero au redemarrage du bot. Un auteur garde au plus 5 rappels recurrents `/get-adhesion` (quels que soient le texte, par defaut ou personnalise, et la cible: `membre`, `role` ou `channel` seul), tous serveurs confondus ; au-dela, la commande est refusee avant le quota, la lecture des membres d'un `role` et tout envoi (rien ne part, aucun rappel n'est enregistre ; l'ecriture plafonnee en une instruction reste la garde finale) : en supprimer un avec `/delete-rappel-adhesion`, sur le serveur ou il a ete pose (`/show-rappel-adhesion` ne liste que ceux du serveur courant), ou le demander au titulaire du bot ou a la presidence, qui les listent et les suppriment depuis tout serveur (leur propre refus le dit). Le quota des envois du staff est lui aussi verifie avant la lecture des membres d'un `role`.
+
+Par defaut, Discord n'affiche `/show-rappel-adhesion`, `/delete-rappel-adhesion` et `/adhesion-perimee` qu'aux administrateurs du serveur. Pour les ouvrir au role admin du bot: Parametres du serveur > Integrations > BlueGenji Bot, puis autoriser ce role sur chacune. Ce reglage ne remplace pas la verification du bot, qui refuse toujours un membre sans droit.
+
 ## 1) /get-adhesion
 Envoie les documents d'adhesion (et de statut d'association) avec un message.
 
@@ -47,6 +54,9 @@ Exemples:
 Affiche les rappels automatiques d'adhesion programmes.
 
 Comportement:
+- Reservee au staff (voir « Droits »): la liste dit quels membres sont vises par un rappel.
+- Le staff d'un serveur ne voit que les rappels de ce serveur; le titulaire du bot et la presidence voient ceux de tous les serveurs.
+- Base du bot indisponible (restauration): le bot le dit, au lieu d'annoncer « aucun rappel ».
 - Affichage ephemere (visible uniquement par l'auteur).
 - Pagination par boutons (precedent/suivant/fermer).
 - Chaque rappel affiche: ID, cible(s), cadence, date du prochain envoi.
@@ -70,6 +80,8 @@ Supprime un rappel programme.
 
 Option:
 - `id-rappel` (entier, requis): identifiant du rappel a supprimer.
+
+Reservee au staff (voir « Droits »). Le staff d'un serveur ne supprime que les rappels de ce serveur (un numero d'un autre serveur est « introuvable »); le titulaire du bot et la presidence, tous.
 
 Conseil:
 - Recuperer d'abord l'ID via `/show-rappel-adhesion`.
@@ -122,9 +134,11 @@ Informe un membre que son adhesion est perimee.
 
 Options:
 - `user` (utilisateur, requis): membre concerne.
-- `message` (texte, optionnel): message personnalise.
+- `message` (texte, optionnel, 1 800 caracteres au plus): message personnalise, envoye a la place du message par defaut.
 
 Comportement:
+- Reservee au staff (voir « Droits »).
+- Quota par auteur, partage avec `/get-adhesion`, `/adhesion-valide`, `/contact-admin-server` et `/broadcast` (voir « Droits »): 10 envois remis par heure au plus; au-dela, le bot refuse et indique dans combien de minutes reessayer. Un message non remis (messages prives fermes, erreur Discord) ne compte pas dans ces 10, mais tout essai, remis ou non, compte dans une seconde limite de 20 essais par heure.
 - Envoi immediat en message prive.
 - Si `message` est vide, un message par defaut est utilise, bilingue (francais puis anglais) : le bot ne connait pas la langue du compte du site du membre.
 

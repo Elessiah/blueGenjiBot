@@ -4,7 +4,7 @@ import { forgetBanVerdict } from "../check/checkBan.js";
 import sqlite3 from "sqlite3";
 import { open } from "sqlite";
 
-import { getBddInstance, resetBddInstance, resolveBddPath } from "../bdd/Bdd.js";
+import { getBddInstance, reopenBddAfterRestore, resetBddInstance, resolveBddPath, setBddRestoring } from "../bdd/Bdd.js";
 import { ROLLBACK_RETENTION_DAYS } from "../privacy/retentionPeriods.js";
 
 /** En-tête que tout fichier SQLite valide porte sur ses seize premiers octets. */
@@ -196,6 +196,36 @@ export async function restoreDatabase(
   candidatePath: string,
   dbPath: string = resolveBddPath(),
 ): Promise<RestoreResult> {
+  // Le verrou de la base n'a pas de propriétaire : deux restaurations qui se
+  // chevauchent lèveraient chacune le verrou de l'autre en cours de copie.
+  if (restoreInFlight) {
+    return {
+      success: false,
+      message: "Restauration refusée : une autre restauration est déjà en cours.",
+      summary: "Restauration refusée : une autre restauration est déjà en cours.",
+    };
+  }
+  restoreInFlight = true;
+  try {
+    return await restoreDatabaseExclusive(candidatePath, dbPath);
+  } finally {
+    restoreInFlight = false;
+  }
+}
+
+/** Vrai pendant qu'une restauration tourne (voir {@link restoreDatabase}). */
+let restoreInFlight = false;
+
+/**
+ * Corps de {@link restoreDatabase}, exécuté seul à la fois.
+ * @param candidatePath Fichier de sauvegarde déjà validé et téléchargé.
+ * @param dbPath Chemin de la base de production à remplacer.
+ * @returns Le résultat de la restauration.
+ */
+async function restoreDatabaseExclusive(
+  candidatePath: string,
+  dbPath: string,
+): Promise<RestoreResult> {
   const invalid = await validateSqliteFile(candidatePath);
   if (invalid) {
     return {
@@ -224,6 +254,8 @@ export async function restoreDatabase(
     // SQLite finalise ses requêtes et checkpointe le WAL en arrière-plan :
     // écraser le fichier sans attendre la fermeture laisserait l'ancienne
     // connexion flusher ses pages par-dessus la base restaurée.
+    // Aucune commande ne doit rouvrir le fichier pendant qu'on l'écrase.
+    setBddRestoring(true);
     await resetBddInstance();
     mayBeDamaged = true;
     await fs.promises.copyFile(candidatePath, dbPath);
@@ -234,10 +266,11 @@ export async function restoreDatabase(
         fs.promises.unlink(sidecar).catch(() => {}),
       ),
     );
-
-    // Rouvre immédiatement : le schéma est remis à niveau au passage, et une
-    // base inutilisable est détectée ici plutôt qu'à la première commande.
-    await getBddInstance();
+    // Rouvre immédiatement, verrou encore posé (levé par la réouverture) : le
+    // schéma est remis à niveau au passage sans qu'une commande ouvre une
+    // seconde connexion, et une base inutilisable est détectée ici plutôt
+    // qu'à la première commande.
+    await reopenBddAfterRestore();
     // Les exclusions ont pu changer : le relais oublie les verdicts gardés.
     forgetBanVerdict();
 
@@ -249,6 +282,7 @@ export async function restoreDatabase(
       `(${ROLLBACK_RETENTION_DAYS} jours au plus, ou jusqu'à la prochaine restauration).${purgedLine}`;
     return { success: true, message, summary: message, rollbackPath };
   } catch (error) {
+    setBddRestoring(true);
     await resetBddInstance().catch(() => {});
 
     // Une copie interrompue laisse une base tronquée : sans remise en état, le
@@ -262,9 +296,8 @@ export async function restoreDatabase(
             .then(() => true)
             .catch(() => false)
         : false;
-
     // On rouvre dans tous les cas : le bot doit continuer de répondre.
-    await getBddInstance().catch(() => {});
+    await reopenBddAfterRestore().catch(() => {});
     forgetBanVerdict();
 
     const state = recovered

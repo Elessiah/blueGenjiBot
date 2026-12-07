@@ -7,6 +7,50 @@ import {safeUser} from "../safe/safeUser.js";
 import {sendLog} from "../safe/sendLog.js";
 import {getAdminRole} from "../utils/getAdminRole.js";
 import {fetchRoleMembers} from "../utils/fetchRoleMembers.js";
+import {reserveStaffDm} from "../check/staffDmQuota.js";
+import {langOf, type Lang} from "../tournament/staffMessageView.js";
+import {isBddRestoringError} from "../bdd/restoringError.js";
+import {safeErrorDetail} from "../safe/errorGuards.js";
+
+/** Réponses de `/contact-admin-server`, dans les deux langues du bot (les journaux restent en anglais). */
+export const CONTACT_ADMIN_TEXTS: Record<Lang, {
+    refused: string;
+    noServer: string;
+    fetchFailed: string;
+    noMessage: string;
+    sent: (delivered: number, total: number) => string;
+    notDelivered: string;
+    incomplete: string;
+}> = {
+    fr: {
+        refused: "Tu n'as pas la permission de contacter les administrateurs d'un serveur.\n" +
+            "Contacte 'Elessiah' ou les administrateurs de ton serveur si une action est nécessaire.\n",
+        noServer: "Impossible de lire le paramètre 'server'. Réessaie !",
+        fetchFailed: "Erreur interne : le serveur visé est introuvable ! Réessaie.",
+        noMessage: "Paramètre 'message' introuvable. Réessaie.",
+        sent: (delivered, total) => delivered === total
+            ? `Message envoyé à ${total} administrateur(s) !`
+            : `Message remis à ${delivered} administrateur(s) sur ${total} : les autres ne l'ont pas reçu (messages privés fermés ou erreur Discord).`,
+        notDelivered: "Message non remis : aucun administrateur ne l'a reçu (messages privés fermés ou erreur Discord). " +
+            "Il ne compte pas dans ton quota d'envois.",
+        incomplete: "\nAttention : Discord n'a pas laissé le bot lire tous les rôles d'administration, " +
+            "certains administrateurs ne l'ont peut-être pas reçu. Réessaie plus tard si besoin.",
+    },
+    en: {
+        refused: "You don't have permission to contact admin users.\n" +
+            "Please contact 'Elessiah' or your server administrators to take appropriate action if needed.\n",
+        noServer: "Failed to retrieve the parameter 'server'. Please try again !",
+        fetchFailed: "Internal error : Failed to fetch the targeted server ! Please try again.",
+        noMessage: "Parameter 'message' not found. Please try again.",
+        sent: (delivered, total) => delivered === total
+            ? `Message successfully sent to ${total} admin(s) !`
+            : `Message delivered to ${delivered} of ${total} admin(s): the others did not receive it (closed direct messages or Discord error).`,
+        notDelivered: "Message not delivered: no admin received it (closed direct messages or Discord error). " +
+            "It does not count towards your sending quota.",
+        incomplete: "\nWarning: Discord did not let the bot read every admin role, " +
+            "so some admins may not have received it. Please try again later if needed.",
+    },
+};
 
 /**
  * Transmet un message à l'équipe d'administration du serveur concerné.
@@ -25,14 +69,13 @@ async function contactAdminServer(client: Client,
         return false;
     }
     if (interaction && !(await checkPermissions(interaction))) {
-        await safeReply(interaction, "You don't have permission to contact admin users.\n" +
-            "Please contact 'Elessiah' or your server administrators to take appropriate action if needed.\n");
+        await safeReply(interaction, CONTACT_ADMIN_TEXTS[langOf(interaction.locale)].refused);
         return false;
     }
     const serverId = await resolveServerId(interaction, guildID);
     if (!serverId) {
         if (interaction)
-            await safeReply(interaction, "Failed to retrieve the parameter 'server'. Please try again !");
+            await safeReply(interaction, CONTACT_ADMIN_TEXTS[langOf(interaction.locale)].noServer, true, true);
         return false;
     }
     const server = await fetchServer(client, serverId, interaction);
@@ -41,32 +84,77 @@ async function contactAdminServer(client: Client,
     }
     const content = interaction ? interaction.options.getString("message") ?? undefined : msg;
     if (!content) {
-        await refuse(client, interaction, "Parameter 'message' not found. Please try again.");
+        await refuseNoMessage(client, interaction);
         return false;
     }
-    // Après le refus d'un message vide : la lecture des administrateurs peut
-    // récupérer tous les membres du serveur, limitée en débit par Discord.
-    const {targets, incomplete} = await collectAdmins(client, server);
-    await sendToAdmins(client, targets, content);
-    if (interaction)
-        await safeReply(interaction, `Message successfully sent to ${targets.length} admin(s) !` +
-            (incomplete ? INCOMPLETE_WARNING : ""), true, true);
+    const sent = await sendCountingQuota(client, server, content, interaction);
+    if (!sent) {
+        return false;
+    }
+    if (interaction) {
+        await confirmSent(interaction, sent);
+    }
     return true;
 }
 
 /**
- * Ajouté à la confirmation quand les membres d'un rôle d'administration n'ont
- * pas pu être lus : seuls ceux déjà connus du bot (ou, à défaut, le propriétaire)
- * ont reçu le message.
+ * Confirme l'envoi à l'auteur, dans sa langue. Le compte annoncé est celui
+ * des messages **remis** : rien de remis, l'auteur ne lit pas « envoyé » (et
+ * son quota lui est rendu). `incomplete` : les membres d'un rôle
+ * d'administration n'ont pas pu être lus, seuls ceux déjà connus du bot (ou
+ * le propriétaire) ont reçu le message.
  */
-const INCOMPLETE_WARNING = "\nWarning: Discord did not let the bot read every admin role, " +
-    "so some admins may not have received it. Please try again later if needed.";
+async function confirmSent(interaction: ChatInputCommandInteraction, sent: AdminSend): Promise<void> {
+    const texts = CONTACT_ADMIN_TEXTS[langOf(interaction.locale)];
+    const summary = sent.delivered === 0 ? texts.notDelivered : texts.sent(sent.delivered, sent.targets.length);
+    await safeReply(interaction, summary + (sent.incomplete ? texts.incomplete : ""), true, true);
+}
 
 /** Destinataires, et si les membres d'un rôle d'administration sont restés illisibles. */
 type AdminTargets = {
     targets: User[],
     incomplete: boolean,
 };
+
+/** Destinataires, et nombre de messages privés réellement remis. */
+type AdminSend = AdminTargets & { delivered: number };
+
+/**
+ * Envoie le message aux administrateurs du serveur sous le quota partagé des
+ * envois du staff (`check/staffDmQuota.ts`) : un texte libre en message privé
+ * aux administrateurs d'un serveur, comme `/adhesion-perimee` ; sans lui, un
+ * compte détourné passait d'une commande à l'autre. Un envoi compte pour un,
+ * rendu si personne ne l'a reçu. L'appel interne (sans interaction) n'y est
+ * pas soumis.
+ * @returns Les destinataires et le nombre de messages remis, ou `null` si le quota refuse ou si l'envoi échoue (l'auteur en est avisé).
+ */
+async function sendCountingQuota(client: Client, server: Guild, content: string,
+                                 interaction: ChatInputCommandInteraction | undefined): Promise<AdminSend | null> {
+    const quota = interaction ? reserveStaffDm(interaction.user.id) : null;
+    if (interaction && quota && !quota.allowed) {
+        await safeReply(interaction, quota.refusal(langOf(interaction.locale)), true, true);
+        return null;
+    }
+    let delivered = 0;
+    try {
+        // Après le refus d'un message vide : la lecture des administrateurs
+        // peut récupérer tous les membres du serveur, limitée en débit par Discord.
+        const admins = await collectAdmins(client, server);
+        delivered = await sendToAdmins(client, admins.targets, content);
+        return {...admins, delivered};
+    } catch (error) {
+        // Restauration en cours : `main.ts` répond « revient sous peu ». Toute
+        // autre erreur laissait la réponse différée sur « réfléchit… » : l'auteur
+        // lit « non remis » (son quota lui est rendu ci-dessous).
+        if (isBddRestoringError(error)) throw error;
+        await sendLog(client, `contact-admin-server failed on guild '${server.id}': ${safeErrorDetail(error)}`);
+        if (interaction)
+            await safeReply(interaction, CONTACT_ADMIN_TEXTS[langOf(interaction.locale)].notDelivered, true, true);
+        return null;
+    } finally {
+        if (delivered === 0 && quota?.allowed) quota.release();
+    }
+}
 
 /**
  * Lecteur des membres des rôles d'un serveur : après récupération des membres
@@ -134,7 +222,9 @@ async function fetchServer(client: Client, serverId: string, interaction?: ChatI
         if (interaction)
             await safeReply(
                 interaction,
-                "Internal error : Failed to fetch the targeted server ! Please try again."
+                CONTACT_ADMIN_TEXTS[langOf(interaction.locale)].fetchFailed,
+                true,
+                true
             );
         await sendLog(client, "Failed to fetch the targeted server : " + (err as TypeError).message);
         return null;
@@ -214,24 +304,43 @@ function addMembers(targets: Map<string, User>, members: GuildMember[]): void {
     }
 }
 
-/** Refus : répondu à l'interaction, ou journalisé en appel interne. */
-async function refuse(client: Client, interaction: ChatInputCommandInteraction | undefined, text: string): Promise<void> {
+/** Message absent : refusé à l'interaction dans sa langue, ou journalisé (en anglais) en appel interne. */
+async function refuseNoMessage(client: Client, interaction: ChatInputCommandInteraction | undefined): Promise<void> {
     if (interaction)
-        await safeReply(interaction, text);
+        await safeReply(interaction, CONTACT_ADMIN_TEXTS[langOf(interaction.locale)].noMessage, true, true);
     else
-        await sendLog(client, text);
+        await sendLog(client, CONTACT_ADMIN_TEXTS.en.noMessage);
 }
 
-/** Envoie le message à chaque destinataire ; les échecs sont journalisés par identifiant. */
-async function sendToAdmins(client: Client, targets: User[], content: string): Promise<void> {
+/**
+ * Envoie le message à chaque destinataire ; les échecs sont journalisés par identifiant.
+ * @returns Nombre de messages privés remis.
+ */
+async function sendToAdmins(client: Client, targets: User[], content: string): Promise<number> {
     let errMsg: string = "";
+    let delivered = 0;
     for (const target of targets) {
-        if (!await safeUser(client, target, undefined, [], content))
-            {errMsg += "Echec de l'envoi pour le compte " + target.id + "\n";}
+        if (await safeUser(client, target, undefined, [], content))
+            delivered++;
+        else
+            errMsg += "Echec de l'envoi pour le compte " + target.id + "\n";
     }
     if (errMsg.length > 0) {
         await sendLog(client, "Erreur pour l'envoies au admins : \n" + errMsg);
     }
+    return delivered;
 }
 
-export {contactAdminServer};
+/**
+ * Gestionnaire de la commande `/contact-admin-server` : `main.ts` passe
+ * l'identifiant du serveur **d'où** la commande est lancée en troisième
+ * argument ; il ne doit pas devenir le serveur visé (lu dans l'option `server`).
+ * @param client Client Discord utilisé pour les appels API.
+ * @param interaction Interaction utilisateur en cours.
+ * @returns Comme {@link contactAdminServer}.
+ */
+async function contactAdminServerCommand(client: Client, interaction: ChatInputCommandInteraction): Promise<boolean> {
+    return contactAdminServer(client, interaction);
+}
+
+export {contactAdminServer, contactAdminServerCommand};
