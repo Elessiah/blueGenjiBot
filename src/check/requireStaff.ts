@@ -62,6 +62,15 @@ export async function requireStaff(client: Client,
     return false;
 }
 
+/**
+ * @param userId Identifiant Discord de l'auteur.
+ * @returns `true` pour le titulaire du bot (`OWNER_ID`) ou la présidence (`PRESIDENT`), qui voient les données de tous les serveurs.
+ */
+export function isOwnerOrPresident(userId: string): boolean {
+    return (Boolean(process.env.OWNER_ID) && userId === process.env.OWNER_ID)
+        || (Boolean(process.env.PRESIDENT) && userId === process.env.PRESIDENT);
+}
+
 /** Remet à zéro la limite du journal (tests seulement). */
 export function resetStaffGateLogForTests(): void {
     lastRefusalLog.clear();

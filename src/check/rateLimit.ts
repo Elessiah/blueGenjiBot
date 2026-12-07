@@ -29,6 +29,14 @@ export interface RateLimiter {
      * @returns `allowed: true` si l'usage est réservé ; sinon le délai avant le prochain usage possible.
      */
     take(key: string, now?: number): RateLimitVerdict;
+    /**
+     * Rend un usage réservé par `take` qui n'a finalement rien produit (un
+     * message privé non remis, par exemple) : le quota compte ce qui part,
+     * pas les essais.
+     * @param key Clé passée à `take`.
+     * @param at Instant passé à `take` pour cet usage.
+     */
+    refund(key: string, at: number): void;
     /** Nombre de clés suivies (pour les tests : la mémoire reste bornée). */
     size(): number;
 }
@@ -73,6 +81,19 @@ export function createRateLimiter(limit: number, windowMs: number): RateLimiter 
             recent.push(now);
             usages.set(key, recent);
             return { allowed: true };
+        },
+        refund(key: string, at: number): void {
+            const times = usages.get(key);
+            if (!times) {
+                return;
+            }
+            const index = times.indexOf(at);
+            if (index !== -1) {
+                times.splice(index, 1);
+            }
+            if (times.length === 0) {
+                usages.delete(key);
+            }
         },
         size(): number {
             return usages.size;

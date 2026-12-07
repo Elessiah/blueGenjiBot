@@ -8,6 +8,8 @@ import {safeReply} from "../../safe/safeReply.js";
 import {safeFollowUp} from "../../safe/safeFollowUp.js";
 import {sendLog} from "../../safe/sendLog.js";
 import {splitForDiscord} from "../../utils/splitForDiscord.js";
+import {cutText} from "../../utils/cutText.js";
+import {safeErrorDetail} from "../../safe/errorGuards.js";
 import {isBlueGenjiGuild} from "../admin/setTournamentLink.js";
 import {langOf, type Lang} from "../../tournament/staffMessageView.js";
 import type {PermissionCheck} from "../../check/requireStaff.js";
@@ -19,6 +21,31 @@ export const BANLIST_REFUSAL: Record<Lang, string> = {
     en: "The network ban list is reserved for BlueGenji staff (from a BlueGenji server).\n" +
         "To lift a ban with /unban, use the Discord ID of the player concerned.",
 };
+
+/** Base indisponible (restauration), dans les deux langues du bot. */
+export const BANLIST_UNAVAILABLE: Record<Lang, string> = {
+    fr: "La liste des exclusions est indisponible : réessaie dans quelques minutes.",
+    en: "The ban list is unavailable: please try again in a few minutes.",
+};
+
+/** Longueur maximale d'un motif dans la liste : une ligne reste lisible et tient dans un message. */
+export const BANLIST_REASON_MAX = 300;
+
+/** Longueur maximale d'un pseudo dans la liste (Discord en permet 32). */
+const BANLIST_NAME_MAX = 40;
+
+/**
+ * Prépare un texte libre (motif, pseudo) pour un bloc de code en ligne :
+ * sans accent grave (il fermerait le bloc et casserait l'affichage des lignes
+ * suivantes), sans saut de ligne, et coupé à `max` caractères — une ligne ne
+ * dépasse donc jamais la taille d'un message et n'est jamais coupée en deux.
+ * @param text Texte brut.
+ * @param max Longueur maximale.
+ * @returns Le texte, sûr dans un bloc de code en ligne.
+ */
+export function inlineCodeSafe(text: string, max: number): string {
+    return cutText(text.replaceAll("`", "'").replace(/\s+/g, " ").trim(), max);
+}
 
 /**
  * Qui lit la liste complète des exclusions : le titulaire et la présidence,
@@ -64,15 +91,29 @@ async function banlist(client: Client,
         await safeReply(interaction, BANLIST_REFUSAL[lang]);
         return;
     }
-    const bdd: Bdd = await getBddInstance();
-    const ban_users: Ban[] = await bdd.get("Ban") as Ban[];
+    let ban_users: Ban[];
+    try {
+        const bdd: Bdd = await getBddInstance();
+        ban_users = await bdd.get("Ban") as Ban[];
+    } catch (error) {
+        // Base fermée (restauration) : « aucune exclusion » serait faux.
+        await sendLog(client, `ban-list: ${safeErrorDetail(error)}`);
+        await safeReply(interaction, BANLIST_UNAVAILABLE[lang]);
+        return;
+    }
     if (ban_users.length === 0) {
         await safeReply(interaction, lang === "en" ? "There are no banned users." : "Aucune exclusion en cours.");
         return;
     }
     // Les lectures Discord (pseudos, motifs) dépassent vite les 3 s qu'accorde
-    // Discord pour accuser l'interaction : la réponse est différée.
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    // Discord pour accuser l'interaction : la réponse est différée. Une
+    // interaction déjà expirée ne peut plus recevoir de réponse.
+    try {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    } catch (error) {
+        await sendLog(client, `ban-list: deferReply failed: ${safeErrorDetail(error)}`);
+        return;
+    }
     let logChannel: TextChannel | null = null;
     try {
         logChannel = await client.channels.fetch(process.env.INFO_SERV!) as TextChannel | null;
@@ -125,6 +166,9 @@ async function describeBan(client: Client, logChannel: TextChannel | null, user:
             await sendLog(client, "Error while retrieving ban reason : " + (e as TypeError).message);
         }
     }
+    banned = inlineCodeSafe(banned, BANLIST_NAME_MAX);
+    moderator = inlineCodeSafe(moderator, BANLIST_NAME_MAX);
+    reason = inlineCodeSafe(reason, BANLIST_REASON_MAX) || "-";
     return lang === "en"
         ? ` - \`${banned}\` banned by \`${moderator}\` for \`${reason}\` (${user.date}). Ban ID: ${user.id_user}\n`
         : ` - \`${banned}\` exclu par \`${moderator}\` pour \`${reason}\` (${user.date}). ID d'exclusion : ${user.id_user}\n`;

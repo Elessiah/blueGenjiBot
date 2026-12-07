@@ -10,7 +10,8 @@
  * Reservee au staff (`requireStaff`, comme `/adhesion-valide`) : ouverte a
  * tous, elle laissait n'importe quel membre faire ecrire au nom du bot un
  * texte libre a n'importe qui (hameconnage). Meme autorise, un auteur est
- * borne a {@link ADHESION_EXPIRED_DM_LIMIT} messages par heure.
+ * borne a {@link ADHESION_EXPIRED_DM_LIMIT} messages par heure : un message
+ * non remis (messages prives fermes, erreur Discord) rend son usage.
  */
 
 import { safeUser } from "../../safe/safeUser.js";
@@ -66,7 +67,8 @@ async function adhesionPerimee(client: Client,
         return;
     }
 
-    const quota = dmQuota.take(interaction.user.id);
+    const takenAt = Date.now();
+    const quota = dmQuota.take(interaction.user.id, takenAt);
     if (!quota.allowed) {
         await safeReply(interaction, texts.quota(Math.max(1, Math.ceil(quota.retryAfterMs / 60_000))), true);
         return;
@@ -82,6 +84,7 @@ async function adhesionPerimee(client: Client,
     if (sent) {
         await safeReply(interaction, texts.sent(user.toString()), true);
     } else {
+        dmQuota.refund(interaction.user.id, takenAt);
         await safeReply(interaction, texts.failed, true);
     }
 }

@@ -53,6 +53,8 @@ Affiche les rappels automatiques d'adhesion programmes.
 
 Comportement:
 - Reservee au staff (voir « Droits »): la liste dit quels membres sont vises par un rappel.
+- Le staff d'un serveur ne voit que les rappels de ce serveur; le titulaire du bot et la presidence voient ceux de tous les serveurs.
+- Base du bot indisponible (restauration): le bot le dit, au lieu d'annoncer « aucun rappel ».
 - Affichage ephemere (visible uniquement par l'auteur).
 - Pagination par boutons (precedent/suivant/fermer).
 - Chaque rappel affiche: ID, cible(s), cadence, date du prochain envoi.
@@ -77,7 +79,7 @@ Supprime un rappel programme.
 Option:
 - `id-rappel` (entier, requis): identifiant du rappel a supprimer.
 
-Reservee au staff (voir « Droits »).
+Reservee au staff (voir « Droits »). Le staff d'un serveur ne supprime que les rappels de ce serveur (un numero d'un autre serveur est « introuvable »); le titulaire du bot et la presidence, tous.
 
 Conseil:
 - Recuperer d'abord l'ID via `/show-rappel-adhesion`.
@@ -134,7 +136,7 @@ Options:
 
 Comportement:
 - Reservee au staff (voir « Droits »).
-- 10 messages par heure au plus pour un meme auteur: au-dela, le bot refuse et indique dans combien de minutes reessayer.
+- 10 messages par heure au plus pour un meme auteur: au-dela, le bot refuse et indique dans combien de minutes reessayer. Un message non remis (messages prives fermes, erreur Discord) ne compte pas.
 - Envoi immediat en message prive.
 - Si `message` est vide, un message par defaut est utilise, bilingue (francais puis anglais) : le bot ne connait pas la langue du compte du site du membre.
 

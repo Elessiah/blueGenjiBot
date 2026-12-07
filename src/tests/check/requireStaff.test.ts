@@ -6,6 +6,7 @@ process.env.INFO_SERV = "log-channel";
 
 import type { ChatInputCommandInteraction, Client } from "discord.js";
 import {
+  isOwnerOrPresident,
   REFUSAL_LOG_COOLDOWN_MS,
   requireStaff,
   resetStaffGateLogForTests,
@@ -107,4 +108,18 @@ test("requireStaff_refusedOtherCommand_hasItsOwnLogCooldown", async () => {
   await requireStaff(client, fakeInteraction([]), "two", deny, 0);
 
   assert.equal(logs.length, 2);
+});
+
+test("isOwnerOrPresident_owner_true", () => {
+  assert.equal(isOwnerOrPresident("owner-1"), true);
+});
+
+test("isOwnerOrPresident_otherAccount_false", () => {
+  assert.equal(isOwnerOrPresident("123456789012345678"), false);
+});
+
+test("isOwnerOrPresident_emptyIdWithoutPresidentConfigured_false", () => {
+  delete process.env.PRESIDENT;
+
+  assert.equal(isOwnerOrPresident(""), false);
 });

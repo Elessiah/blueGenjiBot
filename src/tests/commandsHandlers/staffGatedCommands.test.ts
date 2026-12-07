@@ -19,10 +19,10 @@ import type { ChatInputCommandInteraction, Client } from "discord.js";
 import { closeBddInstance, getBddInstance } from "../../bdd/Bdd.js";
 import { adhesionPerimee } from "../../commandsHandlers/adhesions/adhesionPerimee.js";
 import { deleteSetupAdhesion, DELETE_REMINDER_TEXTS } from "../../commandsHandlers/adhesions/deleteSetupAdhesion.js";
-import { displaySetupAdhesion } from "../../commandsHandlers/adhesions/displaySetupAdhesion.js";
+import { displaySetupAdhesion, REMINDERS_UNAVAILABLE_TEXT } from "../../commandsHandlers/adhesions/displaySetupAdhesion.js";
 import { adhesionValide } from "../../commandsHandlers/adhesions/adhesionValide.js";
 import { loadAdhesionFiles } from "../../commandsHandlers/adhesions/loadAdhesionFiles.js";
-import { banlist, BANLIST_REFUSAL, canReadBanList } from "../../commandsHandlers/ban/banlist.js";
+import { banlist, BANLIST_REFUSAL, BANLIST_UNAVAILABLE, canReadBanList } from "../../commandsHandlers/ban/banlist.js";
 import { resetStaffGateLogForTests, STAFF_ONLY_REFUSAL } from "../../check/requireStaff.js";
 import { ADHESION_PERIMEE_MESSAGE_MAX, fillBlueCommands } from "../../config/fillBlueCommands.js";
 
@@ -37,7 +37,18 @@ function fakeClient(logs: string[]): Client {
   } as unknown as Client;
 }
 
-type Options = { authorId?: string; guildId?: string | null; locale?: string; integer?: number | null };
+type Options = {
+  authorId?: string;
+  guildId?: string | null;
+  locale?: string;
+  integer?: number | null;
+  /** Auteur administrateur du serveur : `checkPermissions` l'accepte. */
+  serverAdmin?: boolean;
+  /** Le message privé à la cible échoue (messages privés fermés). */
+  dmFails?: boolean;
+  /** Descriptions des embeds envoyés en réponse. */
+  embeds?: string[];
+};
 
 /**
  * Fausse interaction. Sans `authorId` propriétaire, `checkPermissions` refuse
@@ -45,14 +56,31 @@ type Options = { authorId?: string; guildId?: string | null; locale?: string; in
  */
 function fakeInteraction(replies: string[], dms: string[], opts: Options = {}): ChatInputCommandInteraction {
   const authorId = opts.authorId ?? "123456789012345678";
-  const target = { id: "target-1", toString: () => "<@target-1>", send: async (p: Sent | string) => { dms.push(typeof p === "string" ? p : p.content ?? ""); return { id: "dm" }; } };
-  const record = async (p: Sent) => { replies.push(p.content ?? ""); return {}; };
+  const target = {
+    id: "target-1",
+    toString: () => "<@target-1>",
+    send: async (p: Sent | string) => {
+      if (opts.dmFails) { throw new Error("Cannot send messages to this user"); }
+      dms.push(typeof p === "string" ? p : p.content ?? "");
+      return { id: "dm" };
+    },
+  };
+  const record = async (p: Sent & { embeds?: { data: { description?: string } }[] }) => {
+    replies.push(p.content ?? "");
+    for (const embed of p.embeds ?? []) { opts.embeds?.push(embed.data.description ?? ""); }
+    return {};
+  };
+  const guildId = opts.guildId ?? "guild-genji";
+  const guild = opts.serverAdmin
+    ? { id: guildId, members: { cache: { get: () => ({ guild: { id: guildId }, roles: { cache: { get: () => undefined } } }) } } }
+    : null;
+  const channel = opts.serverAdmin ? { permissionsFor: () => ({ has: () => true }) } : null;
   return {
     user: { id: authorId },
     member: { id: authorId },
-    guildId: opts.guildId ?? "guild-genji",
-    guild: null,
-    channel: null,
+    guildId,
+    guild,
+    channel,
     locale: opts.locale ?? "fr",
     client: fakeClient([]),
     reply: record,
@@ -76,10 +104,10 @@ after(async () => {
   fs.rmSync(TMP_DIR, { recursive: true, force: true });
 });
 
-async function insertReminder(): Promise<number> {
+async function insertReminder(guildId = "guild-genji"): Promise<number> {
   const bdd = await getBddInstance();
   const rows = await bdd.writeReturning<{ id: number }>(
-    "INSERT INTO AdhesionInterval (message, guild_id, member_id, author_id, interval_days) VALUES ('m', 'guild-genji', 'target-1', 'owner-1', 30) RETURNING id");
+    "INSERT INTO AdhesionInterval (message, guild_id, member_id, author_id, interval_days) VALUES ('m', ?, 'target-1', 'owner-1', 30) RETURNING id", [guildId]);
   return rows[0].id;
 }
 
@@ -238,4 +266,102 @@ test("fillBlueCommands_expiryMessage_cappedBelowDiscordLimit", async () => {
   const commands = await fillBlueCommands(fakeClient([]));
 
   assert.equal(commands["adhesion-perimee"].parameters.options[1].max_length, ADHESION_PERIMEE_MESSAGE_MAX);
+});
+
+test("adhesionPerimee_failedDirectMessages_doNotConsumeQuota", async () => {
+  for (let i = 0; i < 10; i++) {
+    await adhesionPerimee(fakeClient([]), fakeInteraction([], [], { authorId: "staff-dm", serverAdmin: true, dmFails: true }));
+  }
+  const replies: string[] = [];
+  const dms: string[] = [];
+
+  await adhesionPerimee(fakeClient([]), fakeInteraction(replies, dms, { authorId: "staff-dm", serverAdmin: true }));
+
+  assert.equal(dms.length, 1);
+  assert.deepEqual(replies, ["Message d'adhésion périmée envoyé à <@target-1> !"]);
+});
+
+test("displaySetupAdhesion_serverStaff_seesOnlyOwnGuildReminders", async () => {
+  const genjiId = await insertReminder("guild-genji");
+  const rivalsId = await insertReminder("guild-rivals");
+  const embeds: string[] = [];
+
+  await displaySetupAdhesion(fakeClient([]), fakeInteraction([], [], { authorId: "staff-1", serverAdmin: true, guildId: "guild-rivals", embeds }));
+
+  assert.equal(embeds.length, 1);
+  assert.ok(embeds[0].includes(`N°**#${rivalsId}**`));
+  assert.ok(!embeds[0].includes(`N°**#${genjiId}**`));
+});
+
+test("displaySetupAdhesion_owner_seesEveryGuild", async () => {
+  // Pages de 5 : la liste repart vide pour que les deux rappels tiennent sur la première.
+  await (await getBddInstance()).write("DELETE FROM AdhesionInterval");
+  const genjiId = await insertReminder("guild-genji");
+  const rivalsId = await insertReminder("guild-rivals");
+  const embeds: string[] = [];
+
+  await displaySetupAdhesion(fakeClient([]), fakeInteraction([], [], { authorId: "owner-1", guildId: "partner", embeds }));
+
+  assert.ok(embeds[0].includes(`N°**#${genjiId}**`));
+  assert.ok(embeds[0].includes(`N°**#${rivalsId}**`));
+});
+
+test("deleteSetupAdhesion_serverStaffOtherGuildReminder_notFoundAndKept", async () => {
+  const id = await insertReminder("guild-genji");
+  const replies: string[] = [];
+
+  await deleteSetupAdhesion(fakeClient([]), fakeInteraction(replies, [], { authorId: "staff-1", serverAdmin: true, guildId: "guild-rivals", integer: id }));
+
+  assert.deepEqual(replies, [DELETE_REMINDER_TEXTS.fr.notFound(id)]);
+  assert.equal(await reminderExists(id), true);
+});
+
+test("deleteSetupAdhesion_serverStaffOwnGuildReminder_deleted", async () => {
+  const id = await insertReminder("guild-rivals");
+  const replies: string[] = [];
+
+  await deleteSetupAdhesion(fakeClient([]), fakeInteraction(replies, [], { authorId: "staff-1", serverAdmin: true, guildId: "guild-rivals", integer: id }));
+
+  assert.deepEqual(replies, [DELETE_REMINDER_TEXTS.fr.deleted(id)]);
+  assert.equal(await reminderExists(id), false);
+});
+
+test("banlist_deferReplyFails_answersNothingAndDoesNotThrow", async () => {
+  const bdd = await getBddInstance();
+  await bdd.write("INSERT OR IGNORE INTO Ban (id_user, id_moderator, id_reason) VALUES ('banned-1', 'mod-1', 'reason-1')");
+  const replies: string[] = [];
+  const interaction = fakeInteraction(replies, [], { authorId: "owner-1" });
+  (interaction as unknown as { deferReply: () => Promise<never> }).deferReply = async () => { throw new Error("Unknown interaction"); };
+
+  await banlist(fakeClient([]), interaction);
+
+  assert.deepEqual(replies, []);
+});
+
+// Base fermée (restauration) : en dernier, rien ne la rouvre ensuite.
+test("deleteSetupAdhesion_databaseClosed_repliesUnavailable", async () => {
+  await closeBddInstance();
+  const replies: string[] = [];
+
+  await deleteSetupAdhesion(fakeClient([]), fakeInteraction(replies, [], { authorId: "owner-1", integer: 1, locale: "en-US" }));
+
+  assert.deepEqual(replies, [DELETE_REMINDER_TEXTS.en.unavailable]);
+});
+
+test("displaySetupAdhesion_databaseClosed_repliesUnavailable", async () => {
+  await closeBddInstance();
+  const replies: string[] = [];
+
+  await displaySetupAdhesion(fakeClient([]), fakeInteraction(replies, [], { authorId: "owner-1" }));
+
+  assert.deepEqual(replies, [REMINDERS_UNAVAILABLE_TEXT.fr]);
+});
+
+test("banlist_databaseClosed_repliesUnavailable", async () => {
+  await closeBddInstance();
+  const replies: string[] = [];
+
+  await banlist(fakeClient([]), fakeInteraction(replies, [], { authorId: "owner-1", locale: "en-US" }));
+
+  assert.deepEqual(replies, [BANLIST_UNAVAILABLE.en]);
 });

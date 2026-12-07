@@ -13,13 +13,20 @@ import {safeReply} from "../../safe/safeReply.js";
 import {adhesionIntervalIds} from "../../adhesion/types.js"
 import {ITERATION_UNLIMITED} from "../../adhesion/iteration.js";
 import {sendLog} from "../../safe/sendLog.js";
-import {requireStaff} from "../../check/requireStaff.js";
+import {isOwnerOrPresident, requireStaff} from "../../check/requireStaff.js";
+import {safeErrorDetail} from "../../safe/errorGuards.js";
 import {langOf, type Lang} from "../../tournament/staffMessageView.js";
 
 /** Réponse quand aucun rappel n'est programmé, dans les deux langues du bot. */
 export const NO_REMINDER_TEXT: Record<Lang, string> = {
     fr: "Pas de rappel paramétré !",
     en: "No reminder is scheduled!",
+};
+
+/** Réponse quand la base est indisponible (restauration), dans les deux langues du bot. */
+export const REMINDERS_UNAVAILABLE_TEXT: Record<Lang, string> = {
+    fr: "La base du bot est indisponible : réessaie dans quelques minutes.",
+    en: "The bot's database is unavailable: please try again in a few minutes.",
 };
 
 /**
@@ -213,7 +220,8 @@ async function sendInteractiveMsg(
  * Réservée au staff (`requireStaff`) : la liste dit quels membres sont visés
  * par un rappel d'adhésion (donc qui est, ou n'est plus, adhérent), qui l'a
  * programmé et avec quel texte, et donne les numéros que supprime
- * `/delete-rappel-adhesion`.
+ * `/delete-rappel-adhesion`. Le staff d'un serveur ne voit que les rappels
+ * de ce serveur ; le titulaire et la présidence, ceux de tous.
  * @param client Client Discord utilisé pour les appels API.
  * @param interaction Interaction utilisateur en cours.
  */
@@ -221,8 +229,17 @@ async function displaySetupAdhesion(client: Client,
                                     interaction: ChatInputCommandInteraction): Promise<void> {
     if (!(await requireStaff(client, interaction, "show-rappel-adhesion")))
         return;
-    const bdd: Bdd = await getBddInstance();
-    const result: unknown[] = await bdd.get("AdhesionInterval", ["*"]);
+    let result: unknown[];
+    try {
+        const bdd: Bdd = await getBddInstance();
+        result = isOwnerOrPresident(interaction.user.id)
+            ? await bdd.get("AdhesionInterval", ["*"])
+            : await bdd.get("AdhesionInterval", ["*"], undefined, {query: "guild_id = ?", values: [interaction.guildId]});
+    } catch (error) {
+        await sendLog(client, `show-rappel-adhesion: ${safeErrorDetail(error)}`);
+        await safeReply(interaction, REMINDERS_UNAVAILABLE_TEXT[langOf(interaction.locale)]);
+        return;
+    }
     if (result.length == 0) {
         await safeReply(interaction, NO_REMINDER_TEXT[langOf(interaction.locale)]);
         return;

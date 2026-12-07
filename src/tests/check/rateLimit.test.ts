@@ -72,3 +72,22 @@ test("take_thousandExpiredKeys_sweepsThemAway", () => {
 
   assert.equal(limiter.size(), 1);
 });
+
+test("refund_afterTake_freesUsageForSameKey", () => {
+  const limiter = createRateLimiter(1, WINDOW);
+  limiter.take("a", 1_000);
+
+  limiter.refund("a", 1_000);
+
+  assert.deepEqual(limiter.take("a", 2_000), { allowed: true });
+});
+
+test("refund_unknownTimeOrKey_keepsUsage", () => {
+  const limiter = createRateLimiter(1, WINDOW);
+  limiter.take("a", 1_000);
+
+  limiter.refund("a", 1_500);
+  limiter.refund("b", 1_000);
+
+  assert.equal(limiter.take("a", 2_000).allowed, false);
+});

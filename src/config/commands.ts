@@ -317,11 +317,17 @@ const commands = {
     "unban": {
         handler: unban,
         parameters: {
-            description: "Unban user from the bot service (ONLY SERVER 50+ members) (SERVER ADMIN ONLY)",
+            description: "Lift a ban from the bot service (servers with 50+ members) (SERVER ADMIN / BOT ADMIN ROLE)",
+            description_localizations: {
+                fr: "Lève une exclusion du service du bot (serveurs de 50 membres et plus) (ADMIN DU SERVEUR / RÔLE ADMIN DU BOT)",
+            },
             options: [
                 {
                     name: "id_ban",
-                    description: "ID Ban you can find with the ban-list command",
+                    description: "Discord ID of the banned player",
+                    description_localizations: {
+                        fr: "Identifiant Discord du joueur exclu",
+                    },
                     type: ApplicationCommandOptionType.String,
                     required: true,
                 }
