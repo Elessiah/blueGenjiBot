@@ -39,6 +39,13 @@ Au démarrage et à chaque nouvelle session Discord, le bot relit l'historique d
     `windowDays` dans la réponse). Le site lit les deux noms pendant le
     déploiement.
 
+- `GET /internal/health`
+  - `{ status, checks: { discord, latency, database } }`, **200** si tout va,
+    **503** sinon. Le site l'appelle avant de répondre à une demande de code de
+    connexion : seul `checks.discord === "ok"` compte (un message privé peut
+    partir) — absent ou autre, il dit « bot non joignable » plutôt que « code
+    envoyé ». La résolution du tag et l'envoi viennent après sa réponse.
+
 - `POST /internal/auth/send-code`
   - Body: `{ "discordId": "123...", "code": "7K3QX9MD", "locale": "fr", "purpose": "login" }`
   - `discordId` : identifiant Discord (17 à 20 chiffres), sinon **400**
