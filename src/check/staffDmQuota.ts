@@ -1,12 +1,15 @@
 /**
- * Quota partagé des commandes du staff qui font écrire le bot, en message
- * privé, à un autre membre avec un texte choisi par l'auteur.
+ * Quota partagé des commandes du staff qui font écrire le bot à d'autres
+ * (en message privé, ou dans les salons partenaires).
  *
- * `/adhesion-perimee` en a eu un le premier ; `/get-adhesion` (option
- * `message` vers un membre ou un rôle) et `/adhesion-valide` (options
- * `message-valide` / `message-perimee`) ouvraient le même usage sans borne :
- * un compte du staff détourné passait simplement d'une commande à l'autre.
- * Un seul compteur par auteur pour les trois.
+ * `/adhesion-perimee` en a eu un le premier ; `/get-adhesion` (tout envoi vers
+ * un membre ou un rôle, texte par défaut compris), `/adhesion-valide` (options
+ * `message-valide` / `message-perimee`, ou pièce jointe `adhesion`),
+ * `/contact-admin-server` (texte libre aux administrateurs d'un serveur) et
+ * `/broadcast` (texte libre dans tous les salons partenaires) ouvraient le
+ * même usage sans borne : un compte du staff détourné passait simplement d'une
+ * commande à l'autre. Un seul compteur par auteur pour toutes ; un envoi à un
+ * rôle, aux administrateurs d'un serveur ou à tous les salons compte pour un.
  *
  * Deux limites, réservées dans le même appel que leur vérification :
  * - {@link STAFF_DM_LIMIT} envois **remis** par heure ; un envoi non remis
@@ -41,11 +44,11 @@ export const STAFF_DM_QUOTA_TEXTS: Record<Lang, {
     attempts: (minutes: number) => string;
 }> = {
     fr: {
-        sent: (minutes) => `Limite de ${STAFF_DM_LIMIT} messages par heure atteinte : réessaie dans ${minutes} min.`,
+        sent: (minutes) => `Limite de ${STAFF_DM_LIMIT} envois par heure atteinte : réessaie dans ${minutes} min.`,
         attempts: (minutes) => `Limite de ${STAFF_DM_ATTEMPT_LIMIT} essais d'envoi par heure atteinte : réessaie dans ${minutes} min.`,
     },
     en: {
-        sent: (minutes) => `Limit of ${STAFF_DM_LIMIT} messages per hour reached: try again in ${minutes} min.`,
+        sent: (minutes) => `Limit of ${STAFF_DM_LIMIT} sends per hour reached: try again in ${minutes} min.`,
         attempts: (minutes) => `Limit of ${STAFF_DM_ATTEMPT_LIMIT} send attempts per hour reached: try again in ${minutes} min.`,
     },
 };

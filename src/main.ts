@@ -19,6 +19,8 @@ import { buildServiceMessage } from "./messages/buildServiceMessage.js";
 import { manageDistribution } from "./messages/manageDistribution.js";
 import { sendAlert, sendLog } from "./safe/sendLog.js";
 import { installProcessGuards, reportError } from "./safe/processGuards.js";
+import { isBddRestoringError } from "./bdd/restoringError.js";
+import { replyRestoring } from "./safe/replyRestoring.js";
 import { safeReact } from "./safe/safeReact.js";
 import { safeReply } from "./safe/safeReply.js";
 import { updateCommands } from "./utils/updateCommands.js";
@@ -127,6 +129,13 @@ client.on("interactionCreate", async (interaction) => {
 
     await command.handler(client, interaction, interaction.guildId);
   } catch (error) {
+    // Base en cours de restauration : `reportError` se tait (refus attendu),
+    // mais la commande restait sans réponse (« L'application ne répond
+    // plus »). L'auteur apprend que le service revient sous peu.
+    if (isBddRestoringError(error)) {
+      await replyRestoring(interaction as ChatInputCommandInteraction);
+      return;
+    }
     await reportError(client, `commande /${commandName}`, error);
   }
 });

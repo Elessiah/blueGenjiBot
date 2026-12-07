@@ -51,8 +51,8 @@ const CHANNEL_NOT_SERVED: Record<Lang, string> = {
 /**
  * Récupère et envoie les fichiers d'adhésion configurés.
  *
- * Un texte d'accompagnement (`message`) envoyé par le staff en message privé
- * à un membre ou à un rôle passe par le quota partagé des messages privés du
+ * Un envoi du staff en message privé à un membre ou à un rôle, avec ou sans
+ * texte d'accompagnement (`message`), passe par le quota partagé des envois du
  * staff (`check/staffDmQuota.ts`) : un envoi compte pour un, le nombre de
  * destinataires d'un rôle restant borné par `MAX_ADHESION_DMS`. L'usage est
  * rendu si aucun message privé n'a été remis.
@@ -95,7 +95,10 @@ async function getAdhesion(client: Client,
         roleMembers = check;
     }
     // Sans permission, l'auteur ne reçoit que sa propre copie : pas de quota.
-    const quota = !memberPermMissing && message && (member !== null || role !== null)
+    // Avec, tout envoi en message privé à un membre ou à un rôle compte, texte
+    // par défaut compris : sans cela, un compte détourné relançait sans fin
+    // l'envoi à un rôle de 50 membres.
+    const quota = !memberPermMissing && (member !== null || role !== null)
         ? reserveStaffDm(interaction.user.id)
         : null;
     if (quota && !quota.allowed) {

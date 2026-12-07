@@ -149,7 +149,7 @@ test("un rappel sans terme annonce sa cadence", async () => {
 });
 
 /** Rappel vers un membre, pour un auteur et un serveur donnés. */
-type Cible = { author: string; guild: string; message: string | null; iteration?: number; locale?: string };
+type Cible = { author: string; guild: string; message: string | null; iteration?: number; locale?: string; intInterval?: number };
 
 async function poserVersMembre(cible: Cible): Promise<Trace> {
   const trace: Trace = { followUps: [] };
@@ -163,7 +163,7 @@ async function poserVersMembre(cible: Cible): Promise<Trace> {
     fakeClient(),
     interaction,
     { message: cible.message, channel: null, member: { id: "membre-1" } as unknown as GuildMember, role: null },
-    { intInterval: 7, nextTransmission: new Date("2026-10-01T08:00:00Z"), iteration: cible.iteration },
+    { intInterval: cible.intInterval ?? 7, nextTransmission: new Date("2026-10-01T08:00:00Z"), iteration: cible.iteration },
   );
   return trace;
 }
@@ -196,14 +196,27 @@ test("setupIntervalAdhesion_capReachedEnglishLocale_refusalInEnglish", async () 
   assert.deepEqual(trace.followUps, [CUSTOM_DM_REMINDER_CAP_TEXTS.en]);
 });
 
-test("setupIntervalAdhesion_capReachedOtherGuild_saved", async () => {
-  await poserVersMembre({ author: "auteur-cap", guild: "guild-2", message: "Texte libre" });
+test("setupIntervalAdhesion_capReachedOtherGuild_refusedNotSaved", async () => {
+  // Le plafond vaut tous serveurs confondus : un second serveur BlueGenji ne
+  // le double pas.
+  const trace = await poserVersMembre({ author: "auteur-cap", guild: "guild-2", message: "Texte libre" });
 
-  assert.equal((await rappelsDe("auteur-cap", "guild-2")).length, 1);
+  assert.equal((await rappelsDe("auteur-cap", "guild-2")).length, 0);
+  assert.deepEqual(trace.followUps, [CUSTOM_DM_REMINDER_CAP_TEXTS.fr]);
 });
 
-test("setupIntervalAdhesion_capReachedOneShotReminder_saved", async () => {
-  await poserVersMembre({ author: "auteur-cap", guild: "guild-1", message: "Texte libre", iteration: 1 });
+test("setupIntervalAdhesion_capReachedFiniteRecurringReminder_refused", async () => {
+  // Un rappel à nombre d'envois fini mais à cadence est récurrent : compté.
+  const trace = await poserVersMembre({ author: "auteur-cap", guild: "guild-1", message: "Texte libre", iteration: 1 });
+
+  assert.equal((await rappelsDe("auteur-cap", "guild-1")).length, MAX_CUSTOM_DM_REMINDERS);
+  assert.deepEqual(trace.followUps, [CUSTOM_DM_REMINDER_CAP_TEXTS.fr]);
+});
+
+test("setupIntervalAdhesion_capReachedExpiryReminderWithoutInterval_saved", async () => {
+  // Le rappel de péremption de /adhesion-valide (cadence 0, un envoi) n'est
+  // pas récurrent : jamais refusé par le plafond.
+  await poserVersMembre({ author: "auteur-cap", guild: "guild-1", message: "Texte libre", intInterval: 0, iteration: 1 });
 
   assert.equal((await rappelsDe("auteur-cap", "guild-1")).length, MAX_CUSTOM_DM_REMINDERS + 1);
 });
@@ -212,6 +225,19 @@ test("setupIntervalAdhesion_capReachedDefaultText_saved", async () => {
   await poserVersMembre({ author: "auteur-cap", guild: "guild-1", message: null });
 
   assert.equal((await rappelsDe("auteur-cap", "guild-1")).length, MAX_CUSTOM_DM_REMINDERS + 2);
+});
+
+test("setupIntervalAdhesion_expiryRemindersWithoutInterval_doNotUseSlots", async () => {
+  // Des rappels de péremption à texte (cadence 0) ne prennent pas de place :
+  // l'auteur pose encore un rappel récurrent.
+  for (let i = 0; i < MAX_CUSTOM_DM_REMINDERS; i++) {
+    await poserVersMembre({ author: "auteur-peremption", guild: "guild-1", message: "Péremption", intInterval: 0, iteration: 1 });
+  }
+
+  const trace = await poserVersMembre({ author: "auteur-peremption", guild: "guild-1", message: "Texte libre" });
+
+  assert.equal((await rappelsDe("auteur-peremption", "guild-1")).length, MAX_CUSTOM_DM_REMINDERS + 1);
+  assert.ok(!trace.followUps.includes(CUSTOM_DM_REMINDER_CAP_TEXTS.fr));
 });
 
 test("setupIntervalAdhesion_englishLocaleScheduled_confirmationInEnglish", async () => {

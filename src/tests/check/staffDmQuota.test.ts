@@ -16,7 +16,7 @@ test("reserveStaffDm_eleventhDeliveredInHour_refusedWithSentText", () => {
   const actual = reserveStaffDm("a", 10);
 
   assert.equal(actual.allowed, false);
-  assert.match(actual.allowed ? "" : actual.refusal("fr"), /^Limite de 10 messages par heure atteinte : réessaie dans \d+ min\.$/);
+  assert.match(actual.allowed ? "" : actual.refusal("fr"), /^Limite de 10 envois par heure atteinte : réessaie dans \d+ min\.$/);
 });
 
 test("reserveStaffDm_releasedSends_doNotCountTowardDelivered", () => {

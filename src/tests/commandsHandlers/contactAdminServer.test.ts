@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import os from "node:os";
 import path from "node:path";
@@ -14,6 +14,7 @@ process.env.INFO_SERV = "admin-channel-1";
 
 import { getBddInstance, resetBddInstance } from "../../bdd/Bdd.js";
 import { contactAdminServer } from "../../commandsHandlers/contactAdminServer.js";
+import { reserveStaffDm, resetStaffDmQuotaForTests, STAFF_DM_LIMIT } from "../../check/staffDmQuota.js";
 import { PermissionsBitField } from "discord.js";
 import type { ChatInputCommandInteraction, Client } from "discord.js";
 
@@ -134,6 +135,14 @@ async function setAdminRole(guildId: string, roleId: string | null): Promise<voi
 }
 
 const DEFER = 'deferReply {"flags":64}';
+
+// Chaque cas part d'un quota vide : tout envoi par la commande y compte.
+beforeEach(() => resetStaffDmQuotaForTests());
+
+/** Épuise le quota des envois du staff de `authorId`. */
+function exhaustQuota(authorId: string): void {
+  for (let i = 0; i < STAFF_DM_LIMIT; i++) reserveStaffDm(authorId);
+}
 
 test("appel interne sans serveur ni message : journalisé, échec", async () => {
   const trace: string[] = [];
@@ -351,6 +360,53 @@ test("un administrateur aux MP fermés : journalisé par identifiant, l'envoi re
     "log Erreur pour l'envoies au admins : \nEchec de l'envoi pour le compte a1\n",
     "editReply Message successfully sent to 2 admin(s) !",
   ]);
+});
+
+test("contactAdminServer_overQuota_refusedBeforeAnyDm", async () => {
+  await setAdminRole("g1", null);
+  exhaustQuota("caller");
+  const trace: string[] = [];
+  const client = fakeClient(trace, { roles: [{ id: "admin", admin: true, members: ["a1"] }] });
+
+  const actual = await contactAdminServer(client, fakeInteraction(trace, client, { server: "g1", message: "Salut" }));
+
+  assert.equal(actual, false);
+  assert.equal(trace.some((t) => t.startsWith("dm:")), false);
+  assert.match(trace.at(-1) ?? "", /^editReply Limite de 10 envois par heure atteinte/);
+});
+
+test("contactAdminServer_allAdminsClosedDms_quotaReleased", async () => {
+  await setAdminRole("g1", null);
+  for (let i = 0; i < STAFF_DM_LIMIT - 1; i++) reserveStaffDm("caller");
+  const trace: string[] = [];
+  const client = fakeClient(trace, { roles: [{ id: "admin", admin: true, members: ["a1"] }], closedDms: ["a1"] });
+
+  await contactAdminServer(client, fakeInteraction(trace, client, { server: "g1", message: "Salut" }));
+
+  assert.equal(reserveStaffDm("caller").allowed, true);
+});
+
+test("contactAdminServer_delivered_quotaConsumed", async () => {
+  await setAdminRole("g1", null);
+  for (let i = 0; i < STAFF_DM_LIMIT - 1; i++) reserveStaffDm("caller");
+  const trace: string[] = [];
+  const client = fakeClient(trace, { roles: [{ id: "admin", admin: true, members: ["a1"] }] });
+
+  await contactAdminServer(client, fakeInteraction(trace, client, { server: "g1", message: "Salut" }));
+
+  assert.equal(reserveStaffDm("caller").allowed, false);
+});
+
+test("contactAdminServer_internalCall_notSubjectToQuota", async () => {
+  await setAdminRole("g1", null);
+  exhaustQuota("caller");
+  const trace: string[] = [];
+  const client = fakeClient(trace, { roles: [{ id: "admin", admin: true, members: ["a1"] }] });
+
+  const actual = await contactAdminServer(client, undefined, "g1", "Alerte");
+
+  assert.equal(actual, true);
+  assert.ok(trace.includes("dm:a1 Alerte"));
 });
 
 test("ferme la base à la fin de la suite", async () => {

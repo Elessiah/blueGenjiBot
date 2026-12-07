@@ -7,6 +7,7 @@ process.env.INFO_SERV = "log-channel";
 import type { ChatInputCommandInteraction, Client } from "discord.js";
 import {
   isOwnerOrPresident,
+  logRefusalOnce,
   REFUSAL_LOG_COOLDOWN_MS,
   requireStaff,
   resetStaffGateLogForTests,
@@ -122,4 +123,37 @@ test("isOwnerOrPresident_emptyIdWithoutPresidentConfigured_false", () => {
   delete process.env.PRESIDENT;
 
   assert.equal(isOwnerOrPresident(""), false);
+});
+
+test("logRefusalOnce_secondRefusalWithinTenMinutes_noSecondLine", async () => {
+  resetStaffGateLogForTests();
+  const logs: string[] = [];
+  await logRefusalOnce(fakeClient(logs), "cmd", "a", 0);
+
+  const actual = await logRefusalOnce(fakeClient(logs), "cmd", "b", REFUSAL_LOG_COOLDOWN_MS - 1);
+
+  assert.equal(actual, false);
+  assert.deepEqual(logs, ["a"]);
+});
+
+test("logRefusalOnce_afterTenMinutes_writesAgain", async () => {
+  resetStaffGateLogForTests();
+  const logs: string[] = [];
+  await logRefusalOnce(fakeClient(logs), "cmd", "a", 0);
+
+  const actual = await logRefusalOnce(fakeClient(logs), "cmd", "b", REFUSAL_LOG_COOLDOWN_MS);
+
+  assert.equal(actual, true);
+  assert.deepEqual(logs, ["a", "b"]);
+});
+
+test("logRefusalOnce_otherCommand_independent", async () => {
+  resetStaffGateLogForTests();
+  const logs: string[] = [];
+  await logRefusalOnce(fakeClient(logs), "cmd", "a", 0);
+
+  const actual = await logRefusalOnce(fakeClient(logs), "other", "b", 1);
+
+  assert.equal(actual, true);
+  assert.deepEqual(logs, ["a", "b"]);
 });

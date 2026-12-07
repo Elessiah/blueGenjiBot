@@ -60,6 +60,8 @@ type Options = {
   deferFails?: boolean;
   /** La cible désignée n'est pas membre du serveur. */
   noMember?: boolean;
+  /** Une pièce jointe est donnée à l'option `adhesion`. */
+  attachment?: boolean;
 };
 
 /**
@@ -107,7 +109,7 @@ function fakeInteraction(replies: string[], dms: string[], opts: Options = {}): 
       getMember: () => (opts.noMember ? null : { user: target }),
       getString: (name: string) => opts.strings?.[name] ?? null,
       getInteger: () => opts.integer ?? null,
-      getAttachment: () => null,
+      getAttachment: (name: string) => (opts.attachment && name === "adhesion" ? { url: "https://cdn.example/attestation.pdf" } : null),
     },
   } as unknown as ChatInputCommandInteraction;
 }
@@ -161,7 +163,7 @@ test("adhesionPerimee_eleventhMessageWithinHour_refusedByQuota", async () => {
   await adhesionPerimee(fakeClient([]), fakeInteraction(replies, dms, { authorId: "president-1", locale: "en-US" }));
 
   assert.equal(dms.length, 10);
-  assert.match(replies[0], /^Limit of 10 messages per hour reached: try again in \d+ min\.$/);
+  assert.match(replies[0], /^Limit of 10 sends per hour reached: try again in \d+ min\.$/);
 });
 
 test("deleteSetupAdhesion_member_refusedAndReminderKept", async () => {
@@ -392,7 +394,7 @@ test("adhesionValide_customTextOverQuota_refusedAndNoDm", async () => {
   }));
 
   assert.deepEqual(dms, []);
-  assert.match(replies[0], /^Limit of 10 messages per hour reached/);
+  assert.match(replies[0], /^Limit of 10 sends per hour reached/);
 });
 
 test("adhesionValide_defaultText_notSubjectToQuota", async () => {
@@ -430,4 +432,29 @@ test("adhesionValide_englishLocaleNoMember_repliesInEnglish", async () => {
   }));
 
   assert.deepEqual(replies, ["Member not found"]);
+});
+
+test("loadAdhesionFiles_repeatedRefusals_singleDiscordLogLine", async () => {
+  const logs: string[] = [];
+
+  await loadAdhesionFiles(fakeClient(logs), fakeInteraction([], []));
+  await loadAdhesionFiles(fakeClient(logs), fakeInteraction([], []));
+
+  assert.equal(logs.length, 1);
+});
+
+test("adhesionValide_attachmentOnlyOverQuota_refusedAndNoDm", async () => {
+  resetStaffDmQuotaForTests();
+  exhaustStaffDmQuota("owner-1");
+  const replies: string[] = [];
+  const dms: string[] = [];
+
+  await adhesionValide(fakeClient([]), fakeInteraction(replies, dms, {
+    authorId: "owner-1", attachment: true,
+    strings: { "date-peremption": "31/12/2027" },
+  }));
+
+  assert.deepEqual(dms, []);
+  assert.match(replies[0], /^Limite de 10 envois par heure atteinte/);
+  resetStaffDmQuotaForTests();
 });

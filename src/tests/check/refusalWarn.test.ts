@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { REFUSAL_WARN_COOLDOWN_MS, resetRefusalWarnForTests, warnRefusalOnce } from "../../check/refusalWarn.js";
+import { REFUSAL_WARN_COOLDOWN_MS, resetRefusalWarnForTests, trackedRefusalCount, warnRefusalOnce } from "../../check/refusalWarn.js";
 
 /** Remplace `console.warn` et rend les lignes écrites. */
 function captureWarn(t: test.TestContext): string[] {
@@ -54,16 +54,30 @@ test("warnRefusalOnce_otherAccountOrCommand_independent", (t) => {
   assert.deepEqual(lines, ["a", "b", "c"]);
 });
 
-test("warnRefusalOnce_manyAccounts_stillWritesAndStaysBounded", (t) => {
+test("warnRefusalOnce_manyAccountsWithinCooldown_eachWritesOnce", (t) => {
   resetRefusalWarnForTests();
   const lines = captureWarn(t);
-
   for (let i = 0; i < 2500; i++) {
     warnRefusalOnce("show", "u" + i, "l" + i, i);
   }
-  // Le plus ancien a été oublié pour faire place : il écrit de nouveau.
-  const oldestAgain = warnRefusalOnce("show", "u0", "again", 2500);
 
-  assert.equal(lines.length, 2501);
-  assert.equal(oldestAgain, true);
+  const firstAgain = warnRefusalOnce("show", "u0", "again", 2500);
+
+  assert.equal(lines.length, 2500);
+  assert.equal(firstAgain, false);
+});
+
+test("warnRefusalOnce_cooldownElapsedWithoutReturn_accountForgotten", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    resetRefusalWarnForTests();
+    captureWarn(t);
+    warnRefusalOnce("show", "u1", "a", 0);
+
+    t.mock.timers.tick(REFUSAL_WARN_COOLDOWN_MS);
+
+    assert.equal(trackedRefusalCount(), 0);
+  } finally {
+    t.mock.timers.reset();
+  }
 });

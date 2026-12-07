@@ -9,7 +9,9 @@ import { langOf, type Lang } from "../tournament/staffMessageView.js";
 
 /**
  * Rappels **récurrents** à texte personnalisé envoyés en message privé (à un
- * membre ou à un rôle) qu'un même auteur peut garder actifs sur un serveur.
+ * membre ou à un rôle) qu'un même auteur peut garder actifs, tous serveurs
+ * confondus (un plafond par serveur se doublait sur les deux serveurs
+ * BlueGenji).
  *
  * Le quota des messages privés du staff (`check/staffDmQuota.ts`) ne compte
  * que l'envoi immédiat : sans borne ici, un compte du staff détourné posait
@@ -20,8 +22,8 @@ export const MAX_CUSTOM_DM_REMINDERS = 5;
 
 /** Refus d'un rappel au-delà de {@link MAX_CUSTOM_DM_REMINDERS}, par langue. */
 export const CUSTOM_DM_REMINDER_CAP_TEXTS: Record<Lang, string> = {
-    fr: `Limite de ${MAX_CUSTOM_DM_REMINDERS} rappels récurrents à texte personnalisé en message privé atteinte sur ce serveur : aucun rappel n'a été enregistré. Supprime-en un avec /delete-rappel-adhesion.`,
-    en: `Limit of ${MAX_CUSTOM_DM_REMINDERS} recurring custom-text DM reminders reached on this server: no reminder was saved. Delete one with /delete-rappel-adhesion.`,
+    fr: `Limite de ${MAX_CUSTOM_DM_REMINDERS} rappels récurrents à texte personnalisé en message privé atteinte : aucun rappel n'a été enregistré. Supprime-en un avec /delete-rappel-adhesion.`,
+    en: `Limit of ${MAX_CUSTOM_DM_REMINDERS} recurring custom-text DM reminders reached: no reminder was saved. Delete one with /delete-rappel-adhesion.`,
 };
 
 /** Réponses de la programmation d'un rappel, par langue. */
@@ -54,15 +56,19 @@ export const SETUP_REMINDER_TEXTS: Record<Lang, {
 /**
  * Insère le rappel, en une instruction, seulement si l'auteur a moins de
  * {@link MAX_CUSTOM_DM_REMINDERS} rappels récurrents à texte personnalisé en
- * message privé sur ce serveur (compte et écriture sans attente entre eux).
- * Un texte vide est le texte par défaut ; `iteration = 1` est un envoi unique.
+ * message privé, tous serveurs confondus (compte et écriture sans attente
+ * entre eux). Un texte vide est le texte par défaut. Un rappel est récurrent
+ * s'il a une cadence (`interval_days > 0`, `/get-adhesion` avec `interval`) :
+ * le rappel de péremption de `/adhesion-valide` (cadence 0, un envoi) n'en est
+ * pas un, et un rappel à nombre d'envois fini reste compté jusqu'au dernier
+ * (le compte sur `iteration`, qui décroît, le laissait sortir avant la fin).
  */
 const CAPPED_REMINDER_INSERT = `INSERT INTO AdhesionInterval
         (message, guild_id, channel_id, member_id, role_id, author_id, interval_days, nextTransmission, iteration)
     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
     WHERE (SELECT COUNT(*) FROM AdhesionInterval
-           WHERE author_id = ? AND guild_id = ? AND message <> ''
-             AND (member_id IS NOT NULL OR role_id IS NOT NULL) AND iteration <> 1) < ?`;
+           WHERE author_id = ? AND message <> ''
+             AND (member_id IS NOT NULL OR role_id IS NOT NULL) AND interval_days > 0) < ?`;
 
 /** Destinataires d'un rappel : au moins l'un des trois, ou un message seul. */
 export interface ReminderTarget {
@@ -167,9 +173,9 @@ export async function setupIntervalAdhesion(
         toSQLiteDate(nextTransmission),
         storedIteration,
     ];
-    const capped = storedMessage !== "" && (member !== null || role !== null) && storedIteration !== 1;
+    const capped = storedMessage !== "" && (member !== null || role !== null) && intInterval > 0;
     const result: status = capped
-        ? await insertCapped(values, interaction.user.id, interaction.guild.id)
+        ? await insertCapped(values, interaction.user.id)
         : await insertUncapped(values);
     if (result.success && result.message === CAP_REACHED) {
         await safeFollowUp(interaction, CUSTOM_DM_REMINDER_CAP_TEXTS[lang], true, []);
@@ -232,14 +238,13 @@ const CAP_REACHED = "cap reached";
  * Écrit un rappel soumis à {@link MAX_CUSTOM_DM_REMINDERS}.
  * @param values Valeurs de l'insertion, dans l'ordre des colonnes.
  * @param authorId Auteur du rappel.
- * @param guildId Serveur du rappel.
  * @returns Succès (message {@link CAP_REACHED} si rien n'a été écrit faute de
  *   place), ou l'échec de l'écriture.
  */
-async function insertCapped(values: unknown[], authorId: string, guildId: string): Promise<status> {
+async function insertCapped(values: unknown[], authorId: string): Promise<status> {
     try {
         const bdd: Bdd = await getBddInstance();
-        const written = await bdd.write(CAPPED_REMINDER_INSERT, [...values, authorId, guildId, MAX_CUSTOM_DM_REMINDERS]);
+        const written = await bdd.write(CAPPED_REMINDER_INSERT, [...values, authorId, MAX_CUSTOM_DM_REMINDERS]);
         return written > 0
             ? { success: true, message: "Successfully added " }
             : { success: true, message: CAP_REACHED };

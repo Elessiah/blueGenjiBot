@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import os from "node:os";
 import path from "node:path";
@@ -111,6 +111,9 @@ fs.writeFileSync(path.join(TMP_DIR, "paths.json"), JSON.stringify({
 const PAPERS = "Voici les papiers pour l'adhésion à l'association BlueGenji :";
 const PERMISSION_WARNING = "\nVous n'avez pas les permissions pour envoyer un message ailleurs que dans vos MP !";
 
+// Chaque cas part d'un quota vide : tout envoi du staff y compte.
+beforeEach(() => resetStaffDmQuotaForTests());
+
 const quietClient = { users: { fetch: async () => ({ send: async () => ({}) }) }, channels: { fetch: async () => ({ send: async () => ({}) }) } } as unknown as Client;
 
 test("@everyone refusé à l'envoi : réponse claire, aucun MP", async () => {
@@ -193,18 +196,20 @@ test("getAdhesion_staffMessageToRoleOverQuota_refusedNoDm", async () => {
   await getAdhesion(quietClient, fakeInteraction(trace, { members: 2, message: "Texte libre" }));
 
   assert.equal(trace.length, 2);
-  assert.match(trace[1], /^followUp Limite de 10 messages par heure atteinte/);
+  assert.match(trace[1], /^followUp Limite de 10 envois par heure atteinte/);
   resetStaffDmQuotaForTests();
 });
 
-test("getAdhesion_staffWithoutMessage_notSubjectToQuota", async () => {
+test("getAdhesion_staffRoleWithoutMessageOverQuota_refusedNoDm", async () => {
+  // Texte par défaut compris : un envoi du staff à un rôle compte.
   resetStaffDmQuotaForTests();
   for (let i = 0; i < STAFF_DM_LIMIT; i++) reserveStaffDm("owner-1");
   const trace: string[] = [];
 
   await getAdhesion(quietClient, fakeInteraction(trace, { members: 2 }));
 
-  assert.equal(trace.filter((t) => t.startsWith("dm:u")).length, 2);
+  assert.equal(trace.filter((t) => t.startsWith("dm:u")).length, 0);
+  assert.match(trace[1], /^followUp Limite de 10 envois par heure atteinte/);
   resetStaffDmQuotaForTests();
 });
 
@@ -216,7 +221,7 @@ test("getAdhesion_roleSendPartlyFailed_quotaNotReleased", async () => {
 
   await getAdhesion(quietClient, fakeInteraction(trace, { members: 3, message: "Texte libre" }));
 
-  assert.match(trace[1], /^followUp Limite de 10 messages par heure atteinte/);
+  assert.match(trace[1], /^followUp Limite de 10 envois par heure atteinte/);
   resetStaffDmQuotaForTests();
 });
 
@@ -238,7 +243,7 @@ test("getAdhesion_memberDmDeliveredChannelFailed_quotaKept", async () => {
 
   await getAdhesion(quietClient, fakeInteraction(trace, { members: 2, message: "Texte libre" }));
 
-  assert.match(trace[1], /^followUp Limite de 10 messages par heure atteinte/);
+  assert.match(trace[1], /^followUp Limite de 10 envois par heure atteinte/);
   resetStaffDmQuotaForTests();
 });
 

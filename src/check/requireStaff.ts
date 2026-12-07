@@ -56,12 +56,29 @@ export async function requireStaff(client: Client,
     }
     warnRefusalOnce(command, interaction.user.id, `[staff-gate] /${command} refusée au compte ${interaction.user.id}`, now);
     await safeReply(interaction, STAFF_ONLY_REFUSAL[langOf(interaction.locale)], true);
-    const last = lastRefusalLog.get(command);
-    if (last === undefined || now - last >= REFUSAL_LOG_COOLDOWN_MS) {
-        lastRefusalLog.set(command, now);
-        await sendLog(client, `Commande /${command} refusée à un compte non autorisé (identifiant dans les journaux pm2).`);
-    }
+    await logRefusalOnce(client, command, `Commande /${command} refusée à un compte non autorisé (identifiant dans les journaux pm2).`, now);
     return false;
+}
+
+/**
+ * Ligne du salon de journal Discord pour un refus, sans identifiant : au plus
+ * une par commande toutes les {@link REFUSAL_LOG_COOLDOWN_MS}, tous comptes
+ * confondus. Partagée par les commandes gardées hors de {@link requireStaff}
+ * (`/load-adhesion-files`), pour qu'aucune n'inonde le salon.
+ * @param client Client Discord, pour le journal.
+ * @param command Nom de la commande, sans la barre oblique.
+ * @param line Ligne à écrire (jamais un identifiant ni un pseudo).
+ * @param now Instant présent, en millisecondes (défaut : maintenant).
+ * @returns `true` si la ligne a été écrite.
+ */
+export async function logRefusalOnce(client: Client, command: string, line: string, now: number = Date.now()): Promise<boolean> {
+    const last = lastRefusalLog.get(command);
+    if (last !== undefined && now - last < REFUSAL_LOG_COOLDOWN_MS) {
+        return false;
+    }
+    lastRefusalLog.set(command, now);
+    await sendLog(client, line);
+    return true;
 }
 
 /**

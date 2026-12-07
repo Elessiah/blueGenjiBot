@@ -6,6 +6,7 @@ import {sendLog} from "../safe/sendLog.js";
 import {withdrawBanNotice} from "../privacy/staffLogRetention.js";
 import {banNoticeMessage} from "../notifications/dmLanguage.js";
 import {safeErrorDetail} from "../safe/errorGuards.js";
+import {isBddRestoringError} from "../bdd/restoringError.js";
 
 
 import type {BanInfo, BanVerdict} from "./types.js";
@@ -344,7 +345,12 @@ async function checkBan(client: Client,
     try {
         banInfo = await readBan(id_author);
     } catch (e) {
-        await sendLog(client, `Failed to check ban : ${safeErrorDetail(e)}`);
+        // Restauration en cours : refus attendu, déjà annoncé par la
+        // restauration ; une ligne par commande lancée pendant la copie
+        // inondait le salon de journal.
+        if (!isBddRestoringError(e)) {
+            await sendLog(client, `Failed to check ban : ${safeErrorDetail(e)}`);
+        }
         return "UNKNOWN";
     }
     if (!banInfo) {

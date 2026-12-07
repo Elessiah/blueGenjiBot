@@ -1,0 +1,97 @@
+import test, { after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import os from "node:os";
+import path from "node:path";
+import fs from "node:fs";
+import { randomUUID } from "node:crypto";
+
+// Base jetable désignée avant l'import : `broadcast` lit `ChannelPartner`.
+const TMP_DIR = path.join(os.tmpdir(), "bgenji-broadcast-" + randomUUID());
+fs.mkdirSync(TMP_DIR, { recursive: true });
+process.env.BDD_PATH = path.join(TMP_DIR, "bot.sqlite");
+process.env.OWNER_ID = "owner-1";
+process.env.INFO_SERV = "log-channel";
+
+import type { ChatInputCommandInteraction, Client } from "discord.js";
+import { closeBddInstance, getBddInstance } from "../../bdd/Bdd.js";
+import { broadcast } from "../../commandsHandlers/broadcast.js";
+import { reserveStaffDm, resetStaffDmQuotaForTests, STAFF_DM_LIMIT } from "../../check/staffDmQuota.js";
+
+/** Faux client : les messages postés dans les salons partenaires vont dans `posted`. */
+function fakeClient(posted: string[], channelsFail = false): Client {
+  return {
+    users: { fetch: async () => ({ send: async () => ({ id: "dm" }) }) },
+    channels: {
+      fetch: async (id: string) => ({
+        guild: { name: "g" },
+        id,
+        send: async (payload: string | { content?: string }) => {
+          if (channelsFail && id !== "log-channel") throw new Error("Missing Access");
+          if (id !== "log-channel") posted.push(typeof payload === "string" ? payload : payload.content ?? "");
+          return { id: "m" };
+        },
+      }),
+    },
+  } as unknown as Client;
+}
+
+/** Fausse interaction du titulaire du bot (`checkPermissions` l'accepte). */
+function fakeInteraction(replies: string[], locale = "fr"): ChatInputCommandInteraction {
+  const record = async (p: { content?: string }) => { replies.push(p.content ?? ""); return {}; };
+  return {
+    user: { id: "owner-1" },
+    member: { id: "owner-1" },
+    locale,
+    reply: record,
+    editReply: record,
+    deferReply: async () => ({}),
+    options: { getString: () => "Annonce" },
+  } as unknown as ChatInputCommandInteraction;
+}
+
+beforeEach(async () => {
+  resetStaffDmQuotaForTests();
+  const bdd = await getBddInstance();
+  await bdd.raw("DELETE FROM ChannelPartner", []);
+  await bdd.raw("INSERT INTO ChannelPartner (id_channel, id_guild) VALUES ('partner-1', 'g1')", []);
+});
+
+after(async () => {
+  await closeBddInstance();
+  fs.rmSync(TMP_DIR, { recursive: true, force: true });
+});
+
+/** Réserve tous les envois du titulaire sauf `left`. */
+function useQuota(left: number): void {
+  for (let i = 0; i < STAFF_DM_LIMIT - left; i++) reserveStaffDm("owner-1");
+}
+
+test("broadcast_overQuota_refusedInLocaleAndNothingPosted", async () => {
+  useQuota(0);
+  const posted: string[] = [];
+  const replies: string[] = [];
+
+  const actual = await broadcast(fakeClient(posted), fakeInteraction(replies, "en-US"));
+
+  assert.equal(actual, false);
+  assert.deepEqual(posted, []);
+  assert.match(replies[0], /^Limit of 10 sends per hour reached/);
+});
+
+test("broadcast_delivered_quotaConsumed", async () => {
+  useQuota(1);
+  const posted: string[] = [];
+
+  await broadcast(fakeClient(posted), fakeInteraction([]));
+
+  assert.equal(posted.length, 1);
+  assert.equal(reserveStaffDm("owner-1").allowed, false);
+});
+
+test("broadcast_noChannelReceived_quotaReleased", async () => {
+  useQuota(1);
+
+  await broadcast(fakeClient([], true), fakeInteraction([]));
+
+  assert.equal(reserveStaffDm("owner-1").allowed, true);
+});

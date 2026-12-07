@@ -6,10 +6,11 @@
  * rappel de peremption via `setupIntervalAdhesion` — une adhesion validee sans
  * date de peremption enregistree ne serait jamais relancee.
  *
- * Un texte personnalise (`message-valide` ou `message-perimee`) fait ecrire
- * au nom du bot un texte libre : il passe par le quota partage des messages
- * prives du staff (`check/staffDmQuota.ts`), comme `/adhesion-perimee`. Les
- * textes par defaut n'y sont pas soumis (validation en serie d'une saison).
+ * Un texte personnalise (`message-valide` ou `message-perimee`) ou une piece
+ * jointe (`adhesion`) fait envoyer au nom du bot un contenu libre : l'envoi
+ * passe par le quota partage des envois du staff (`check/staffDmQuota.ts`),
+ * comme `/adhesion-perimee`. Les textes par defaut sans piece jointe n'y sont
+ * pas soumis (validation en serie d'une saison).
  */
 
 import { Attachment, AttachmentBuilder, ChatInputCommandInteraction, Client, GuildMember, MessageFlags } from "discord.js";
@@ -60,7 +61,10 @@ async function adhesionValide(client: Client, interaction: ChatInputCommandInter
     const adhesion: Attachment | null = interaction.options.getAttachment("adhesion");
     let messageValide: string | null = interaction.options.getString("message-valide");
     let messagePerimee: string | null = interaction.options.getString("message-perimee");
-    const quota = messageValide || messagePerimee ? reserveStaffDm(interaction.user.id) : null;
+    // Une pièce jointe est un contenu choisi par l'auteur, comme un texte :
+    // sans quota, un compte détourné faisait partir sans borne, au nom du
+    // bot, le fichier de son choix (avec le texte par défaut).
+    const quota = messageValide || messagePerimee || adhesion ? reserveStaffDm(interaction.user.id) : null;
     if (quota && !quota.allowed) {
         await safeReply(interaction, quota.refusal(langOf(interaction.locale)), true);
         return;

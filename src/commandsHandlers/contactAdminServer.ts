@@ -7,6 +7,8 @@ import {safeUser} from "../safe/safeUser.js";
 import {sendLog} from "../safe/sendLog.js";
 import {getAdminRole} from "../utils/getAdminRole.js";
 import {fetchRoleMembers} from "../utils/fetchRoleMembers.js";
+import {reserveStaffDm} from "../check/staffDmQuota.js";
+import {langOf} from "../tournament/staffMessageView.js";
 
 /**
  * Transmet un message à l'équipe d'administration du serveur concerné.
@@ -44,13 +46,13 @@ async function contactAdminServer(client: Client,
         await refuse(client, interaction, "Parameter 'message' not found. Please try again.");
         return false;
     }
-    // Après le refus d'un message vide : la lecture des administrateurs peut
-    // récupérer tous les membres du serveur, limitée en débit par Discord.
-    const {targets, incomplete} = await collectAdmins(client, server);
-    await sendToAdmins(client, targets, content);
+    const sent = await sendCountingQuota(client, server, content, interaction);
+    if (!sent) {
+        return false;
+    }
     if (interaction)
-        await safeReply(interaction, `Message successfully sent to ${targets.length} admin(s) !` +
-            (incomplete ? INCOMPLETE_WARNING : ""), true, true);
+        await safeReply(interaction, `Message successfully sent to ${sent.targets.length} admin(s) !` +
+            (sent.incomplete ? INCOMPLETE_WARNING : ""), true, true);
     return true;
 }
 
@@ -67,6 +69,34 @@ type AdminTargets = {
     targets: User[],
     incomplete: boolean,
 };
+
+/**
+ * Envoie le message aux administrateurs du serveur sous le quota partagé des
+ * envois du staff (`check/staffDmQuota.ts`) : un texte libre en message privé
+ * aux administrateurs d'un serveur, comme `/adhesion-perimee` ; sans lui, un
+ * compte détourné passait d'une commande à l'autre. Un envoi compte pour un,
+ * rendu si personne ne l'a reçu. L'appel interne (sans interaction) n'y est
+ * pas soumis.
+ * @returns Les destinataires, ou `null` si le quota refuse (l'auteur en est avisé).
+ */
+async function sendCountingQuota(client: Client, server: Guild, content: string,
+                                 interaction: ChatInputCommandInteraction | undefined): Promise<AdminTargets | null> {
+    const quota = interaction ? reserveStaffDm(interaction.user.id) : null;
+    if (interaction && quota && !quota.allowed) {
+        await safeReply(interaction, quota.refusal(langOf(interaction.locale)), true, true);
+        return null;
+    }
+    let delivered = 0;
+    try {
+        // Après le refus d'un message vide : la lecture des administrateurs
+        // peut récupérer tous les membres du serveur, limitée en débit par Discord.
+        const admins = await collectAdmins(client, server);
+        delivered = await sendToAdmins(client, admins.targets, content);
+        return admins;
+    } finally {
+        if (delivered === 0 && quota?.allowed) quota.release();
+    }
+}
 
 /**
  * Lecteur des membres des rôles d'un serveur : après récupération des membres
@@ -222,16 +252,23 @@ async function refuse(client: Client, interaction: ChatInputCommandInteraction |
         await sendLog(client, text);
 }
 
-/** Envoie le message à chaque destinataire ; les échecs sont journalisés par identifiant. */
-async function sendToAdmins(client: Client, targets: User[], content: string): Promise<void> {
+/**
+ * Envoie le message à chaque destinataire ; les échecs sont journalisés par identifiant.
+ * @returns Nombre de messages privés remis.
+ */
+async function sendToAdmins(client: Client, targets: User[], content: string): Promise<number> {
     let errMsg: string = "";
+    let delivered = 0;
     for (const target of targets) {
-        if (!await safeUser(client, target, undefined, [], content))
-            {errMsg += "Echec de l'envoi pour le compte " + target.id + "\n";}
+        if (await safeUser(client, target, undefined, [], content))
+            delivered++;
+        else
+            errMsg += "Echec de l'envoi pour le compte " + target.id + "\n";
     }
     if (errMsg.length > 0) {
         await sendLog(client, "Erreur pour l'envoies au admins : \n" + errMsg);
     }
+    return delivered;
 }
 
 export {contactAdminServer};

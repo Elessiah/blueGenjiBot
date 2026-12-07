@@ -12,7 +12,7 @@ process.env.BDD_PATH = TMP_DB;
 process.env.OWNER_ID = "owner-1";
 process.env.INFO_SERV = "admin-channel-1";
 
-import { getBddInstance, closeBddInstance } from "../../bdd/Bdd.js";
+import { getBddInstance, closeBddInstance, resetBddInstance, setBddRestoring } from "../../bdd/Bdd.js";
 import {
   BAN_NOTICE_INTERVAL_MS,
   BAN_VERDICT_CACHE_MS,
@@ -907,4 +907,20 @@ test("checkBan_stopReleaseFails_reservationKeptAndLoggedLocally", async () => {
   assert.ok(localErrors.some((line) => line.includes("Ban notice reservation not released")), JSON.stringify(localErrors));
   assert.ok(!trace.logs.some((log) => log.includes("reservation")));
   assert.equal((await banRow("stop-e")).notice_user_at, T0);
+});
+
+test("checkBan_restoringDatabase_unknownWithoutLog", async () => {
+  // Restauration en cours : refus attendu, une ligne par commande inondait le salon.
+  await resetBddInstance();
+  setBddRestoring(true);
+  const trace = newTrace();
+  try {
+    const verdict = await checkBan(fakeClient("none", trace), "restore-1", false);
+
+    assert.equal(verdict, "UNKNOWN");
+    assert.deepEqual(trace.logs, []);
+  } finally {
+    setBddRestoring(false);
+    await getBddInstance();
+  }
 });

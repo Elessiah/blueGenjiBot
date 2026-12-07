@@ -9,6 +9,7 @@ import {safeReply} from "../../safe/safeReply.js";
 import {sendLog} from "../../safe/sendLog.js";
 import {langOf} from "../../tournament/staffMessageView.js";
 import {warnRefusalOnce} from "../../check/refusalWarn.js";
+import {logRefusalOnce} from "../../check/requireStaff.js";
 
 const ADHESION_FILES = Object.freeze({
     ADHESION: 0,
@@ -115,7 +116,9 @@ async function loadAdhesionFiles(client: Client,
         // Aucun identifiant de joueur dans un message Discord : il ne va que
         // dans pm2.
         warnRefusalOnce("load-adhesion-files", interaction.user.id, `[load-adhesion-files] refus pour le compte ${interaction.user.id}`);
-        await sendLog(client, "Un compte non autorisé a essayé de changer les fichiers d'adhésion (identifiant dans les journaux pm2).");
+        // Une ligne au plus par période au salon : un script qui martèle la
+        // commande ne l'inonde pas.
+        await logRefusalOnce(client, "load-adhesion-files", "Un compte non autorisé a essayé de changer les fichiers d'adhésion (identifiant dans les journaux pm2).");
         return;
     }
 
