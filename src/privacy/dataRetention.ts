@@ -339,8 +339,15 @@ export async function forgetStaleRankFilters(client: Client, now: number = Date.
   const bdd = await getBddInstance();
   const unreachable: string[] = [];
   let deferred = 0;
-  for (const channelId of await bdd.listUnrelayedRankFilterChannels()) {
-    if (client.channels.cache.has(channelId)) { continue; }
+  const candidates = (await bdd.listUnrelayedRankFilterChannels()).filter((id) => !client.channels.cache.has(id));
+  // Au plus `STALE_RANK_FETCH_LIMIT` appels Discord par passe (chaque refus
+  // 403/404 compte dans la limite de requêtes invalides) : le reste passe la
+  // nuit suivante, à partir d'où la passe précédente s'est arrêtée, pour
+  // qu'un salon joignable (relu chaque nuit) n'en affame pas d'autres.
+  const start = candidates.length === 0 ? 0 : staleRankCursor % candidates.length;
+  const batch = [...candidates.slice(start), ...candidates.slice(0, start)].slice(0, STALE_RANK_FETCH_LIMIT);
+  staleRankCursor = candidates.length > STALE_RANK_FETCH_LIMIT ? start + batch.length : 0;
+  for (const channelId of batch) {
     const state = await channelReachability(client, channelId);
     if (state === "gone" || (state === "noAccess" && !outage)) {
       unreachable.push(channelId);
@@ -372,6 +379,17 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Durée d'un report d'« accès manquant » au-delà de laquelle une alerte part (et repart). */
 export const STALE_RANK_DEFERRAL_ALERT_MS = 3 * DAY_MS;
+
+/** Appels Discord au plus, par passe, pour relire les salons à filtres de rang non relayés. */
+export const STALE_RANK_FETCH_LIMIT = 1000;
+
+/** Où reprend la prochaine passe quand la liste dépasse `STALE_RANK_FETCH_LIMIT`. */
+let staleRankCursor = 0;
+
+/** Remet la reprise au premier salon (tests). */
+export function resetStaleRankCursor(): void {
+  staleRankCursor = 0;
+}
 
 /** Début du report en cours (`null` : aucun salon reporté à la dernière passe). */
 let staleRankDeferredSince: number | null = null;

@@ -253,6 +253,41 @@ test("auteur exclu : réaction d'exclusion puis liste des mots-clés", async () 
   assert.match(others[2], /^reply Your message has no keyword for a targeted service/);
 });
 
+test("écriture MessageService refusée une fois : retentée, le délai de 2 h compte l'annonce", async (t) => {
+  await resetTables();
+  await setSourceRegion(1);
+  await addPartner("p-eu", "lfs", 1, ["gold"]);
+  const bdd = await getBddInstance();
+  const realSet = bdd.set.bind(bdd);
+  let refused = 0;
+  t.mock.method(bdd, "set", async (...args: Parameters<typeof realSet>) => {
+    if (args[0] === "MessageService" && refused === 0) {
+      refused++;
+      return { success: false, message: "SQLITE_BUSY" };
+    }
+    return realSet(...args);
+  });
+  const r = await run({ content: "LFS EU gold" });
+  assert.equal(r.ok, true);
+  assert.equal(refused, 1);
+  assert.deepEqual((await written(r.message.id)).service, ["lfs"]);
+});
+
+test("écriture MessageService refusée deux fois : journalisée, relais conservé", async (t) => {
+  await resetTables();
+  await setSourceRegion(1);
+  await addPartner("p-eu", "lfs", 1, ["gold"]);
+  const bdd = await getBddInstance();
+  const realSet = bdd.set.bind(bdd);
+  t.mock.method(bdd, "set", async (...args: Parameters<typeof realSet>) =>
+    args[0] === "MessageService" ? { success: false, message: "SQLITE_BUSY" } : realSet(...args));
+  const r = await run({ content: "LFS EU gold" });
+  assert.equal(r.ok, true);
+  const rows = await written(r.message.id);
+  assert.deepEqual(rows.service, []);
+  assert.equal(rows.og, 1);
+});
+
 test("salon partenaire perdu : journalisé, compté comme aucun relais", async () => {
   await resetTables();
   await addPartner("lost-1", "lfs", 0, ["gold"]);

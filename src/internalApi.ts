@@ -84,6 +84,14 @@ import {
 const MESSAGE_WINDOW_DAYS = MESSAGE_RETENTION_DAYS;
 const MESSAGE_WINDOW_SQL = `date >= datetime('now', '-${MESSAGE_WINDOW_DAYS} day')`;
 
+/**
+ * Relais par jour de `/internal/activity`, paramètre `-N day`. `date >= date('now', ?, '+1 day')`
+ * garde la fenêtre de `date(date) > date('now', ?)` (jours entiers après J-N) sans
+ * fonction sur la colonne : l'index `idx_dpmsg_date` sert, la table n'est plus parcourue.
+ */
+export const RELAY_ACTIVITY_SQL =
+  "SELECT date(date) AS day, COUNT(*) AS count FROM DPMsg WHERE date >= date('now', ?, '+1 day') GROUP BY day ORDER BY day ASC";
+
 /** Longueur minimale d'un `INTERNAL_API_TOKEN` hexadécimal (256 bits, `openssl rand -hex 32`). */
 export const INTERNAL_API_TOKEN_MIN_LENGTH = 64;
 
@@ -1325,7 +1333,7 @@ export function startInternalApi(client: Client) {
       const relayDays = Math.min(days, MESSAGE_WINDOW_DAYS);
       // Jours calendaires entiers (J-6 … J) : même somme quelle que soit la plage.
       const relayRows = await bdd.raw<{ day: string; count: number }>(
-        "SELECT date(date) AS day, COUNT(*) AS count FROM DPMsg WHERE date(date) > date('now', ?) GROUP BY day ORDER BY day ASC",
+        RELAY_ACTIVITY_SQL,
         [`-${relayDays} day`]
       );
       // Au-delà de 30 jours, les scrims ne sont plus des lignes mais des

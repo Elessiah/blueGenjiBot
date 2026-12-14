@@ -397,26 +397,51 @@ test("truncateWal_lockReleasedBeforeLastAttempt_returnsTrue", async (t) => {
   assert.equal(fs.statSync(`${file}-wal`).size, 0);
 });
 
-test("truncateWal_closeFails_keepsResultAndBlocksRestore", async (t) => {
+/** Fait échouer les `failures` prochaines fermetures d'une connexion, sans rien fermer. */
+function failClosings(t: test.TestContext, failures: number): Set<Database> {
+  const realClose = Database.prototype.close;
+  const kept = new Set<Database>();
+  let remaining = failures;
+  t.mock.method(Database.prototype, "close", async function (this: Database) {
+    if (remaining > 0) {
+      remaining--;
+      kept.add(this);
+      throw new Error("fermeture refusée");
+    }
+    await realClose.call(this);
+  });
+  t.after(async () => {
+    // Celles que `Bdd` a fini par fermer (seconde tentative) le sont déjà.
+    for (const db of kept) { await realClose.call(db).catch(() => undefined); }
+  });
+  return kept;
+}
+
+test("truncateWal_closeFailsTwice_keepsResultAndBlocksRestore", async (t) => {
   t.mock.method(console, "log", () => {});
   const errors = t.mock.method(console, "error", () => {});
   const bdd = await getBddInstance();
-  const realClose = Database.prototype.close;
-  let failNext = true;
-  t.mock.method(Database.prototype, "close", async function (this: Database) {
-    await realClose.call(this);
-    if (failNext) {
-      failNext = false;
-      throw new Error("fermeture refusée");
-    }
-  });
+  failClosings(t, 2);
   t.after(() => forgetStuckDedicatedConnections());
 
   const emptied = await bdd.truncateWal();
 
   assert.equal(emptied, true, "le résultat du point de contrôle est gardé");
-  assert.equal(errors.mock.callCount(), 1);
+  assert.equal(errors.mock.callCount(), 2);
   await assert.rejects(resetBddInstance(), /n'a pas pu être fermée/);
+});
+
+test("truncateWal_closeFailsOnce_retriedAndRestoreStaysAllowed", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const errors = t.mock.method(console, "error", () => {});
+  const bdd = await getBddInstance();
+  failClosings(t, 1);
+
+  const emptied = await bdd.truncateWal();
+
+  assert.equal(emptied, true);
+  assert.equal(errors.mock.callCount(), 1);
+  assert.equal(await resetBddInstance(), true);
 });
 
 test("resetBddInstance_dedicatedWorkInFlight_waitsForIt", async (t) => {
@@ -446,6 +471,31 @@ test("init_fileDatabase_walModeAndZeroJournalSizeLimit", async (t) => {
 
   assert.deepEqual(await bdd.raw("PRAGMA journal_mode"), [{ journal_mode: "wal" }]);
   assert.deepEqual(await bdd.raw("PRAGMA journal_size_limit"), [{ journal_size_limit: 0 }]);
+});
+
+test("init_fileDatabaseInWal_synchronousNormal", async (t) => {
+  const bdd = await freshBdd(t);
+
+  assert.deepEqual(await bdd.raw("PRAGMA synchronous"), [{ synchronous: 1 }]);
+});
+
+test("enableWal_modeRefused_keepsDefaultSynchronousAndLogs", async (t) => {
+  const errors: string[] = [];
+  t.mock.method(console, "error", (...parts: unknown[]) => { errors.push(String(parts[0])); });
+  const execs: string[] = [];
+  const bdd = new Bdd("/tmp/refused.sqlite");
+  Object.assign(bdd, {
+    Database: {
+      get: async () => ({ journal_mode: "delete" }),
+      exec: async (sql: string) => { execs.push(sql); },
+    },
+  });
+
+  await (bdd as unknown as { enableWal(): Promise<void> }).enableWal();
+
+  assert.deepEqual(execs, []);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /journal_mode error/);
 });
 
 test("partnerRankMatcher_everyChannelAndRankSet_sameAnswerAsFormerPerChannelQuery", async (t) => {

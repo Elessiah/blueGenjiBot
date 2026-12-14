@@ -33,7 +33,13 @@ async function manageServiceSuccess(client: Client,
         // par son message d'origine. Écrite avant le relais, comme autrefois,
         // la ligne d'une annonce que personne n'avait reçue n'avait pas
         // d'`OGMsg` et n'était jamais purgée (563 lignes sur 564 en production).
-        const tagged: status = await bdd.set("MessageService", ['id_msg', 'id_service'], [message.id, serviceId]);
+        // Un échec (base occupée) est retenté une fois : sans cette ligne,
+        // l'annonce ne compterait pas dans le délai de 2 h (`checkCooldown`
+        // joint `OGMsg` et `MessageService`).
+        let tagged: status = await bdd.set("MessageService", ['id_msg', 'id_service'], [message.id, serviceId]);
+        if (!tagged.success) {
+            tagged = await bdd.set("MessageService", ['id_msg', 'id_service'], [message.id, serviceId]);
+        }
         if (!tagged.success) {
             await sendLog(client, "In manageDistribution: " + tagged.message);
         }

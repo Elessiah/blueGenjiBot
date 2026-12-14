@@ -432,7 +432,6 @@ class Bdd {
       ["busy_timeout error: ", BUSY_TIMEOUT_PRAGMA],
       ["journal_mode error: ", () => this.enableWal()],
       ["journal_size_limit error: ", JOURNAL_SIZE_LIMIT_PRAGMA],
-      ["synchronous error: ", SYNCHRONOUS_PRAGMA],
       ["OGMsg :", OGMSG_TABLE],
       ["MessageService : ", MESSAGE_SERVICE_TABLE],
       ["DPMsg : ", DPMSG_TABLE],
@@ -491,7 +490,12 @@ class Bdd {
    */
   private async enableWal(): Promise<void> {
     const row = await this.Database?.get(JOURNAL_MODE_PRAGMA) as { journal_mode?: string } | undefined;
-    if (row && row.journal_mode?.toLowerCase() !== "wal" && !this.name.startsWith(":memory:")) {
+    if (row?.journal_mode?.toLowerCase() === "wal") {
+      // `NORMAL` n'est sûr qu'en WAL : dans un autre mode (passage refusé),
+      // une coupure de courant pourrait corrompre le fichier. Le réglage par
+      // défaut (`FULL`) reste alors en place.
+      await this.Database?.exec(SYNCHRONOUS_PRAGMA);
+    } else if (row && !this.name.startsWith(":memory:")) {
       console.error(`journal_mode error: la base reste en mode « ${row.journal_mode} » au lieu de « wal ».`);
     }
   }
@@ -1471,12 +1475,19 @@ class Bdd {
         // Un échec de fermeture ne remplace pas le résultat du travail (déjà
         // validé) : il est noté, et la connexion comptée comme restée ouverte
         // bloque toute restauration jusqu'au redémarrage.
-        try {
-          await db.close();
-          openDedicatedConnections--;
-        } catch (error) {
-          console.error("[bdd] Fermeture d'une connexion à part en échec :", (error as Error).message);
+        // Une seconde tentative avant de compter la connexion comme bloquée :
+        // un échec passager (fichier tenu un instant) ne doit pas interdire
+        // `/restore-backup` jusqu'au prochain redémarrage.
+        let closed = false;
+        for (let attempt = 1; attempt <= 2 && !closed; attempt++) {
+          try {
+            await db.close();
+            closed = true;
+          } catch (error) {
+            console.error("[bdd] Fermeture d'une connexion à part en échec :", (error as Error).message);
+          }
         }
+        if (closed) { openDedicatedConnections--; }
       }
     })();
     dedicatedWork.add(task);

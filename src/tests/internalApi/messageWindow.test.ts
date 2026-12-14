@@ -68,7 +68,8 @@ test("/internal/activity ne lit les relais et n'en fait la moyenne que sur les j
   assert.match(body, /\[`-\$\{relayDays\} day`\]/, "relais lus au-dela de la purge");
   // Jours calendaires entiers : une coupure glissante ferait entrer une partie
   // du jour J-7 dans les plages 30j / 90j, et pas dans 7j.
-  assert.match(body, /FROM DPMsg WHERE date\(date\) > date\('now', \?\)/);
+  assert.match(body, /bdd\.raw<\{ day: string; count: number \}>\(\s*RELAY_ACTIVITY_SQL,/);
+  assert.match(SOURCE, /RELAY_ACTIVITY_SQL =\s*"SELECT date\(date\) AS day, COUNT\(\*\) AS count FROM DPMsg WHERE date >= date\('now', \?, '\+1 day'\)/);
   assert.match(body, /sumRelays \/ relayDays/);
   assert.doesNotMatch(body, /sumRelays \/ days/);
   assert.match(body, /windowDays: MESSAGE_WINDOW_DAYS/);
