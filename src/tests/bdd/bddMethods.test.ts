@@ -16,6 +16,8 @@ fs.mkdirSync(TMP_DIR, { recursive: true });
 process.env.BDD_PATH = path.join(TMP_DIR, "singleton.sqlite");
 
 import { Bdd, closeBddInstance, getBddInstance, resetBddInstance, resolveBddPath } from "../../bdd/Bdd.js";
+import { open } from "sqlite";
+import sqlite3 from "sqlite3";
 
 /** Schéma bâti une fois ; chaque test en ouvre une copie (la rouvrir ne resème rien). */
 const TEMPLATE = path.join(TMP_DIR, "template.sqlite");
@@ -354,6 +356,44 @@ test("truncateWal_fileDatabaseAfterWrites_emptiesWalFile", async (t) => {
 
   assert.equal(emptied, true);
   assert.equal(fs.statSync(`${file}-wal`).size, 0);
+});
+
+test("truncateWal_writeLockHeldElsewhere_returnsFalseWithoutWaiting", async (t) => {
+  await buildTemplate();
+  const file = path.join(TMP_DIR, `${randomUUID()}.sqlite`);
+  fs.copyFileSync(TEMPLATE, file);
+  const bdd = await Bdd.create(file);
+  t.after(() => bdd.close());
+  const other = await open({ filename: file, driver: sqlite3.Database });
+  t.after(() => other.close());
+  await other.exec("BEGIN IMMEDIATE");
+  await other.run("INSERT INTO MessageService (id_msg, id_service) VALUES ('m-held', 1)");
+
+  const started = Date.now();
+  const emptied = await bdd.truncateWal();
+  const elapsed = Date.now() - started;
+  await other.exec("ROLLBACK");
+
+  assert.equal(emptied, false);
+  assert.ok(elapsed < 2000, `rendu sans attendre le délai de 5 s (${elapsed} ms)`);
+});
+
+test("resetBddInstance_dedicatedWorkInFlight_waitsForIt", async (t) => {
+  t.mock.method(console, "log", () => {});
+  t.mock.method(console, "warn", () => {});
+  const bdd = await getBddInstance();
+  const blocker = await open({ filename: resolveBddPath(), driver: sqlite3.Database });
+  await blocker.exec("BEGIN IMMEDIATE");
+  // Le repli de nuit attend le verrou d'écriture (busy_timeout 5 s) : il est en cours.
+  const fold = bdd.anonymizeActivityAuthors(30);
+  let foldDone = false;
+  void fold.then(() => { foldDone = true; }, () => { foldDone = true; });
+  setTimeout(() => { void blocker.exec("COMMIT").then(() => blocker.close()); }, 300);
+
+  await resetBddInstance();
+
+  assert.equal(foldDone, true);
+  await fold;
 });
 
 test("truncateWal_closedDatabase_returnsFalse", async () => {

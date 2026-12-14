@@ -146,14 +146,20 @@ export function selectExpiredRollbacks(
  * Efface les journaux SQLite (`-wal`, `-shm`, `-journal`) d'une base qu'on
  * vient de remplacer : SQLite ne vérifie pas à quel fichier un `-wal`
  * appartient, il rejouerait les pages d'une autre base sur celle-ci.
+ * Seul un journal absent (`ENOENT`) est ignoré : un journal qui reste (droits,
+ * verrou) fait échouer l'étape, et la restauration ne se dit pas réussie.
  * @param dbPath Chemin de la base.
+ * @throws La première erreur d'effacement autre que `ENOENT`.
  */
 async function removeSidecars(dbPath: string): Promise<void> {
-  await Promise.all(
-    [`${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}-journal`].map((sidecar) =>
-      fs.promises.unlink(sidecar).catch(() => {}),
-    ),
+  const results = await Promise.allSettled(
+    [`${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}-journal`].map((sidecar) => fs.promises.unlink(sidecar)),
   );
+  for (const result of results) {
+    if (result.status === "rejected" && (result.reason as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      throw result.reason;
+    }
+  }
 }
 
 /**

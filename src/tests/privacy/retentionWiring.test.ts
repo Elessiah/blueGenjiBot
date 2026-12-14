@@ -48,8 +48,17 @@ test("le démarrage et la tâche de nuit lancent les durées de conservation", (
 test("guildDelete passe par eraseGuild, le chemin du rattrapage", () => {
   const source = read("main.ts");
   const handler = source.slice(source.indexOf('client.on("guildDelete"'), source.indexOf('client.on("channelDelete"'));
-  assert.ok(handler.includes("eraseLeftGuild(client, guild.id, guild.channels.cache.keys())"));
+  assert.ok(handler.includes("eraseLeftGuild(client, guild.id, takeDepartedGuildChannels(guild.id))"));
   assert.ok(!handler.includes("_resetServer"));
+});
+
+test("guildDelete_channelsList_capturedAtRawPacketBeforeDiscordJsEmptiesCache", () => {
+  const source = read("main.ts");
+
+  const rawAt = source.indexOf('client.on("raw", (packet) => rememberDepartedGuildChannels(client, packet));');
+
+  assert.ok(rawAt >= 0, "salons relevés au paquet GUILD_DELETE");
+  assert.ok(rawAt < source.indexOf('client.on("guildDelete"'));
 });
 
 test("la synchronisation des commandes ne lève jamais : la préparation est sous la garde", () => {

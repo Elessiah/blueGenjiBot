@@ -31,6 +31,7 @@ import { startInternalApi } from "./internalApi.js";
 import { registerGetiRelay } from "./geti/getiRelay.js";
 import { purgeFeedIdentifiers } from "./feed/feedBus.js";
 import { eraseLeftGuild, runDataRetention } from "./privacy/dataRetention.js";
+import { rememberDepartedGuildChannels, takeDepartedGuildChannels } from "./privacy/departedGuildChannels.js";
 import { recordDailySnapshot } from "./snapshots/dailySnapshot.js";
 import { sendDatabaseBackup } from "./backup/weeklyBackup.js";
 import {
@@ -378,12 +379,15 @@ client.on("guildCreate", async (guild) => {
   }
 });
 
+// Avant `guildDelete`, qui ne voit plus les salons du serveur quitté.
+client.on("raw", (packet) => rememberDepartedGuildChannels(client, packet));
+
 client.on("guildDelete", async (guild) => {
   try {
     // Même chemin que le rattrapage du démarrage (`eraseGuild`). Un échec est
     // signalé ; ce qui reste sera repris au prochain démarrage ou à la nuit.
     try {
-      if (!(await eraseLeftGuild(client, guild.id, guild.channels.cache.keys()))) {
+      if (!(await eraseLeftGuild(client, guild.id, takeDepartedGuildChannels(guild.id)))) {
         // Effacement RGPD suspendu, action requise : une alerte, qui notifie.
         await sendAlert(
           client,

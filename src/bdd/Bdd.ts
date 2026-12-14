@@ -110,6 +110,14 @@ const DEFAULT_BDD_PATH = './data/database.sqlite';
 const RANK_FILTER_DELETE_CHUNK = 500;
 
 /**
+ * Travaux en cours sur une connexion à part (repli, normalisation, point de
+ * contrôle du WAL). La restauration les attend (`resetBddInstance`) : fermer
+ * la seule connexion partagée laissait une transaction de nuit écrire, après
+ * la copie, les pages de l'ancienne base dans le fichier restauré.
+ */
+const dedicatedWork = new Set<Promise<unknown>>();
+
+/**
  * Chemin absolu de la base que le bot ouvre : `BDD_PATH`, sinon le repli.
  * Partagé avec la restauration et sa purge des copies de secours, qui
  * viseraient sinon un autre fichier que la base réelle.
@@ -228,6 +236,9 @@ async function resetBddInstance(): Promise<boolean> {
   const previous = bdd;
   bdd = undefined as unknown as Bdd;
   await previous.close();
+  // La connexion partagée fermée, aucun travail à part ne peut plus partir
+  // (il exige une base ouverte) : ceux en cours finissent avant la copie.
+  await Promise.allSettled([...dedicatedWork]);
   return true;
 }
 
@@ -1077,7 +1088,7 @@ class Bdd {
    * @returns Nombre de filtres effacés.
    * @throws Sans base ouverte (restauration en cours).
    */
-  async deleteUnrelayedRankFilters(channelIds: Iterable<string>): Promise<number> {
+  async deleteUnrelayedRankFilters(channelIds: readonly string[]): Promise<number> {
     if (!this.Database) { throw new Error("Database is not open"); }
     const ids = [...new Set(channelIds)];
     let removed = 0;
@@ -1099,13 +1110,29 @@ class Bdd {
    * dans le `-wal` jusqu'à ce qu'il soit réécrit. Un lecteur en cours (copie
    * de nuit) peut empêcher la troncature : le point est alors partiel, et la
    * passe suivante le reprend.
-   * @returns `true` si le journal a été vidé entièrement, `false` sinon (lecteur
-   *   en cours, ou base fermée).
+   *
+   * Sur une connexion à part, sans délai d'attente (`busy_timeout = 0`) : sur
+   * la connexion partagée, le point attendait jusqu'à deux fois 5 s un
+   * verrou tenu ailleurs (transaction de nuit, `sqlite3 .backup`), et tout
+   * le relais attendait avec lui. Occupé, il rend « partiel » sur-le-champ.
+   * Une transaction de la connexion partagée n'est pas touchée : le point ne
+   * recopie que les pages déjà validées.
+   * @returns `true` si le journal a été vidé entièrement, `false` sinon (verrou
+   *   ou lecteur en cours, ou base fermée).
    */
   async truncateWal(): Promise<boolean> {
-    if (!this.Database) { return false; }
-    const row = await this.Database.get("PRAGMA wal_checkpoint(TRUNCATE)") as { busy: number } | undefined;
-    return row?.busy === 0;
+    if (!this.Database || this.name.startsWith(":memory:")) { return false; }
+    return this.withDedicatedConnection(async (db) => {
+      await db.exec("PRAGMA busy_timeout = 0");
+      try {
+        const row = await db.get("PRAGMA wal_checkpoint(TRUNCATE)") as { busy: number } | undefined;
+        return row?.busy === 0;
+      } catch (error) {
+        // Verrou d'écriture tenu par une autre connexion : rien à attendre.
+        if ((error as { code?: string }).code === "SQLITE_BUSY") { return false; }
+        throw error;
+      }
+    });
   }
 
   /**
@@ -1281,8 +1308,7 @@ class Bdd {
     // Connexion dédiée et brève : une transaction sur la connexion partagée
     // engloberait (et un `ROLLBACK` déferait) les écritures que les autres
     // gestionnaires y glissent entre deux `await`. Seuil lié, jamais inliné.
-    const fold = await open({ filename: this.name, driver: sqlite3.Database });
-    try {
+    return this.withDedicatedConnection(async (fold) => {
       await fold.exec("PRAGMA busy_timeout = 5000");
       await fold.exec("PRAGMA secure_delete = ON");
       const [{ cutoff }] = await fold.all("SELECT DATETIME('now', ?) AS cutoff", [`-${days} days`]) as { cutoff: string }[];
@@ -1315,9 +1341,7 @@ class Bdd {
         await fold.exec("ROLLBACK").catch(() => {});
         throw error;
       }
-    } finally {
-      await fold.close();
-    }
+    });
   }
 
   /**
@@ -1345,8 +1369,7 @@ class Bdd {
       { kind: 'scrim', table: 'Scrim', column: 'level', choices: SCRIM_LEVEL_CHOICES },
       { kind: 'recrute', table: 'Recrute', column: 'role', choices: RECRUIT_ROLE_CHOICES },
     ] as const;
-    const db = await open({ filename: this.name, driver: sqlite3.Database });
-    try {
+    return this.withDedicatedConnection(async (db) => {
       await db.exec("PRAGMA busy_timeout = 5000");
       await db.exec("PRAGMA secure_delete = ON");
       await db.exec("BEGIN IMMEDIATE");
@@ -1389,8 +1412,30 @@ class Bdd {
         await db.exec("ROLLBACK").catch(() => {});
         throw error;
       }
+    });
+  }
+
+  /**
+   * Ouvre une connexion à part pour `work`, la ferme ensuite, et inscrit le
+   * travail dans `dedicatedWork` : la restauration l'attend avant d'écraser
+   * le fichier.
+   * @param work Travail sur la connexion à part.
+   * @returns Ce que rend `work`.
+   */
+  private async withDedicatedConnection<T>(work: (db: Database) => Promise<T>): Promise<T> {
+    const task = (async () => {
+      const db = await open({ filename: this.name, driver: sqlite3.Database });
+      try {
+        return await work(db);
+      } finally {
+        await db.close();
+      }
+    })();
+    dedicatedWork.add(task);
+    try {
+      return await task;
     } finally {
-      await db.close();
+      dedicatedWork.delete(task);
     }
   }
 

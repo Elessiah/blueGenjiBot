@@ -153,6 +153,33 @@ test("restoreDatabase_failureAfterSidecarsWritten_rollbackPutBackWithoutThem", a
   assert.notEqual(await readMarker(dbPath), "restauree-puis-echouee");
 });
 
+test("restoreDatabase_sidecarUnlinkFails_reportsFailure", async () => {
+  await getBddInstance();
+  const dbPath = process.env.BDD_PATH!;
+  const candidate = await makeSqliteFile("journal-indelebile");
+
+  // Un ancien journal impossible à effacer (droits) : la base restaurée le
+  // rejouerait ; la restauration ne doit pas se dire réussie.
+  const vraiUnlink = fs.promises.unlink;
+  (fs.promises as { unlink: typeof vraiUnlink }).unlink = async (target) => {
+    if (String(target).endsWith("-wal")) {
+      throw Object.assign(new Error("permission refusée"), { code: "EACCES" });
+    }
+    return vraiUnlink(target);
+  };
+
+  let result;
+  try {
+    result = await restoreDatabase(candidate, dbPath);
+  } finally {
+    (fs.promises as { unlink: typeof vraiUnlink }).unlink = vraiUnlink;
+  }
+
+  assert.equal(result.success, false);
+  assert.match(result.message, /permission refusée/);
+  assert.ok((await getBddInstance()) !== undefined, "le bot doit rester utilisable");
+});
+
 const PREFIX = "database.sqlite.avant-";
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.parse("2026-10-01T12:00:00.000Z");

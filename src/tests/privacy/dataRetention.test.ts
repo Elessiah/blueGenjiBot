@@ -19,7 +19,9 @@ import {
   forgetDeletedChannels,
   forgetDepartedGuilds,
   forgetStaleRankFilters,
+  resetStaleRankDeferrals,
   runDataRetention,
+  STALE_RANK_DEFERRAL_ALERT_PASSES,
 } from "../../privacy/dataRetention.js";
 import { formatPlayerStats } from "../../commandsHandlers/statsPlayer.js";
 import { _resetServer } from "../../commandsHandlers/services/resetServer.js";
@@ -326,6 +328,39 @@ test("eraseGuild_afterErasure_walTruncated", async () => {
   assert.equal(truncations, 1);
 });
 
+test("eraseGuild_truncateWalFalse_noTruncation", async () => {
+  await seedGuild("g-no-wal", "c-no-wal");
+  const bdd = await getBddInstance();
+  const original = bdd.truncateWal;
+  let truncations = 0;
+  bdd.truncateWal = async () => { truncations += 1; return true; };
+  try {
+    await eraseGuild("g-no-wal", [], { truncateWal: false });
+  } finally {
+    bdd.truncateWal = original;
+  }
+
+  assert.equal(truncations, 0);
+});
+
+test("eraseGuild_truncationPartial_warnsInPm2", async () => {
+  await seedGuild("g-wal-partial", "c-wal-partial");
+  const bdd = await getBddInstance();
+  const original = bdd.truncateWal;
+  const warnings: string[] = [];
+  const warn = console.warn;
+  bdd.truncateWal = async () => false;
+  console.warn = (line: string) => { warnings.push(String(line)); };
+  try {
+    await eraseGuild("g-wal-partial");
+  } finally {
+    bdd.truncateWal = original;
+    console.warn = warn;
+  }
+
+  assert.equal(warnings.filter((line) => line.includes("journal WAL non vidé")).length, 1);
+});
+
 test("runDataRetention_endOfPass_walTruncatedAndReported", async () => {
   const lines: string[] = [];
   const log = console.log;
@@ -516,14 +551,48 @@ test("forgetStaleRankFilters_relayedChannel_notTouched", async () => {
   assert.equal((client.channels as unknown as { fetched: string[] }).fetched.includes("r-relayed"), false);
 });
 
-test("forgetStaleRankFilters_unavailableGuild_returnsNullAndKeepsFilters", async () => {
+test("forgetStaleRankFilters_outageWithMissingAccess_keepsFilter", async () => {
+  resetStaleRankDeferrals();
   await addRankFilter("r-outage");
 
   const removed = await forgetStaleRankFilters(channelClient("g-rank", [], { hidden: ["r-outage"], available: false }));
 
-  assert.equal(removed, null);
+  assert.equal(removed, 0);
   assert.equal(await rankFilterCount("r-outage"), 1);
   await (await getBddInstance()).raw("DELETE FROM ChannelPartnerRank WHERE id_channel = 'r-outage'");
+  resetStaleRankDeferrals();
+});
+
+test("forgetStaleRankFilters_outageWithUnknownChannel_deletesGoneChannel", async () => {
+  await addRankFilter("r-outage-gone");
+
+  const removed = await forgetStaleRankFilters(channelClient("g-rank", [], { gone: ["r-outage-gone"], available: false }));
+
+  assert.equal(removed, 1);
+  assert.equal(await rankFilterCount("r-outage-gone"), 0);
+});
+
+test("forgetStaleRankFilters_threeDeferredPasses_sendsAlertOnce", async () => {
+  resetStaleRankDeferrals();
+  await addRankFilter("r-long-outage");
+  const client = channelClient("g-rank", [], { hidden: ["r-long-outage"], available: false });
+  logs.length = 0;
+
+  assert.equal(STALE_RANK_DEFERRAL_ALERT_PASSES, 3);
+  await forgetStaleRankFilters(client);
+  await forgetStaleRankFilters(client);
+  const afterTwo = logs.filter((line) => line.includes("forgetStaleRankFilters:")).length;
+  await forgetStaleRankFilters(client);
+  const afterThree = logs.filter((line) => line.includes("forgetStaleRankFilters:")).length;
+  await forgetStaleRankFilters(client);
+  const afterFour = logs.filter((line) => line.includes("forgetStaleRankFilters:")).length;
+
+  assert.equal(afterTwo, 0);
+  assert.ok(afterThree > 0, "alerte à la troisième passe reportée");
+  assert.equal(afterFour, afterThree, "une seule alerte");
+  assert.equal(await rankFilterCount("r-long-outage"), 1);
+  await (await getBddInstance()).raw("DELETE FROM ChannelPartnerRank WHERE id_channel = 'r-long-outage'");
+  resetStaleRankDeferrals();
 });
 
 test("forgetStaleRankFilters_clientNotReady_returnsNull", async () => {
