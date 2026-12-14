@@ -30,6 +30,7 @@ import {
     DROP_USER_LINK,
     FEED_EVENT_TABLE,
     JOURNAL_MODE_PRAGMA,
+    JOURNAL_SIZE_LIMIT_PRAGMA,
     SYNCHRONOUS_PRAGMA,
     MATCH_VOICE_CHANNEL_TABLE,
     MESSAGE_SERVICE_TABLE,
@@ -104,6 +105,9 @@ type SchemaStep = readonly [label: string, step: string | (() => Promise<void>),
  * que la sauvegarde emporte.
  */
 const DEFAULT_BDD_PATH = './data/database.sqlite';
+
+/** Salons par instruction de `deleteUnrelayedRankFilters` (sous la borne des paramètres SQLite). */
+const RANK_FILTER_DELETE_CHUNK = 500;
 
 /**
  * Chemin absolu de la base que le bot ouvre : `BDD_PATH`, sinon le repli.
@@ -380,7 +384,8 @@ class Bdd {
     return [
       ["secure_delete error: ", SECURE_DELETE_PRAGMA],
       ["busy_timeout error: ", BUSY_TIMEOUT_PRAGMA],
-      ["journal_mode error: ", JOURNAL_MODE_PRAGMA],
+      ["journal_mode error: ", () => this.enableWal()],
+      ["journal_size_limit error: ", JOURNAL_SIZE_LIMIT_PRAGMA],
       ["synchronous error: ", SYNCHRONOUS_PRAGMA],
       ["OGMsg :", OGMSG_TABLE],
       ["MessageService : ", MESSAGE_SERVICE_TABLE],
@@ -429,6 +434,19 @@ class Bdd {
         ? async () => { await this.Database?.exec(step); }
         : step;
       await this.schemaStep(label, run, options);
+    }
+  }
+
+  /**
+   * Passe la base en WAL et vérifie que le mode a pris : le passage demande un
+   * accès exclusif, et une autre connexion ouverte (copie de nuit) le laisse
+   * dans l'ancien mode sans erreur. Le bot fonctionne alors comme avant, mais
+   * plus lentement : l'écart est signalé dans le journal pm2.
+   */
+  private async enableWal(): Promise<void> {
+    const row = await this.Database?.get(JOURNAL_MODE_PRAGMA) as { journal_mode?: string } | undefined;
+    if (row && row.journal_mode?.toLowerCase() !== "wal" && !this.name.startsWith(":memory:")) {
+      console.error(`journal_mode error: la base reste en mode « ${row.journal_mode} » au lieu de « wal ».`);
     }
   }
 
@@ -1012,30 +1030,25 @@ class Bdd {
   }
 
   /**
-   * Efface les lignes que plus rien ne rattache (ménage de nuit, au démarrage
-   * et après une restauration, voir `privacy/dataRetention.ts`) :
-   *
-   * - `MessageService` sans `OGMsg` : le service d'une annonce qui n'a été
-   *   relayée nulle part. Écrit autrefois avant le relais, il ne disparaissait
-   *   jamais, la purge des relais ne l'atteignant que par son message d'origine ;
-   * - `ChannelPartnerRank` sans salon (`id_channel` nul) : un filtre qui ne
-   *   désigne rien. Les filtres d'un salon non relayé, eux, peuvent précéder
-   *   `/assign-channel` : `forgetStaleRankFilters` ne retire que ceux dont le
-   *   salon a disparu.
+   * Efface le service des annonces relayées nulle part (ménage de nuit, au
+   * démarrage et après une restauration, voir `privacy/dataRetention.ts`) :
+   * `MessageService` sans `OGMsg`. Écrit autrefois avant le relais, il ne
+   * disparaissait jamais, la purge des relais ne l'atteignant que par son
+   * message d'origine. Les filtres de rang orphelins sont l'affaire de
+   * `forgetStaleRankFilters` (`id_channel` est `NOT NULL` : aucun filtre sans
+   * salon n'existe).
    *
    * `NOT EXISTS` plutôt que `NOT IN` : une clé `TEXT` admet `NULL`, et un seul
    * `NULL` dans la sous-requête rendrait `NOT IN` faux pour toutes les lignes.
    * Idempotent : une seconde passe ne trouve plus rien.
-   * @returns Nombre de lignes effacées, par table.
+   * @returns Nombre de lignes `MessageService` effacées.
    * @throws Sans base ouverte (restauration en cours) : « zéro » se lirait
    *   comme une passe sans rien à effacer.
    */
-  async purgeRelayOrphans(): Promise<{ MessageService: number; ChannelPartnerRank: number }> {
-    const messageService = await this.write(
+  async purgeRelayOrphans(): Promise<number> {
+    return this.write(
       "DELETE FROM MessageService WHERE NOT EXISTS (SELECT 1 FROM OGMsg WHERE OGMsg.id_msg = MessageService.id_msg)",
     );
-    const channelPartnerRank = await this.write("DELETE FROM ChannelPartnerRank WHERE id_channel IS NULL");
-    return { MessageService: messageService, ChannelPartnerRank: channelPartnerRank };
   }
 
   /**
@@ -1056,19 +1069,43 @@ class Bdd {
   }
 
   /**
-   * Efface les filtres de rang d'un salon, s'il n'est toujours pas relayé :
-   * relu dans la même instruction, un `/assign-channel` passé entre la liste
-   * et l'effacement garde ses filtres.
-   * @param channelId Identifiant du salon.
+   * Efface les filtres de rang des salons donnés qui ne sont toujours pas
+   * relayés, en une instruction par tranche de 500 salons (borne des
+   * paramètres SQLite). Relu dans la même instruction, un `/assign-channel`
+   * passé entre la liste et l'effacement garde ses filtres.
+   * @param channelIds Identifiants des salons.
    * @returns Nombre de filtres effacés.
    * @throws Sans base ouverte (restauration en cours).
    */
-  async deleteUnrelayedRankFilters(channelId: string): Promise<number> {
-    return this.write(
-      `DELETE FROM ChannelPartnerRank WHERE id_channel = ?
-         AND NOT EXISTS (SELECT 1 FROM ChannelPartner WHERE ChannelPartner.id_channel = ?)`,
-      [channelId, channelId],
-    );
+  async deleteUnrelayedRankFilters(channelIds: Iterable<string>): Promise<number> {
+    if (!this.Database) { throw new Error("Database is not open"); }
+    const ids = [...new Set(channelIds)];
+    let removed = 0;
+    for (let start = 0; start < ids.length; start += RANK_FILTER_DELETE_CHUNK) {
+      const chunk = ids.slice(start, start + RANK_FILTER_DELETE_CHUNK);
+      removed += await this.write(
+        `DELETE FROM ChannelPartnerRank WHERE id_channel IN (${chunk.map(() => "?").join(", ")})
+           AND NOT EXISTS (SELECT 1 FROM ChannelPartner WHERE ChannelPartner.id_channel = ChannelPartnerRank.id_channel)`,
+        chunk,
+      );
+    }
+    return removed;
+  }
+
+  /**
+   * Ramène le journal WAL à zéro octet (`wal_checkpoint(TRUNCATE)`), après un
+   * effacement RGPD : `secure_delete` n'écrase que les pages du fichier
+   * principal, l'ancienne image d'une page effacée resterait sinon lisible
+   * dans le `-wal` jusqu'à ce qu'il soit réécrit. Un lecteur en cours (copie
+   * de nuit) peut empêcher la troncature : le point est alors partiel, et la
+   * passe suivante le reprend.
+   * @returns `true` si le journal a été vidé entièrement, `false` sinon (lecteur
+   *   en cours, ou base fermée).
+   */
+  async truncateWal(): Promise<boolean> {
+    if (!this.Database) { return false; }
+    const row = await this.Database.get("PRAGMA wal_checkpoint(TRUNCATE)") as { busy: number } | undefined;
+    return row?.busy === 0;
   }
 
   /**

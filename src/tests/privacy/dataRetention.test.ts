@@ -285,6 +285,61 @@ test("eraseLeftGuild_otherApplication_rankFiltersKept", async () => {
   await bdd.raw("DELETE FROM ChannelPartnerRank WHERE id_channel = 'c-left-dev'");
 });
 
+test("eraseGuild_withChannelIds_erasesUnrelayedRankFilters", async () => {
+  await seedGuild("g-erase-ranks", "c-erase-relayed");
+  await (await getBddInstance()).raw("INSERT INTO ChannelPartnerRank (id_channel, id_rank) VALUES ('c-erase-unrelayed', 1), ('c-erase-elsewhere', 1)");
+
+  await eraseGuild("g-erase-ranks", ["c-erase-unrelayed"]);
+
+  assert.equal(await count("SELECT COUNT(*) AS n FROM ChannelPartnerRank WHERE id_channel IN ('c-erase-unrelayed', 'c-erase-relayed')"), 0);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM ChannelPartnerRank WHERE id_channel = 'c-erase-elsewhere'"), 1);
+  await (await getBddInstance()).raw("DELETE FROM ChannelPartnerRank WHERE id_channel = 'c-erase-elsewhere'");
+});
+
+test("eraseGuild_rankFilterStepFails_otherStepsRunThenThrows", async () => {
+  await seedGuild("g-rank-fail", "c-rank-fail");
+  const bdd = await getBddInstance();
+  const original = bdd.deleteUnrelayedRankFilters;
+  bdd.deleteUnrelayedRankFilters = async () => { throw new Error("SQLITE_BUSY"); };
+  try {
+    await assert.rejects(eraseGuild("g-rank-fail", ["c-rank-fail-unrelayed"]), /SQLITE_BUSY/);
+  } finally {
+    bdd.deleteUnrelayedRankFilters = original;
+  }
+
+  assert.equal(await count("SELECT COUNT(*) AS n FROM ChannelPartner WHERE id_guild = 'g-rank-fail'"), 0);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM RefereeRole WHERE id_guild = 'g-rank-fail'"), 0);
+});
+
+test("eraseGuild_afterErasure_walTruncated", async () => {
+  await seedGuild("g-wal", "c-wal");
+  const bdd = await getBddInstance();
+  const original = bdd.truncateWal;
+  let truncations = 0;
+  bdd.truncateWal = async () => { truncations += 1; return true; };
+  try {
+    await eraseGuild("g-wal");
+  } finally {
+    bdd.truncateWal = original;
+  }
+
+  assert.equal(truncations, 1);
+});
+
+test("runDataRetention_endOfPass_walTruncatedAndReported", async () => {
+  const lines: string[] = [];
+  const log = console.log;
+  console.log = (line: string) => { lines.push(String(line)); };
+  try {
+    await runDataRetention(fakeClient(["g-stay"]));
+  } finally {
+    console.log = log;
+  }
+
+  const summary = lines.find((line) => line.startsWith("[data-retention]")) ?? "";
+  assert.match(summary, /journal WAL : vidé/);
+});
+
 test("un client pas encore prêt n'efface rien", async () => {
   assert.equal(await forgetDepartedGuilds(fakeClient([], "app-prod", false)), null);
   assert.equal(await count("SELECT COUNT(*) AS n FROM ChannelPartner WHERE id_guild = 'g-stay'"), 1);
@@ -459,6 +514,16 @@ test("forgetStaleRankFilters_relayedChannel_notTouched", async () => {
   assert.equal(removed, 0);
   assert.equal(await rankFilterCount("r-relayed"), 1);
   assert.equal((client.channels as unknown as { fetched: string[] }).fetched.includes("r-relayed"), false);
+});
+
+test("forgetStaleRankFilters_unavailableGuild_returnsNullAndKeepsFilters", async () => {
+  await addRankFilter("r-outage");
+
+  const removed = await forgetStaleRankFilters(channelClient("g-rank", [], { hidden: ["r-outage"], available: false }));
+
+  assert.equal(removed, null);
+  assert.equal(await rankFilterCount("r-outage"), 1);
+  await (await getBddInstance()).raw("DELETE FROM ChannelPartnerRank WHERE id_channel = 'r-outage'");
 });
 
 test("forgetStaleRankFilters_clientNotReady_returnsNull", async () => {

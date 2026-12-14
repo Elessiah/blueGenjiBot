@@ -143,6 +143,20 @@ export function selectExpiredRollbacks(
 }
 
 /**
+ * Efface les journaux SQLite (`-wal`, `-shm`, `-journal`) d'une base qu'on
+ * vient de remplacer : SQLite ne vérifie pas à quel fichier un `-wal`
+ * appartient, il rejouerait les pages d'une autre base sur celle-ci.
+ * @param dbPath Chemin de la base.
+ */
+async function removeSidecars(dbPath: string): Promise<void> {
+  await Promise.all(
+    [`${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}-journal`].map((sidecar) =>
+      fs.promises.unlink(sidecar).catch(() => {}),
+    ),
+  );
+}
+
+/**
  * Supprime les copies de secours périmées (voir `selectExpiredRollbacks`).
  *
  * Jouée après chaque restauration réussie (toutes les copies précédentes
@@ -261,11 +275,7 @@ async function restoreDatabaseExclusive(
     await fs.promises.copyFile(candidatePath, dbPath);
 
     // Les journaux de l'ancienne base décriraient des pages qui n'existent plus.
-    await Promise.all(
-      [`${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}-journal`].map((sidecar) =>
-        fs.promises.unlink(sidecar).catch(() => {}),
-      ),
-    );
+    await removeSidecars(dbPath);
     // Rouvre immédiatement, verrou encore posé (levé par la réouverture) : le
     // schéma est remis à niveau au passage sans qu'une commande ouvre une
     // seconde connexion, et une base inutilisable est détectée ici plutôt
@@ -293,6 +303,9 @@ async function restoreDatabaseExclusive(
       mayBeDamaged && (await validateSqliteFile(rollbackPath)) === null
         ? await fs.promises
             .copyFile(rollbackPath, dbPath)
+            // Le `-wal` de la base restaurée (réouverte puis écrite avant
+            // l'échec) serait sinon rejoué sur la copie de secours.
+            .then(() => removeSidecars(dbPath))
             .then(() => true)
             .catch(() => false)
         : false;

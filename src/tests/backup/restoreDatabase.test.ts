@@ -122,6 +122,37 @@ test("restoreDatabase remet la base precedente en place si la copie echoue", asy
   assert.ok((await getBddInstance()) !== undefined, "le bot doit rester utilisable");
 });
 
+test("restoreDatabase_failureAfterSidecarsWritten_rollbackPutBackWithoutThem", async () => {
+  await getBddInstance();
+  const dbPath = process.env.BDD_PATH!;
+  const candidate = await makeSqliteFile("restauree-puis-echouee");
+
+  // Échec de la copie après qu'un journal de la base remplacée a été écrit :
+  // il ne doit pas survivre à la remise en place de la copie de secours.
+  const vraieCopie = fs.promises.copyFile;
+  let premiere = true;
+  (fs.promises as { copyFile: typeof vraieCopie }).copyFile = async (...args) => {
+    if (premiere) {
+      premiere = false;
+      fs.writeFileSync(`${dbPath}-journal`, "journal de la base restauree");
+      throw new Error("disque plein");
+    }
+    return vraieCopie(...(args as Parameters<typeof vraieCopie>));
+  };
+
+  let result;
+  try {
+    result = await restoreDatabase(candidate, dbPath);
+  } finally {
+    (fs.promises as { copyFile: typeof vraieCopie }).copyFile = vraieCopie;
+  }
+
+  assert.equal(result.success, false);
+  assert.match(result.message, /remise en place/);
+  assert.equal(fs.existsSync(`${dbPath}-journal`), false);
+  assert.notEqual(await readMarker(dbPath), "restauree-puis-echouee");
+});
+
 const PREFIX = "database.sqlite.avant-";
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.parse("2026-10-01T12:00:00.000Z");

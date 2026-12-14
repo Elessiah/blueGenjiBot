@@ -440,6 +440,15 @@ age --decrypt -i ~/.bluegenji-backup.key bluegenji-2026-09-08.tar.age | tar -x
 # -> database.sqlite (bot) et appbluegenji.sql (site)
 ```
 
+**Base du bot à la main** (bot arrêté) : la base est en mode WAL. Avant de
+poser `database.sqlite` dans `data/`, effacer les journaux de l'ancienne base,
+sans quoi SQLite les rejouerait sur la base restaurée et la corromprait :
+
+```bash
+rm -f data/database.sqlite-wal data/database.sqlite-shm data/database.sqlite-journal
+cp database.sqlite data/database.sqlite
+```
+
 **Base du site** — restauration manuelle, le bot n'y touche pas :
 
 ```bash

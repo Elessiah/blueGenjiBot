@@ -46,23 +46,24 @@ const sha256 = (value: unknown): string => createHash("sha256").update(JSON.stri
 test("instructions envoyées : mêmes textes, même ordre, mêmes paramètres", async (t) => {
   const { calls, errors } = await play(t);
   assert.deepEqual(errors, []);
-  // 43 `exec` (37 créations ou réglages — dont les PRAGMA journal_mode et
-  // synchronous et trois index de lecture —, ALTER de ChannelPartner,
-  // 4 ALTER de Ban), 5 `get` (une colonne vérifiée chacun), puis un `all` et
+  // 43 `exec` (37 créations ou réglages — dont les PRAGMA journal_size_limit
+  // et synchronous et trois index de lecture —, ALTER de ChannelPartner,
+  // 4 ALTER de Ban), 6 `get` (le PRAGMA journal_mode, relu par `enableWal`,
+  // puis une colonne vérifiée chacun), puis un `all` et
   // un `run` par service et par rang semés, et le `run` qui remet au texte
   // bilingue les rappels d'adhésion à l'ancien texte par défaut.
   assert.equal(calls.filter(([m]) => m === "all").length, services.length + ranks.length);
   assert.equal(calls.filter(([m]) => m === "run").length, services.length + ranks.length + 1);
-  assert.equal(calls.length, 43 + 5 + 2 * (services.length + ranks.length) + 1);
+  assert.equal(calls.length, 43 + 6 + 2 * (services.length + ranks.length) + 1);
   // Empreintes du jeu d'instructions (la table `Absence`, créée en dernier, est hors du préfixe).
-  assert.equal(sha256(calls.slice(0, -1)), "2334d1a7edf03e7757b9c3920e50c2ca70214c561366887425ec7d1083e0db63");
-  assert.equal(sha256(calls), "4ffc61c0aac128af48d3a94c5eb32659496c68fd1bf1c0fe747c7fd174ea967f");
+  assert.equal(sha256(calls.slice(0, -1)), "cbd7eeef2da536430b3b406005ac8550b416f637997621154d6a5cebe1b617f1");
+  assert.equal(sha256(calls), "c8e4b6fc2bb9de6d30bc46edfca05a581d17a66cc3321975dfcc2d570053203c");
 });
 
 test("chaque étape en échec : son libellé, dans l'ordre, une fois", async (t) => {
   const { calls, errors } = await play(t, true);
   assert.deepEqual(errors.map((parts) => parts[0]), [
-    "secure_delete error: ", "busy_timeout error: ", "journal_mode error: ", "synchronous error: ",
+    "secure_delete error: ", "busy_timeout error: ", "journal_size_limit error: ", "synchronous error: ",
     "OGMsg :", "MessageService : ", "DPMsg : ", "DPMsg id_og index : ", "DPMsg date index : ", "DPMsg channel/date index : ",
     "ChannelPartner : ", "ChannelPartner guild index : ", "Service&Co", "ChannelPartnerService : ", "Ban : ", "Error rank filter : ",
     "ChannelPartnerRank: ", "AdhesionInterval error: ", "RoleAdmin error: ", "ServerModule error: ",
@@ -76,10 +77,12 @@ test("chaque étape en échec : son libellé, dans l'ordre, une fois", async (t)
   assert.ok(errors.every((parts) => parts[1] === "exec refusé"));
   // Une étape qui échoue s'arrête à sa première instruction ; la remise au
   // texte bilingue des rappels d'adhésion (un `run`, que la base factice ne
-  // refuse pas) passe entre AdhesionInterval et RoleAdmin.
+  // refuse pas) passe entre AdhesionInterval et RoleAdmin, et le passage en
+  // WAL (un `get`, relu) ne lève pas non plus.
   const expected = errors.map(() => "exec");
   expected.splice(18, 0, "run");
+  expected.splice(2, 0, "get");
   assert.deepEqual(calls.map(([m]) => m), expected);
-  assert.equal(sha256(calls.slice(0, -1)), "dee116f780580fe316adc470a6ddfdbbfe68492609dc894c290b973f2f5cf4e9");
-  assert.equal(sha256(calls), "0ae47699f3155fb59b76941dfe9c50f43f634c7f332d30d1563384a9e76cf46c");
+  assert.equal(sha256(calls.slice(0, -1)), "3405b7064d8d5b3f4477dfd582d96cb5296d4abe56b16891920e7f974439e5c0");
+  assert.equal(sha256(calls), "e58200abe3ad98162f3cf9f252e6568c650a1bea49ae76a7d94d2ed5fb92d00e");
 });

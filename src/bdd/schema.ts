@@ -32,9 +32,20 @@ export const BUSY_TIMEOUT_PRAGMA = "PRAGMA busy_timeout = 5000";
  * ouverture, sans effet s'il est déjà posé. Sauvegardes compatibles : la copie
  * de nuit (`sqlite3 .backup`, API de sauvegarde) comme `VACUUM INTO`
  * (`Bdd.backupTo`) emportent les pages encore dans le `-wal`, et la
- * restauration efface déjà les fichiers `-wal`/`-shm` de l'ancienne base.
+ * restauration efface déjà les fichiers `-wal`/`-shm` de l'ancienne base
+ * (restauration à la main : `doc/backup-onedrive.md`, les effacer aussi).
+ * Lu en retour par `Bdd.enableWal`, qui signale un passage refusé.
  */
 export const JOURNAL_MODE_PRAGMA = "PRAGMA journal_mode = WAL";
+
+/**
+ * Taille gardée du `-wal` après un point de contrôle : zéro. Sans borne, le
+ * fichier garde sa plus grande taille atteinte, et avec elle d'anciennes
+ * images de pages effacées que `secure_delete` n'atteint pas (il n'écrase
+ * que le fichier principal). Complété par `Bdd.truncateWal` après chaque
+ * effacement RGPD.
+ */
+export const JOURNAL_SIZE_LIMIT_PRAGMA = "PRAGMA journal_size_limit = 0";
 
 /**
  * Synchronisation `NORMAL`, le réglage recommandé en WAL : la base reste
