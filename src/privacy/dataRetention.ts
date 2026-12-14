@@ -3,7 +3,7 @@
  * (la purge des messages relayés elle-même vit dans
  * `messages/manageMsgExpiration.ts` ; ce module ne fait que la rattraper).
  *
- * Huit ménages, joués au démarrage, chaque nuit par la tâche `cron`
+ * Neuf ménages, joués au démarrage, chaque nuit par la tâche `cron`
  * existante et après une restauration de la base — aucun ordonnanceur de plus :
  *
  * - **messages relayés** : la purge à 7 jours (`manageMsgExpiration`) n'était
@@ -28,7 +28,10 @@
  *   `ROLLBACK_RETENTION_DAYS` (`backup/restoreDatabase.ts`) ;
  * - **absences terminées** : les lignes `Absence` dont le dernier jour est
  *   passé ne rappellent plus rien et sont supprimées (la ligne publiée au
- *   salon « Absences » reste, le registre étant définitif).
+ *   salon « Absences » reste, le registre étant définitif) ;
+ * - **lignes orphelines** : le service d'une annonce relayée nulle part
+ *   (`Bdd.purgeRelayOrphans`), et les filtres de rang d'un salon non relayé
+ *   qui a disparu — supprimé, ou serveur quitté (`forgetStaleRankFilters`).
  */
 
 import { DiscordAPIError, type Client, type Guild } from "discord.js";
@@ -119,14 +122,24 @@ async function ownsDatabase(client: Client): Promise<boolean | null> {
  * (développement) et retiré d'un serveur où le bot de production reste
  * effacerait sinon la configuration de ce dernier : les tables sont indexées
  * par serveur, pas par application.
+ *
+ * Les filtres de rang posés sur un salon **pas encore relayé** ne portent pas
+ * de serveur : `eraseGuild` ne les voit pas. Ceux des salons que le serveur
+ * quitté avait en cache partent ici ; un salon inconnu du cache est rattrapé
+ * la nuit (`forgetStaleRankFilters`).
  * @param client Client Discord.
  * @param guildId Serveur quitté.
+ * @param channelIds Salons du serveur quitté (son cache, que `guildDelete` garde).
  * @returns `true` si le serveur a été effacé, `false` si la garde l'a empêché.
  * @throws Comme `eraseGuild`.
  */
-export async function eraseLeftGuild(client: Client, guildId: string): Promise<boolean> {
+export async function eraseLeftGuild(client: Client, guildId: string, channelIds: Iterable<string> = []): Promise<boolean> {
   if ((await ownsDatabase(client)) !== true) { return false; }
   await eraseGuild(guildId);
+  const bdd = await getBddInstance();
+  for (const channelId of channelIds) {
+    await bdd.deleteUnrelayedRankFilters(channelId);
+  }
   return true;
 }
 
@@ -273,7 +286,50 @@ async function forgetGuildDeletedChannels(client: Client, bdd: Bdd, guild: Guild
 }
 
 /**
- * Les sept ménages, dans l'ordre. Chacun signale son propre échec sans priver
+ * Retire les filtres de rang des salons **disparus** qui ne sont pas relayés :
+ * salon supprimé, ou serveur quitté (le filtre ne porte pas de serveur, que
+ * `forgetGuild` puisse atteindre). Un filtre peut précéder `/assign-channel` :
+ * celui d'un salon toujours visible reste.
+ *
+ * Mêmes gardes que `forgetDeletedChannels`. Un salon en cache est gardé sans
+ * appel ; sinon Discord est relu : « salon inconnu » (supprimé) ou « accès
+ * manquant » (serveur quitté — le cache décrit tous les salons d'un serveur
+ * rejoint) l'efface, toute autre erreur le garde pour la nuit suivante.
+ * @param client Client Discord connecté.
+ * @returns Nombre de filtres effacés, ou `null` si le ménage n'a pas été joué.
+ */
+export async function forgetStaleRankFilters(client: Client): Promise<number | null> {
+  if (!client.isReady()) { return null; }
+  if ((await ownsDatabase(client)) !== true) { return null; }
+  const bdd = await getBddInstance();
+  let removed = 0;
+  for (const channelId of await bdd.listUnrelayedRankFilterChannels()) {
+    if (client.channels.cache.has(channelId)) { continue; }
+    if (!(await channelIsUnreachable(client, channelId))) { continue; }
+    removed += await bdd.deleteUnrelayedRankFilters(channelId);
+  }
+  return removed;
+}
+
+/**
+ * Discord dit-il ce salon **supprimé ou hors de portée** du bot ?
+ * @param client Client Discord connecté.
+ * @param channelId Salon absent du cache.
+ * @returns `true` sur « salon inconnu » ou « accès manquant » seulement.
+ */
+async function channelIsUnreachable(client: Client, channelId: string): Promise<boolean> {
+  try {
+    await client.channels.fetch(channelId);
+    return false;
+  } catch (error) {
+    if (!(error instanceof DiscordAPIError)) { return false; }
+    const code = Number(error.code);
+    return code === RESTJSONErrorCodes.UnknownChannel || code === RESTJSONErrorCodes.MissingAccess;
+  }
+}
+
+/**
+ * Les ménages (voir l'en-tête du module), dans l'ordre. Chacun signale son propre échec sans priver
  * les autres de passer ; la fonction ne lève jamais.
  * @param client Client Discord connecté.
  */
@@ -302,7 +358,31 @@ let running: Promise<void> | null = null;
 let rerunRequested = false;
 
 /**
- * Une passe des sept ménages (voir `runDataRetention`).
+ * Ménage des lignes orphelines (`Bdd.purgeRelayOrphans`, puis
+ * `forgetStaleRankFilters`) ; chaque échec est signalé sans priver l'autre.
+ * @param client Client Discord connecté.
+ * @returns Le décompte pour la ligne du journal pm2.
+ */
+async function purgeOrphanRows(client: Client): Promise<string> {
+  let orphans: string = "échec";
+  try {
+    const removed = await (await getBddInstance()).purgeRelayOrphans();
+    orphans = `${removed.MessageService} service(s) d'annonce, ${removed.ChannelPartnerRank} filtre(s) de rang sans salon`;
+  } catch (error) {
+    await reportError(client, "purgeRelayOrphans", error);
+  }
+  let rankFilters: string = "échec";
+  try {
+    const removed = await forgetStaleRankFilters(client);
+    rankFilters = removed === null ? "non jouée" : String(removed);
+  } catch (error) {
+    await reportError(client, "forgetStaleRankFilters", error);
+  }
+  return `${orphans}, filtres de rang de salons disparus : ${rankFilters}`;
+}
+
+/**
+ * Une passe de tous les ménages (voir `runDataRetention`).
  * @param client Client Discord connecté.
  */
 async function runDataRetentionOnce(client: Client): Promise<void> {
@@ -354,6 +434,7 @@ async function runDataRetentionOnce(client: Client): Promise<void> {
   } catch (error) {
     await reportError(client, "retryBanNoticeWithdrawals", error);
   }
+  const orphans = await purgeOrphanRows(client);
   let absences: string = "échec";
   try {
     absences = String(await (await getBddInstance()).purgeEndedAbsences(parisDateString(new Date())));
@@ -367,6 +448,6 @@ async function runDataRetentionOnce(client: Client): Promise<void> {
   console.log(
     `[data-retention] purge des relais : ${relays}, textes libres ramenés aux choix : ${legacy}, auteurs anonymisés : ${anonymized ?? "échec"}, ` +
       `serveurs oubliés : ${forgotten}, salons retirés : ${channels}, évènements du fil purgés : ${feed}, ` +
-      `messages du journal du staff purgés : ${staffLogs}, avis d'exclusion retirés : ${banNotices}, absences terminées purgées : ${absences}, copies de restauration purgées : ${rollbacks}`,
+      `messages du journal du staff purgés : ${staffLogs}, avis d'exclusion retirés : ${banNotices}, absences terminées purgées : ${absences}, lignes orphelines purgées : ${orphans}, copies de restauration purgées : ${rollbacks}`,
   );
 }

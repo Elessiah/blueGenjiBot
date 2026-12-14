@@ -18,6 +18,7 @@ import {
   eraseLeftGuild,
   forgetDeletedChannels,
   forgetDepartedGuilds,
+  forgetStaleRankFilters,
   runDataRetention,
 } from "../../privacy/dataRetention.js";
 import { formatPlayerStats } from "../../commandsHandlers/statsPlayer.js";
@@ -36,7 +37,7 @@ function fakeClient(joinedGuildIds: string[], applicationId = "app-prod", ready 
     user: { id: `user-of-${applicationId}` },
     guilds: { cache: new Map(joinedGuildIds.map((id) => [id, { id }])) },
     users: { fetch: async () => ({ send: async (msg: string | { content: string }) => { logs.push(typeof msg === "string" ? msg : msg.content); return { id: "m1" }; } }) },
-    channels: { fetch: async () => ({ send: async (msg: string | { content: string; flags?: unknown }) => {
+    channels: { cache: new Map(), fetch: async () => ({ send: async (msg: string | { content: string; flags?: unknown }) => {
       logs.push(typeof msg === "string" ? msg : msg.content);
       if (typeof msg !== "string") channelFlags.push(msg.flags ?? null);
       return { id: "m2" };
@@ -261,6 +262,29 @@ test("guildDelete d'une autre application n'efface pas le serveur", async () => 
   assert.equal(await count("SELECT COUNT(*) AS n FROM ChannelPartner WHERE id_guild = 'g-shared'"), 0);
 });
 
+test("eraseLeftGuild_unrelayedChannelOfLeftGuild_rankFiltersErased", async () => {
+  const bdd = await getBddInstance();
+  await bdd.raw("INSERT INTO ChannelPartnerRank (id_channel, id_rank) VALUES ('c-left-unrelayed', 1), ('c-elsewhere', 1)");
+
+  const erased = await eraseLeftGuild(fakeClient(["g-stay"]), "g-left-ranks", ["c-left-unrelayed"]);
+
+  assert.equal(erased, true);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM ChannelPartnerRank WHERE id_channel = 'c-left-unrelayed'"), 0);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM ChannelPartnerRank WHERE id_channel = 'c-elsewhere'"), 1);
+  await bdd.raw("DELETE FROM ChannelPartnerRank WHERE id_channel = 'c-elsewhere'");
+});
+
+test("eraseLeftGuild_otherApplication_rankFiltersKept", async () => {
+  const bdd = await getBddInstance();
+  await bdd.raw("INSERT INTO ChannelPartnerRank (id_channel, id_rank) VALUES ('c-left-dev', 1)");
+
+  const erased = await eraseLeftGuild(fakeClient(["g-stay"], "app-dev"), "g-left-dev", ["c-left-dev"]);
+
+  assert.equal(erased, false);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM ChannelPartnerRank WHERE id_channel = 'c-left-dev'"), 1);
+  await bdd.raw("DELETE FROM ChannelPartnerRank WHERE id_channel = 'c-left-dev'");
+});
+
 test("un client pas encore prêt n'efface rien", async () => {
   assert.equal(await forgetDepartedGuilds(fakeClient([], "app-prod", false)), null);
   assert.equal(await count("SELECT COUNT(*) AS n FROM ChannelPartner WHERE id_guild = 'g-stay'"), 1);
@@ -273,13 +297,21 @@ function apiError(code: number): DiscordAPIError {
 
 /**
  * Client dont un serveur rejoint expose un cache de salons. `fetch` lève
- * « salon inconnu » pour `gone`, « accès manquant » pour `hidden`, et rend un
+ * « salon inconnu » pour `gone`, « accès manquant » pour `hidden`,
+ * « permissions manquantes » pour `forbidden`, et rend un
  * salon où `sendLog` peut écrire pour tout le reste.
  */
 function channelClient(
   guildId: string,
   cachedChannelIds: string[],
-  { gone = [] as string[], hidden = [] as string[], available = true, applicationId = "app-prod", ready = true } = {},
+  {
+    gone = [] as string[],
+    hidden = [] as string[],
+    forbidden = [] as string[],
+    available = true,
+    applicationId = "app-prod",
+    ready = true,
+  } = {},
 ): Client {
   const fetched: string[] = [];
   return {
@@ -292,10 +324,12 @@ function channelClient(
     users: { fetch: async () => ({ send: async (msg: string | { content: string }) => { logs.push(typeof msg === "string" ? msg : msg.content); return { id: "m1" }; } }) },
     channels: {
       fetched,
+      cache: new Map(cachedChannelIds.map((id) => [id, { id }])),
       fetch: async (id: string) => {
         fetched.push(id);
         if (gone.includes(id)) { throw apiError(RESTJSONErrorCodes.UnknownChannel); }
         if (hidden.includes(id)) { throw apiError(RESTJSONErrorCodes.MissingAccess); }
+        if (forbidden.includes(id)) { throw apiError(RESTJSONErrorCodes.MissingPermissions); }
         return { id, send: async (msg: string | { content: string }) => { logs.push(typeof msg === "string" ? msg : msg.content); return { id: "m2" }; } };
       },
     },
@@ -353,6 +387,96 @@ test("rien n'est retiré d'un serveur indisponible, d'un client pas prêt ou d'u
     null,
   );
   assert.equal(await partnerChannelCount("c-guarded"), 1);
+});
+
+async function addRankFilter(channelId: string): Promise<void> {
+  const bdd = await getBddInstance();
+  await bdd.raw("INSERT INTO ChannelPartnerRank (id_channel, id_rank) VALUES (?, 1)", [channelId]);
+}
+
+async function rankFilterCount(channelId: string): Promise<number> {
+  return count("SELECT COUNT(*) AS n FROM ChannelPartnerRank WHERE id_channel = ?", [channelId]);
+}
+
+test("forgetStaleRankFilters_unknownChannel_deletesItsFilters", async () => {
+  await addRankFilter("r-deleted");
+
+  const removed = await forgetStaleRankFilters(channelClient("g-rank", [], { gone: ["r-deleted"] }));
+
+  assert.equal(removed, 1);
+  assert.equal(await rankFilterCount("r-deleted"), 0);
+});
+
+test("forgetStaleRankFilters_missingAccessAfterGuildLeft_deletesItsFilters", async () => {
+  await addRankFilter("r-left-guild");
+
+  const removed = await forgetStaleRankFilters(channelClient("g-rank", [], { hidden: ["r-left-guild"] }));
+
+  assert.equal(removed, 1);
+  assert.equal(await rankFilterCount("r-left-guild"), 0);
+});
+
+test("forgetStaleRankFilters_cachedChannel_keptWithoutAskingDiscord", async () => {
+  await addRankFilter("r-cached");
+  const client = channelClient("g-rank", ["r-cached"], { gone: ["r-cached"] });
+
+  const removed = await forgetStaleRankFilters(client);
+
+  assert.equal(removed, 0);
+  assert.equal(await rankFilterCount("r-cached"), 1);
+  assert.equal((client.channels as unknown as { fetched: string[] }).fetched.includes("r-cached"), false);
+  await (await getBddInstance()).raw("DELETE FROM ChannelPartnerRank WHERE id_channel = 'r-cached'");
+});
+
+test("forgetStaleRankFilters_otherDiscordError_kept", async () => {
+  await addRankFilter("r-forbidden");
+
+  const removed = await forgetStaleRankFilters(channelClient("g-rank", [], { forbidden: ["r-forbidden"] }));
+
+  assert.equal(removed, 0);
+  assert.equal(await rankFilterCount("r-forbidden"), 1);
+  await (await getBddInstance()).raw("DELETE FROM ChannelPartnerRank WHERE id_channel = 'r-forbidden'");
+});
+
+test("forgetStaleRankFilters_channelStillExists_kept", async () => {
+  // Fil archivé : absent du cache, mais rendu par Discord.
+  await addRankFilter("r-archived-thread");
+
+  const removed = await forgetStaleRankFilters(channelClient("g-rank", []));
+
+  assert.equal(removed, 0);
+  assert.equal(await rankFilterCount("r-archived-thread"), 1);
+  await (await getBddInstance()).raw("DELETE FROM ChannelPartnerRank WHERE id_channel = 'r-archived-thread'");
+});
+
+test("forgetStaleRankFilters_relayedChannel_notTouched", async () => {
+  await addPartnerChannel("g-rank", "r-relayed");
+  await addRankFilter("r-relayed");
+  const client = channelClient("g-rank", [], { gone: ["r-relayed"] });
+
+  const removed = await forgetStaleRankFilters(client);
+
+  assert.equal(removed, 0);
+  assert.equal(await rankFilterCount("r-relayed"), 1);
+  assert.equal((client.channels as unknown as { fetched: string[] }).fetched.includes("r-relayed"), false);
+});
+
+test("forgetStaleRankFilters_clientNotReady_returnsNull", async () => {
+  await addRankFilter("r-not-ready");
+
+  const removed = await forgetStaleRankFilters(channelClient("g-rank", [], { gone: ["r-not-ready"], ready: false }));
+
+  assert.equal(removed, null);
+  assert.equal(await rankFilterCount("r-not-ready"), 1);
+});
+
+test("forgetStaleRankFilters_otherApplication_returnsNull", async () => {
+  await addRankFilter("r-other-app");
+
+  const removed = await forgetStaleRankFilters(channelClient("g-rank", [], { gone: ["r-other-app"], applicationId: "app-dev" }));
+
+  assert.equal(removed, null);
+  assert.equal(await rankFilterCount("r-other-app"), 1);
 });
 
 test("les niveaux et rôles en texte libre sont ramenés aux choix fermés, ou à « non précisé »", async () => {

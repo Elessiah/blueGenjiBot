@@ -383,7 +383,7 @@ client.on("guildDelete", async (guild) => {
     // Même chemin que le rattrapage du démarrage (`eraseGuild`). Un échec est
     // signalé ; ce qui reste sera repris au prochain démarrage ou à la nuit.
     try {
-      if (!(await eraseLeftGuild(client, guild.id))) {
+      if (!(await eraseLeftGuild(client, guild.id, guild.channels.cache.keys()))) {
         // Effacement RGPD suspendu, action requise : une alerte, qui notifie.
         await sendAlert(
           client,

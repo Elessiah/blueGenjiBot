@@ -15,16 +15,28 @@ import {status} from "../types.js";
  * @param targetedRegions Indices des régions réellement ciblées pour la diffusion.
  * @param nbPartner Nombre de salons partenaires ayant reçu le message.
  * @param service Information de service à traiter.
+ * @param serviceId Identifiant du service visé (`Service.id_service`).
  */
 async function manageServiceSuccess(client: Client,
                                     bdd: Bdd,
                                     message: Message,
                                     targetedRegions: number[],
                                     nbPartner: number,
-                                    service: string): Promise<void> {
+                                    service: string,
+                                    serviceId: number): Promise<void> {
     const ret: status = await bdd.set("OGMsg", ['id_msg', 'id_author'], [message.id, message.author.id]);
     if (!ret.success) {
         await sendLog(client, "In manageDistribution: " + ret.message);
+    } else {
+        // Le service de l'annonce, écrit **après** `OGMsg` et seulement pour
+        // une annonce relayée : la purge des relais efface `MessageService`
+        // par son message d'origine. Écrite avant le relais, comme autrefois,
+        // la ligne d'une annonce que personne n'avait reçue n'avait pas
+        // d'`OGMsg` et n'était jamais purgée (563 lignes sur 564 en production).
+        const tagged: status = await bdd.set("MessageService", ['id_msg', 'id_service'], [message.id, serviceId]);
+        if (!tagged.success) {
+            await sendLog(client, "In manageDistribution: " + tagged.message);
+        }
     }
     // Le message peut avoir été supprimé pendant la diffusion : la réaction ne
     // doit pas interrompre les tips ni le feedback utilisateur qui suivent.

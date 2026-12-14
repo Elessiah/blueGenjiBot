@@ -31,7 +31,7 @@ Then you can find here all the **TABLE** and the construction of the database.
 These two tables allow to add cooldown by author by stocking the `id_author` and the `date` of the emission.
 It allows also to edit all the duplication if the original message is edited by the user.
 
-The elements of the two tables will be dropped by a count or with a time expiration not defined yet.
+The elements of the two tables are dropped after 7 days by the nightly purge.
 
 ### ChannelPartner, Service and ChannelPartnerService
 

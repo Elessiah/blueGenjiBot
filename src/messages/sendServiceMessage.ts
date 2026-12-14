@@ -20,8 +20,10 @@ async function sendServiceMessage(client: Client,
                                   bdd: Bdd,
                                   ranks: string[]): Promise<number> {
     let nbPartner: number = 0;
+    // Filtre de rang lu une fois pour tous les salons cibles.
+    const hasRanks = await bdd.partnerRankMatcher(ranks);
     for (const target of targets) {
-        if (target.id_channel === message.channel.id || !(await bdd.partnerHasRanks(target.id_channel, ranks))) {
+        if (target.id_channel === message.channel.id || !hasRanks(target.id_channel)) {
             continue;
         }
         const channel: TextChannel | null = await client.channels.fetch(target.id_channel) as TextChannel | null;

@@ -185,12 +185,14 @@ test("salon d'origine sans région, annonce sans rang : deux avis, seuls les sal
   ]);
 });
 
-test("service sans rang (ta) : aucune remarque sur le rang, aucun salon servi", async () => {
+test("service sans rang (ta) : aucune remarque sur le rang, aucun salon servi, aucune ligne orpheline", async () => {
   await resetTables();
   const r = await run({ content: "ta eu" }, [{ name: "ta", id_service: 6 }]);
   assert.equal(r.ok, true);
   assert.deepEqual(r.trace, [NO_REGION_NOTE, NOT_DELIVERED]);
-  assert.deepEqual(await written(r.message.id), { service: ["ta"], relays: [], og: 0, feed: [] });
+  // Relayée nulle part : ni OGMsg ni MessageService (que la purge des relais,
+  // passant par OGMsg, n'aurait jamais atteint).
+  assert.deepEqual(await written(r.message.id), NOTHING_WRITTEN);
 });
 
 test("module Annonces désactivé : refusé après les avis, rien d'écrit", async () => {

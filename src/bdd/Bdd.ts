@@ -18,14 +18,19 @@ import {
     BAN_TABLE,
     BOT_OWNER_TABLE,
     BUSY_TIMEOUT_PRAGMA,
+    CHANNEL_PARTNER_GUILD_INDEX,
     CHANNEL_PARTNER_RANK_TABLE,
     CHANNEL_PARTNER_SERVICE_TABLE,
     CHANNEL_PARTNER_TABLE,
     DAILY_SNAPSHOT_TABLE,
     DPMSG_TABLE,
     DPMSG_OG_INDEX,
+    DPMSG_DATE_INDEX,
+    DPMSG_CHANNEL_DATE_INDEX,
     DROP_USER_LINK,
     FEED_EVENT_TABLE,
+    JOURNAL_MODE_PRAGMA,
+    SYNCHRONOUS_PRAGMA,
     MATCH_VOICE_CHANNEL_TABLE,
     MESSAGE_SERVICE_TABLE,
     OGMSG_TABLE,
@@ -52,7 +57,6 @@ import type {
     ChannelPartnerService,
     joinOptions,
     whereConditions,
-    ChannelPartnerRank,
     ServerInvite,
     RefereeRole,
     Absence
@@ -376,11 +380,16 @@ class Bdd {
     return [
       ["secure_delete error: ", SECURE_DELETE_PRAGMA],
       ["busy_timeout error: ", BUSY_TIMEOUT_PRAGMA],
+      ["journal_mode error: ", JOURNAL_MODE_PRAGMA],
+      ["synchronous error: ", SYNCHRONOUS_PRAGMA],
       ["OGMsg :", OGMSG_TABLE],
       ["MessageService : ", MESSAGE_SERVICE_TABLE],
       ["DPMsg : ", DPMSG_TABLE],
       ["DPMsg id_og index : ", DPMSG_OG_INDEX],
+      ["DPMsg date index : ", DPMSG_DATE_INDEX],
+      ["DPMsg channel/date index : ", DPMSG_CHANNEL_DATE_INDEX],
       ["ChannelPartner : ", () => this.createChannelPartner()],
+      ["ChannelPartner guild index : ", CHANNEL_PARTNER_GUILD_INDEX],
       ["Service&Co", () => this.createServices(), {withFullError: true}],
       ["ChannelPartnerService : ", CHANNEL_PARTNER_SERVICE_TABLE],
       ["Ban : ", () => this.createBan()],
@@ -425,6 +434,10 @@ class Bdd {
 
   /**
    * Table `ChannelPartner`, et sa colonne `region` sur une base antérieure.
+   * Borne `0..8` reprise de la production (colonne ajoutée à la main) : une
+   * base neuve a ainsi exactement le schéma de la production. Les régions
+   * réelles vont de 0 à 4 (`utils/globals.ts`) ; une base créée par l'ancien
+   * code (borne `0..5`) les accepte toutes, rien n'y est donc reconstruit.
    */
   private async createChannelPartner(): Promise<void> {
     await this.Database?.exec(CHANNEL_PARTNER_TABLE);
@@ -441,7 +454,7 @@ class Bdd {
     if (!columnExists) {
       await this.Database?.exec(`
           ALTER TABLE ChannelPartner
-            ADD COLUMN region INTEGER DEFAULT 0 CHECK (region BETWEEN 0 AND 5);
+            ADD COLUMN region INTEGER DEFAULT 0 CHECK (region BETWEEN 0 AND 8);
         `);
     }
   }
@@ -772,25 +785,30 @@ class Bdd {
   }
 
   /**
-   * Vérifie si un salon partenaire possède au moins un rang de la liste.
-   * @param channel_id Identifiant du salon partenaire.
-   * @param ranks Noms de rangs à vérifier.
-   * @returns `true` dès qu'au moins un rang demandé est lié au salon; sinon `false`.
+   * Filtre de rang d'un relais : dit, pour chaque salon cible, s'il possède au
+   * moins un des rangs de l'annonce. Une seule lecture pour tous les salons —
+   * le relais en lisait une par salon cible, soit une centaine par annonce sur
+   * un réseau de 300 salons.
+   * @param ranks Noms de rangs portés par l'annonce.
+   * @returns Le prédicat : toujours vrai sans rang demandé, toujours faux sur
+   *          une base fermée (restauration en cours), sinon vrai pour un salon
+   *          dont un filtre de rang figure parmi `ranks`.
    */
-  async partnerHasRanks(channel_id: string,
-                        ranks: Array<string>): Promise<boolean> {
+  async partnerRankMatcher(ranks: Array<string>): Promise<(channelId: string) => boolean> {
     if (ranks.length === 0) {
-        return true;
+        return () => true;
     }
     if (!this.Database) {
-        return false;
+        return () => false;
     }
     const placeholders: string = ranks.map(() => '?').join(', ');
-    const request_result: ChannelPartnerRank[] = await this.Database.all(
-      `SELECT * FROM ChannelPartnerRank JOIN Ranks ON ChannelPartnerRank.id_rank = Ranks.id_rank
-       WHERE ChannelPartnerRank.id_channel = ? AND Ranks.name IN (${placeholders})`,
-      [channel_id, ...ranks]);
-    return request_result.length > 0;
+    const rows = await this.Database.all(
+      `SELECT DISTINCT ChannelPartnerRank.id_channel AS id_channel
+       FROM ChannelPartnerRank JOIN Ranks ON ChannelPartnerRank.id_rank = Ranks.id_rank
+       WHERE Ranks.name IN (${placeholders})`,
+      ranks) as {id_channel: string}[];
+    const matching = new Set(rows.map((row) => row.id_channel));
+    return (channelId: string) => matching.has(channelId);
   }
 
   /**
@@ -991,6 +1009,66 @@ class Bdd {
     if (!absence) { return null; }
     await this.rm("Absence", {}, { query: "id = ?", values: [absence.id] });
     return absence;
+  }
+
+  /**
+   * Efface les lignes que plus rien ne rattache (ménage de nuit, au démarrage
+   * et après une restauration, voir `privacy/dataRetention.ts`) :
+   *
+   * - `MessageService` sans `OGMsg` : le service d'une annonce qui n'a été
+   *   relayée nulle part. Écrit autrefois avant le relais, il ne disparaissait
+   *   jamais, la purge des relais ne l'atteignant que par son message d'origine ;
+   * - `ChannelPartnerRank` sans salon (`id_channel` nul) : un filtre qui ne
+   *   désigne rien. Les filtres d'un salon non relayé, eux, peuvent précéder
+   *   `/assign-channel` : `forgetStaleRankFilters` ne retire que ceux dont le
+   *   salon a disparu.
+   *
+   * `NOT EXISTS` plutôt que `NOT IN` : une clé `TEXT` admet `NULL`, et un seul
+   * `NULL` dans la sous-requête rendrait `NOT IN` faux pour toutes les lignes.
+   * Idempotent : une seconde passe ne trouve plus rien.
+   * @returns Nombre de lignes effacées, par table.
+   * @throws Sans base ouverte (restauration en cours) : « zéro » se lirait
+   *   comme une passe sans rien à effacer.
+   */
+  async purgeRelayOrphans(): Promise<{ MessageService: number; ChannelPartnerRank: number }> {
+    const messageService = await this.write(
+      "DELETE FROM MessageService WHERE NOT EXISTS (SELECT 1 FROM OGMsg WHERE OGMsg.id_msg = MessageService.id_msg)",
+    );
+    const channelPartnerRank = await this.write("DELETE FROM ChannelPartnerRank WHERE id_channel IS NULL");
+    return { MessageService: messageService, ChannelPartnerRank: channelPartnerRank };
+  }
+
+  /**
+   * Salons portant des filtres de rang sans être relayés (absents de
+   * `ChannelPartner`) : filtres posés avant `/assign-channel`, ou laissés par
+   * un salon retiré avant que `deleteChannel` ne les emporte.
+   * @returns Identifiants distincts de ces salons.
+   * @throws Sans base ouverte (restauration en cours).
+   */
+  async listUnrelayedRankFilterChannels(): Promise<string[]> {
+    if (!this.Database) { throw new Error("Database is not open"); }
+    const rows = await this.Database.all(
+      `SELECT DISTINCT id_channel FROM ChannelPartnerRank
+       WHERE id_channel IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM ChannelPartner WHERE ChannelPartner.id_channel = ChannelPartnerRank.id_channel)`,
+    ) as { id_channel: string }[];
+    return rows.map((row) => row.id_channel);
+  }
+
+  /**
+   * Efface les filtres de rang d'un salon, s'il n'est toujours pas relayé :
+   * relu dans la même instruction, un `/assign-channel` passé entre la liste
+   * et l'effacement garde ses filtres.
+   * @param channelId Identifiant du salon.
+   * @returns Nombre de filtres effacés.
+   * @throws Sans base ouverte (restauration en cours).
+   */
+  async deleteUnrelayedRankFilters(channelId: string): Promise<number> {
+    return this.write(
+      `DELETE FROM ChannelPartnerRank WHERE id_channel = ?
+         AND NOT EXISTS (SELECT 1 FROM ChannelPartner WHERE ChannelPartner.id_channel = ?)`,
+      [channelId, channelId],
+    );
   }
 
   /**
