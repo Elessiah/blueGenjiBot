@@ -24,6 +24,40 @@ export const SECURE_DELETE_PRAGMA = "PRAGMA secure_delete = ON";
  */
 export const BUSY_TIMEOUT_PRAGMA = "PRAGMA busy_timeout = 5000";
 
+/**
+ * Journal en écriture anticipée (WAL). Une écriture n'a plus à réécrire le
+ * fichier principal sous verrou exclusif : un relais (une ligne par salon
+ * touché) passe de ~205 à ~27 ms sur une base de 300 salons, et une lecture
+ * ne bloque plus une écriture. Persistant dans le fichier : rejoué à chaque
+ * ouverture, sans effet s'il est déjà posé. Sauvegardes compatibles : la copie
+ * de nuit (`sqlite3 .backup`, API de sauvegarde) comme `VACUUM INTO`
+ * (`Bdd.backupTo`) emportent les pages encore dans le `-wal`, et la
+ * restauration efface déjà les fichiers `-wal`/`-shm` de l'ancienne base
+ * (restauration à la main : `doc/backup-onedrive.md`, les effacer aussi).
+ * Lu en retour par `Bdd.enableWal`, qui signale un passage refusé.
+ */
+export const JOURNAL_MODE_PRAGMA = "PRAGMA journal_mode = WAL";
+
+/**
+ * Taille gardée du `-wal` après un point de contrôle : zéro. Sans borne, le
+ * fichier garde sa plus grande taille atteinte, et avec elle d'anciennes
+ * images de pages effacées que `secure_delete` n'atteint pas (il n'écrase
+ * que le fichier principal). Complété par `Bdd.truncateWal` après
+ * l'effacement d'un serveur quitté (`eraseGuild`) et en fin de chaque passe
+ * de nuit ; les autres effacements (salon supprimé, levée d'exclusion,
+ * routes internes) attendent ce point de contrôle de nuit, ou le
+ * point de contrôle automatique qui survient avant.
+ */
+export const JOURNAL_SIZE_LIMIT_PRAGMA = "PRAGMA journal_size_limit = 0";
+
+/**
+ * Synchronisation `NORMAL`, le réglage recommandé en WAL : la base reste
+ * cohérente après une coupure de courant, seules les dernières transactions
+ * validées avant la coupure peuvent manquer (jamais à moitié écrites). Propre
+ * à la connexion : rejoué à chaque ouverture.
+ */
+export const SYNCHRONOUS_PRAGMA = "PRAGMA synchronous = NORMAL";
+
 /** Table `OGMsg` (sans effet si elle existe déjà). */
 export const OGMSG_TABLE = `CREATE TABLE IF NOT EXISTS OGMsg
            (
@@ -85,6 +119,20 @@ export const DPMSG_TABLE = `CREATE TABLE IF NOT EXISTS DPMsg
  */
 export const DPMSG_OG_INDEX = `CREATE INDEX IF NOT EXISTS idx_dpmsg_id_og ON DPMsg (id_og);`;
 
+/**
+ * Index de `DPMsg.date` : purge des relais expirés, compteurs et courbes de
+ * l'API interne (`/internal/stats`, `/kpis`, `/activity`) lisent une fenêtre
+ * de dates au lieu de parcourir toute la table.
+ */
+export const DPMSG_DATE_INDEX = `CREATE INDEX IF NOT EXISTS idx_dpmsg_date ON DPMsg (date);`;
+
+/**
+ * Index `(id_channel, date)` de `DPMsg` : relais d'un serveur sur la fenêtre
+ * et dernier relais (`/internal/servers`), avec `idx_channelpartner_guild`.
+ * Seul, il ne sert à rien : sans l'index de serveur, SQLite parcourt `DPMsg`.
+ */
+export const DPMSG_CHANNEL_DATE_INDEX = `CREATE INDEX IF NOT EXISTS idx_dpmsg_channel_date ON DPMsg (id_channel, date);`;
+
 /** Table `ChannelPartner` (sans effet si elle existe déjà). */
 export const CHANNEL_PARTNER_TABLE = `CREATE TABLE IF NOT EXISTS ChannelPartner
            (
@@ -95,6 +143,12 @@ export const CHANNEL_PARTNER_TABLE = `CREATE TABLE IF NOT EXISTS ChannelPartner
              id_guild
                TEXT
            );`;
+
+/**
+ * Index de `ChannelPartner.id_guild` : salons d'un serveur (retrait d'un
+ * serveur, `/internal/servers` avec `idx_dpmsg_channel_date`).
+ */
+export const CHANNEL_PARTNER_GUILD_INDEX = `CREATE INDEX IF NOT EXISTS idx_channelpartner_guild ON ChannelPartner (id_guild);`;
 
 /** Table `Service` (sans effet si elle existe déjà). */
 export const SERVICE_TABLE = `CREATE TABLE IF NOT EXISTS Service

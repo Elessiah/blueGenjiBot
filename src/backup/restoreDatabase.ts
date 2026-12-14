@@ -143,6 +143,26 @@ export function selectExpiredRollbacks(
 }
 
 /**
+ * Efface les journaux SQLite (`-wal`, `-shm`, `-journal`) d'une base qu'on
+ * vient de remplacer : SQLite ne vérifie pas à quel fichier un `-wal`
+ * appartient, il rejouerait les pages d'une autre base sur celle-ci.
+ * Seul un journal absent (`ENOENT`) est ignoré : un journal qui reste (droits,
+ * verrou) fait échouer l'étape, et la restauration ne se dit pas réussie.
+ * @param dbPath Chemin de la base.
+ * @throws La première erreur d'effacement autre que `ENOENT`.
+ */
+async function removeSidecars(dbPath: string): Promise<void> {
+  const results = await Promise.allSettled(
+    [`${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}-journal`].map((sidecar) => fs.promises.unlink(sidecar)),
+  );
+  for (const result of results) {
+    if (result.status === "rejected" && (result.reason as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      throw result.reason;
+    }
+  }
+}
+
+/**
  * Supprime les copies de secours périmées (voir `selectExpiredRollbacks`).
  *
  * Jouée après chaque restauration réussie (toutes les copies précédentes
@@ -217,6 +237,79 @@ export async function restoreDatabase(
 let restoreInFlight = false;
 
 /**
+ * Remet la base en état après une restauration échouée, et dit dans quel état
+ * elle est laissée.
+ *
+ * Une copie interrompue laisse une base tronquée : sans remise en état, le
+ * bot repartirait dessus. La copie de secours n'est reposée que si l'on a
+ * effectivement écrasé le fichier et qu'elle est elle-même exploitable — un
+ * `VACUUM INTO` interrompu produirait sinon une seconde base corrompue.
+ *
+ * Le fichier remplacé, un journal de l'ancienne base, ou de la base restaurée
+ * (réouverte puis écrite avant l'échec), serait rejoué sur ce qui est en place
+ * et le corromprait : s'il ne peut pas être effacé, la base n'est **pas**
+ * rouverte (verrou de restauration laissé posé) ; un redémarrage la rouvre,
+ * une fois le journal effacé à la main. Sans fichier remplacé, le journal en
+ * place est le sien et reste.
+ * @param dbPath Chemin de la base.
+ * @param rollbackPath Copie de secours écrite avant la restauration.
+ * @param mayBeDamaged `true` si le fichier a pu être (partiellement) écrasé.
+ * @returns La phrase d'état ajoutée au message d'échec.
+ */
+async function recoverAfterFailedRestore(dbPath: string, rollbackPath: string, mayBeDamaged: boolean): Promise<string> {
+  const rolledBack =
+    mayBeDamaged && (await validateSqliteFile(rollbackPath)) === null
+      ? await fs.promises.copyFile(rollbackPath, dbPath).then(() => true, () => false)
+      : false;
+  const sidecarsCleared = !mayBeDamaged || (await removeSidecars(dbPath).then(() => true, () => false));
+  forgetBanVerdict();
+  if (!sidecarsCleared) {
+    return " Un journal de l'ancienne base n'a pas pu être effacé : la base reste fermée. " +
+      "Arrête le bot, efface les fichiers -wal, -shm et -journal de la base, puis relance-le.";
+  }
+  // Le bot doit continuer de répondre.
+  await reopenBddAfterRestore().catch(() => {});
+  return rolledBack
+    ? " La base précédente a été remise en place."
+    : " Vérifie l'état de la base avant de relancer le bot.";
+}
+
+/** Attente des lecteurs d'un autre programme avant de refuser (ms). */
+export const FOREIGN_READER_WAIT_MS = 5000;
+
+/** Une autre connexion (hors bot) tient encore la base : la restauration est refusée. */
+export class ForeignConnectionError extends Error {
+  constructor() {
+    super("la base est encore lue par un autre programme");
+    this.name = "ForeignConnectionError";
+  }
+}
+
+/**
+ * Vide le journal WAL avant d'écraser la base, une fois les connexions du bot
+ * fermées. Une autre connexion (le `sqlite3 .backup` de nuit, typiquement)
+ * qui fermerait la dernière, après la copie, rejouerait sinon les pages de
+ * l'ancien journal par-dessus la base restaurée. Un journal vide ne laisse
+ * rien à rejouer ; s'il ne peut pas l'être (un lecteur le tient encore après
+ * `FOREIGN_READER_WAIT_MS`), la restauration est refusée avant toute écriture.
+ * En mode journal classique, le point de contrôle ne fait rien (`busy` 0).
+ * @param dbPath Chemin de la base, connexions du bot fermées.
+ * @param waitMs Attente des lecteurs (tests).
+ * @throws {ForeignConnectionError} Si le journal n'a pas pu être vidé.
+ */
+export async function drainWalBeforeOverwrite(dbPath: string, waitMs: number = FOREIGN_READER_WAIT_MS): Promise<void> {
+  if (!fs.existsSync(dbPath)) { return; }
+  const db = await open({ filename: dbPath, driver: sqlite3.Database });
+  try {
+    await db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(waitMs))}`);
+    const row = await db.get<{ busy: number; log: number; checkpointed: number }>("PRAGMA wal_checkpoint(TRUNCATE)");
+    if (row?.busy !== 0 || row.log > 0) { throw new ForeignConnectionError(); }
+  } finally {
+    await db.close();
+  }
+}
+
+/**
  * Corps de {@link restoreDatabase}, exécuté seul à la fois.
  * @param candidatePath Fichier de sauvegarde déjà validé et téléchargé.
  * @param dbPath Chemin de la base de production à remplacer.
@@ -257,15 +350,12 @@ async function restoreDatabaseExclusive(
     // Aucune commande ne doit rouvrir le fichier pendant qu'on l'écrase.
     setBddRestoring(true);
     await resetBddInstance();
+    await drainWalBeforeOverwrite(dbPath);
     mayBeDamaged = true;
     await fs.promises.copyFile(candidatePath, dbPath);
 
     // Les journaux de l'ancienne base décriraient des pages qui n'existent plus.
-    await Promise.all(
-      [`${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}-journal`].map((sidecar) =>
-        fs.promises.unlink(sidecar).catch(() => {}),
-      ),
-    );
+    await removeSidecars(dbPath);
     // Rouvre immédiatement, verrou encore posé (levé par la réouverture) : le
     // schéma est remis à niveau au passage sans qu'une commande ouvre une
     // seconde connexion, et une base inutilisable est détectée ici plutôt
@@ -285,29 +375,15 @@ async function restoreDatabaseExclusive(
     setBddRestoring(true);
     await resetBddInstance().catch(() => {});
 
-    // Une copie interrompue laisse une base tronquée : sans remise en état, le
-    // bot repartirait dessus. La copie de secours n'est reposée que si l'on a
-    // effectivement écrasé le fichier et qu'elle est elle-même exploitable —
-    // un `VACUUM INTO` interrompu produirait sinon une seconde base corrompue.
-    const recovered =
-      mayBeDamaged && (await validateSqliteFile(rollbackPath)) === null
-        ? await fs.promises
-            .copyFile(rollbackPath, dbPath)
-            .then(() => true)
-            .catch(() => false)
-        : false;
-    // On rouvre dans tous les cas : le bot doit continuer de répondre.
-    await reopenBddAfterRestore().catch(() => {});
-    forgetBanVerdict();
-
-    const state = recovered
-      ? " La base précédente a été remise en place."
-      : " Vérifie l'état de la base avant de relancer le bot.";
+    const state = await recoverAfterFailedRestore(dbPath, rollbackPath, mayBeDamaged);
+    const busy = error instanceof ForeignConnectionError
+      ? " La base était lue par un autre programme (sauvegarde de nuit ?) : rien n'a été écrasé, réessaie dans quelques minutes."
+      : "";
 
     return {
       success: false,
-      message: `Restauration échouée : ${(error as Error).message}.${state}`,
-      summary: `Restauration échouée.${state}`,
+      message: `Restauration échouée : ${(error as Error).message}.${busy}${state}`,
+      summary: `Restauration échouée.${busy}${state}`,
       rollbackPath: fs.existsSync(rollbackPath) ? rollbackPath : undefined,
     };
   }

@@ -15,7 +15,9 @@ const TMP_DIR = path.join(os.tmpdir(), `bgenji-bdd-methods-${randomUUID()}`);
 fs.mkdirSync(TMP_DIR, { recursive: true });
 process.env.BDD_PATH = path.join(TMP_DIR, "singleton.sqlite");
 
-import { Bdd, closeBddInstance, getBddInstance, resetBddInstance, resolveBddPath } from "../../bdd/Bdd.js";
+import { Bdd, closeBddInstance, forgetStuckDedicatedConnections, getBddInstance, resetBddInstance, resolveBddPath } from "../../bdd/Bdd.js";
+import { Database, open } from "sqlite";
+import sqlite3 from "sqlite3";
 
 /** Schéma bâti une fois ; chaque test en ouvre une copie (la rouvrir ne resème rien). */
 const TEMPLATE = path.join(TMP_DIR, "template.sqlite");
@@ -217,15 +219,315 @@ test("deleteChannel : filtres de rang illisibles, échec nommé sans toucher au 
   assert.equal(await count(bdd, "SELECT COUNT(*) AS n FROM ChannelPartner"), 1);
 });
 
-test("partnerHasRanks : aucun rang demandé vaut oui, sinon il faut un filtre correspondant", async (t) => {
+test("partnerRankMatcher : aucun rang demandé vaut oui, sinon il faut un filtre correspondant", async (t) => {
   const bdd = await freshBdd(t);
-  assert.equal(await bdd.partnerHasRanks("chan-1", []), true);
-  assert.equal(await bdd.partnerHasRanks("chan-1", ["gold"]), false);
+  assert.equal((await bdd.partnerRankMatcher([]))("chan-1"), true);
+  assert.equal((await bdd.partnerRankMatcher(["gold"]))("chan-1"), false);
   await bdd.raw("INSERT INTO ChannelPartnerRank (id_channel, id_rank) SELECT 'chan-1', id_rank FROM Ranks WHERE name = 'gold'");
-  assert.equal(await bdd.partnerHasRanks("chan-1", ["silver", "gold"]), true);
-  assert.equal(await bdd.partnerHasRanks("chan-2", ["gold"]), false);
+  const matches = await bdd.partnerRankMatcher(["silver", "gold"]);
+  assert.equal(matches("chan-1"), true);
+  assert.equal(matches("chan-2"), false);
+  assert.equal((await bdd.partnerRankMatcher(["gold"]))("chan-2"), false);
   await bdd.close();
-  assert.equal(await bdd.partnerHasRanks("chan-1", ["gold"]), false, "base fermée : non");
+  assert.equal((await bdd.partnerRankMatcher(["gold"]))("chan-1"), false, "base fermée : non");
+  assert.equal((await bdd.partnerRankMatcher([]))("chan-1"), true, "base fermée, sans rang : oui, comme avant");
+});
+
+test("purgeRelayOrphans_messageServiceWithoutOgMsg_deletesOnlyOrphans", async (t) => {
+  const bdd = await freshBdd(t);
+  await bdd.raw("INSERT INTO OGMsg (id_msg, id_author) VALUES ('m-relayed', 'a-1')");
+  await bdd.raw("INSERT INTO MessageService (id_msg, id_service) VALUES ('m-relayed', 1), ('m-never-relayed', 1)");
+
+  const removed = await bdd.purgeRelayOrphans();
+
+  assert.equal(removed, 1);
+  assert.deepEqual(await bdd.raw("SELECT id_msg FROM MessageService"), [{ id_msg: "m-relayed" }]);
+});
+
+test("purgeRelayOrphans_nullOgMsgKey_stillPurgesOrphans", async (t) => {
+  const bdd = await freshBdd(t);
+  await bdd.raw("INSERT INTO OGMsg (id_msg, id_author) VALUES (NULL, 'a-1')");
+  await bdd.raw("INSERT INTO MessageService (id_msg, id_service) VALUES ('m-never-relayed', 1)");
+
+  const removed = await bdd.purgeRelayOrphans();
+
+  assert.equal(removed, 1);
+});
+
+test("purgeRelayOrphans_secondPass_removesNothing", async (t) => {
+  const bdd = await freshBdd(t);
+  await bdd.raw("INSERT INTO MessageService (id_msg, id_service) VALUES ('m-never-relayed', 1)");
+  await bdd.purgeRelayOrphans();
+
+  const removed = await bdd.purgeRelayOrphans();
+
+  assert.equal(removed, 0);
+});
+
+test("purgeRelayOrphans_closedDatabase_throws", async () => {
+  await assert.rejects(closedBdd().purgeRelayOrphans(), /Database is not open/);
+});
+
+test("listUnrelayedRankFilterChannels_mixedFilters_returnsDistinctUnrelayedChannels", async (t) => {
+  const bdd = await freshBdd(t);
+  await bdd.setNewPartnerChannel("c-partner", "g1", "lfs", 0);
+  await bdd.raw("INSERT INTO ChannelPartnerRank (id_channel, id_rank) VALUES ('c-partner', 1), ('c-unrelayed', 1), ('c-unrelayed', 2)");
+
+  const channels = await bdd.listUnrelayedRankFilterChannels();
+
+  assert.deepEqual(channels, ["c-unrelayed"]);
+});
+
+test("listUnrelayedRankFilterChannels_insertedOutOfOrder_returnsSorted", async (t) => {
+  const bdd = await freshBdd(t);
+  await bdd.raw("INSERT INTO ChannelPartnerRank (id_channel, id_rank) VALUES ('c-3', 1), ('c-1', 1), ('c-2', 1)");
+
+  const channels = await bdd.listUnrelayedRankFilterChannels();
+
+  assert.deepEqual(channels, ["c-1", "c-2", "c-3"]);
+});
+
+test("listUnrelayedRankFilterChannels_closedDatabase_throws", async () => {
+  await assert.rejects(closedBdd().listUnrelayedRankFilterChannels(), /Database is not open/);
+});
+
+test("deleteUnrelayedRankFilters_unrelayedChannel_deletesAllItsFilters", async (t) => {
+  const bdd = await freshBdd(t);
+  await bdd.raw("INSERT INTO ChannelPartnerRank (id_channel, id_rank) VALUES ('c-gone', 1), ('c-gone', 2), ('c-other', 1)");
+
+  const removed = await bdd.deleteUnrelayedRankFilters(["c-gone"]);
+
+  assert.equal(removed, 2);
+  assert.equal(await count(bdd, "SELECT COUNT(*) AS n FROM ChannelPartnerRank WHERE id_channel = 'c-other'"), 1);
+});
+
+test("deleteUnrelayedRankFilters_channelAssignedMeanwhile_deletesNothing", async (t) => {
+  const bdd = await freshBdd(t);
+  await bdd.raw("INSERT INTO ChannelPartnerRank (id_channel, id_rank) VALUES ('c-assigned', 1)");
+  await bdd.setNewPartnerChannel("c-assigned", "g1", "lfs", 0);
+
+  const removed = await bdd.deleteUnrelayedRankFilters(["c-assigned"]);
+
+  assert.equal(removed, 0);
+  assert.equal(await count(bdd, "SELECT COUNT(*) AS n FROM ChannelPartnerRank WHERE id_channel = 'c-assigned'"), 1);
+});
+
+test("deleteUnrelayedRankFilters_severalChannels_deletesOnlyUnrelayedListed", async (t) => {
+  const bdd = await freshBdd(t);
+  await bdd.setNewPartnerChannel("c-relayed", "g1", "lfs", 0);
+  await bdd.raw("INSERT INTO ChannelPartnerRank (id_channel, id_rank) VALUES ('c-a', 1), ('c-b', 1), ('c-b', 2), ('c-relayed', 1), ('c-other', 1)");
+
+  const removed = await bdd.deleteUnrelayedRankFilters(["c-a", "c-b", "c-relayed"]);
+
+  assert.equal(removed, 3);
+  assert.deepEqual(
+    await bdd.raw("SELECT id_channel FROM ChannelPartnerRank ORDER BY id_channel"),
+    [{ id_channel: "c-other" }, { id_channel: "c-relayed" }],
+  );
+});
+
+test("deleteUnrelayedRankFilters_moreThanOneChunk_deletesEveryListedChannel", async (t) => {
+  const bdd = await freshBdd(t);
+  const channels = Array.from({ length: 501 }, (_, i) => `c-${i}`);
+  await bdd.raw(`INSERT INTO ChannelPartnerRank (id_channel, id_rank) VALUES ${channels.map(() => "(?, 1)").join(", ")}`, channels);
+
+  const removed = await bdd.deleteUnrelayedRankFilters(channels);
+
+  assert.equal(removed, 501);
+  assert.equal(await count(bdd, "SELECT COUNT(*) AS n FROM ChannelPartnerRank"), 0);
+});
+
+test("deleteUnrelayedRankFilters_emptyList_returnsZero", async (t) => {
+  const bdd = await freshBdd(t);
+  await bdd.raw("INSERT INTO ChannelPartnerRank (id_channel, id_rank) VALUES ('c-kept', 1)");
+
+  const removed = await bdd.deleteUnrelayedRankFilters([]);
+
+  assert.equal(removed, 0);
+  assert.equal(await count(bdd, "SELECT COUNT(*) AS n FROM ChannelPartnerRank"), 1);
+});
+
+test("deleteUnrelayedRankFilters_closedDatabase_throws", async () => {
+  await assert.rejects(closedBdd().deleteUnrelayedRankFilters(["c-1"]), /Database is not open/);
+});
+
+test("truncateWal_fileDatabaseAfterWrites_emptiesWalFile", async (t) => {
+  await buildTemplate();
+  const file = path.join(TMP_DIR, `${randomUUID()}.sqlite`);
+  fs.copyFileSync(TEMPLATE, file);
+  const bdd = await Bdd.create(file);
+  t.after(() => bdd.close());
+  await bdd.raw("INSERT INTO MessageService (id_msg, id_service) VALUES ('m-1', 1)");
+  await bdd.raw("DELETE FROM MessageService WHERE id_msg = 'm-1'");
+  assert.ok(fs.statSync(`${file}-wal`).size > 0, "des pages écrites dans le -wal");
+
+  const emptied = await bdd.truncateWal();
+
+  assert.equal(emptied, true);
+  assert.equal(fs.statSync(`${file}-wal`).size, 0);
+});
+
+test("truncateWal_writeLockHeldElsewhere_returnsFalseWithoutWaiting", async (t) => {
+  await buildTemplate();
+  const file = path.join(TMP_DIR, `${randomUUID()}.sqlite`);
+  fs.copyFileSync(TEMPLATE, file);
+  const bdd = await Bdd.create(file);
+  t.after(() => bdd.close());
+  const other = await open({ filename: file, driver: sqlite3.Database });
+  t.after(() => other.close());
+  await other.exec("BEGIN IMMEDIATE");
+  await other.run("INSERT INTO MessageService (id_msg, id_service) VALUES ('m-held', 1)");
+
+  const started = Date.now();
+  const emptied = await bdd.truncateWal();
+  const elapsed = Date.now() - started;
+  await other.exec("ROLLBACK");
+
+  assert.equal(emptied, false);
+  assert.ok(elapsed < 2000, `rendu sans attendre le délai de 5 s (${elapsed} ms)`);
+});
+
+test("truncateWal_lockReleasedBeforeLastAttempt_returnsTrue", async (t) => {
+  await buildTemplate();
+  const file = path.join(TMP_DIR, `${randomUUID()}.sqlite`);
+  fs.copyFileSync(TEMPLATE, file);
+  const bdd = await Bdd.create(file);
+  t.after(() => bdd.close());
+  const other = await open({ filename: file, driver: sqlite3.Database });
+  t.after(() => other.close());
+  await other.exec("BEGIN IMMEDIATE");
+  await other.run("INSERT INTO MessageService (id_msg, id_service) VALUES ('m-brief', 1)");
+  // Écriture brève d'un relais : le verrou part pendant les essais.
+  setTimeout(() => { void other.exec("COMMIT"); }, 100);
+
+  const emptied = await bdd.truncateWal({ attempts: 20, delayMs: 50 });
+
+  assert.equal(emptied, true);
+  assert.equal(fs.statSync(`${file}-wal`).size, 0);
+});
+
+/** Fait échouer les `failures` prochaines fermetures d'une connexion, sans rien fermer. */
+function failClosings(t: test.TestContext, failures: number): Set<Database> {
+  const realClose = Database.prototype.close;
+  const kept = new Set<Database>();
+  let remaining = failures;
+  t.mock.method(Database.prototype, "close", async function (this: Database) {
+    if (remaining > 0) {
+      remaining--;
+      kept.add(this);
+      throw new Error("fermeture refusée");
+    }
+    await realClose.call(this);
+  });
+  t.after(async () => {
+    // Celles que `Bdd` a fini par fermer (seconde tentative) le sont déjà.
+    for (const db of kept) { await realClose.call(db).catch(() => undefined); }
+  });
+  return kept;
+}
+
+test("truncateWal_closeFailsTwice_keepsResultAndBlocksRestore", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const errors = t.mock.method(console, "error", () => {});
+  const bdd = await getBddInstance();
+  failClosings(t, 2);
+  t.after(() => forgetStuckDedicatedConnections());
+
+  const emptied = await bdd.truncateWal();
+
+  assert.equal(emptied, true, "le résultat du point de contrôle est gardé");
+  assert.equal(errors.mock.callCount(), 2);
+  await assert.rejects(resetBddInstance(), /n'a pas pu être fermée/);
+});
+
+test("truncateWal_closeFailsOnce_retriedAndRestoreStaysAllowed", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const errors = t.mock.method(console, "error", () => {});
+  const bdd = await getBddInstance();
+  failClosings(t, 1);
+
+  const emptied = await bdd.truncateWal();
+
+  assert.equal(emptied, true);
+  assert.equal(errors.mock.callCount(), 1);
+  assert.equal(await resetBddInstance(), true);
+});
+
+test("resetBddInstance_dedicatedWorkInFlight_waitsForIt", async (t) => {
+  t.mock.method(console, "log", () => {});
+  t.mock.method(console, "warn", () => {});
+  const bdd = await getBddInstance();
+  const blocker = await open({ filename: resolveBddPath(), driver: sqlite3.Database });
+  await blocker.exec("BEGIN IMMEDIATE");
+  // Le repli de nuit attend le verrou d'écriture (busy_timeout 5 s) : il est en cours.
+  const fold = bdd.anonymizeActivityAuthors(30);
+  let foldDone = false;
+  void fold.then(() => { foldDone = true; }, () => { foldDone = true; });
+  setTimeout(() => { void blocker.exec("COMMIT").then(() => blocker.close()); }, 300);
+
+  await resetBddInstance();
+
+  assert.equal(foldDone, true);
+  await fold;
+});
+
+test("truncateWal_closedDatabase_returnsFalse", async () => {
+  assert.equal(await closedBdd().truncateWal(), false);
+});
+
+test("init_fileDatabase_walModeAndZeroJournalSizeLimit", async (t) => {
+  const bdd = await freshBdd(t);
+
+  assert.deepEqual(await bdd.raw("PRAGMA journal_mode"), [{ journal_mode: "wal" }]);
+  assert.deepEqual(await bdd.raw("PRAGMA journal_size_limit"), [{ journal_size_limit: 0 }]);
+});
+
+test("init_fileDatabaseInWal_synchronousNormal", async (t) => {
+  const bdd = await freshBdd(t);
+
+  assert.deepEqual(await bdd.raw("PRAGMA synchronous"), [{ synchronous: 1 }]);
+});
+
+test("enableWal_modeRefused_keepsDefaultSynchronousAndLogs", async (t) => {
+  const errors: string[] = [];
+  t.mock.method(console, "error", (...parts: unknown[]) => { errors.push(String(parts[0])); });
+  const execs: string[] = [];
+  const bdd = new Bdd("/tmp/refused.sqlite");
+  Object.assign(bdd, {
+    Database: {
+      get: async () => ({ journal_mode: "delete" }),
+      exec: async (sql: string) => { execs.push(sql); },
+    },
+  });
+
+  await (bdd as unknown as { enableWal(): Promise<void> }).enableWal();
+
+  assert.deepEqual(execs, []);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /journal_mode error/);
+});
+
+test("partnerRankMatcher_everyChannelAndRankSet_sameAnswerAsFormerPerChannelQuery", async (t) => {
+  const bdd = await freshBdd(t);
+  await bdd.raw(`INSERT INTO ChannelPartnerRank (id_channel, id_rank)
+    SELECT 'c-gold', id_rank FROM Ranks WHERE name = 'gold'
+    UNION ALL SELECT 'c-gold-silver', id_rank FROM Ranks WHERE name IN ('gold', 'silver')
+    UNION ALL SELECT 'c-diam', id_rank FROM Ranks WHERE name = 'diam'`);
+  const channels = ["c-gold", "c-gold-silver", "c-diam", "c-none"];
+  const rankSets = [["gold"], ["silver"], ["gold", "diam"], ["bronze"], ["gold", "gold"]];
+
+  for (const ranks of rankSets) {
+    const matches = await bdd.partnerRankMatcher(ranks);
+    for (const channel of channels) {
+      // Requête par salon d'avant `partnerRankMatcher`, gardée comme référence.
+      const former = await bdd.raw(
+        `SELECT 1 FROM ChannelPartnerRank JOIN Ranks ON ChannelPartnerRank.id_rank = Ranks.id_rank
+         WHERE ChannelPartnerRank.id_channel = ? AND Ranks.name IN (${ranks.map(() => "?").join(", ")})`,
+        [channel, ...ranks],
+      );
+      assert.equal(matches(channel), former.length > 0, `${channel} / ${ranks.join(",")}`);
+    }
+  }
 });
 
 test("dropTable : succès, puis échec nommant la table absente", async (t) => {
