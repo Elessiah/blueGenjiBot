@@ -387,6 +387,9 @@ client.on("raw", (packet) => {
     rememberDepartedGuildChannels(client, packet);
   } catch (error) {
     console.error("[guildDelete] Relevé des salons d'un serveur quitté en échec :", (error as Error).message);
+    // Sans attendre (boucle de réception) ; message seul, sans identifiant.
+    void sendLog(client, "Relevé des salons d'un serveur quitté en échec : ses filtres de rang non relayés attendront le ménage de nuit.")
+      .catch(() => {});
   }
 });
 

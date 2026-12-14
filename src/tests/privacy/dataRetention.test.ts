@@ -19,9 +19,9 @@ import {
   forgetDeletedChannels,
   forgetDepartedGuilds,
   forgetStaleRankFilters,
-  resetStaleRankCursor,
   resetStaleRankDeferrals,
   STALE_RANK_FETCH_LIMIT,
+  staleRankBatch,
   runDataRetention,
   STALE_RANK_DEFERRAL_ALERT_MS,
 } from "../../privacy/dataRetention.js";
@@ -553,38 +553,67 @@ test("forgetStaleRankFilters_relayedChannel_notTouched", async () => {
   assert.equal((client.channels as unknown as { fetched: string[] }).fetched.includes("r-relayed"), false);
 });
 
-test("forgetStaleRankFilters_moreChannelsThanLimit_boundedFetchesThenResumes", async () => {
+const DAY = 24 * 60 * 60 * 1000;
+const DAY_0 = Date.UTC(2026, 11, 14, 3);
+const DAY_1 = DAY_0 + DAY;
+
+test("forgetStaleRankFilters_moreChannelsThanLimit_boundedFetchesThenNextDay", async () => {
   await (await getBddInstance()).raw("DELETE FROM ChannelPartnerRank");
-  resetStaleRankCursor();
-  const total = STALE_RANK_FETCH_LIMIT + 30;
-  const ids = Array.from({ length: total }, (_, i) => `r-cap-${String(i).padStart(4, "0")}`);
+  const ids = Array.from({ length: STALE_RANK_FETCH_LIMIT + 30 }, (_, i) => `r-cap-${String(i).padStart(4, "0")}`);
   for (const id of ids) { await addRankFilter(id); }
   const client = channelClient("g-rank", [], { gone: ids });
 
-  const first = await forgetStaleRankFilters(client);
+  const first = await forgetStaleRankFilters(client, DAY_0);
   const fetchedFirst = (client.channels as unknown as { fetched: string[] }).fetched.length;
+  const second = await forgetStaleRankFilters(client, DAY_1);
+
   assert.equal(first, STALE_RANK_FETCH_LIMIT);
   assert.equal(fetchedFirst, STALE_RANK_FETCH_LIMIT);
-
-  const second = await forgetStaleRankFilters(client);
   assert.equal(second, 30);
   assert.equal(await count("SELECT COUNT(*) AS n FROM ChannelPartnerRank WHERE id_channel LIKE 'r-cap-%'"), 0);
-  resetStaleRankCursor();
 });
 
 test("forgetStaleRankFilters_reachableChannelsOverLimit_doNotStarveTheOthers", async () => {
   await (await getBddInstance()).raw("DELETE FROM ChannelPartnerRank");
-  resetStaleRankCursor();
   // STALE_RANK_FETCH_LIMIT salons joignables (relus chaque nuit), puis 5 supprimés derrière eux.
   const reachable = Array.from({ length: STALE_RANK_FETCH_LIMIT }, (_, i) => `r-live-${String(i).padStart(4, "0")}`);
   const gone = Array.from({ length: 5 }, (_, i) => `r-zzgone-${i}`);
   for (const id of [...reachable, ...gone]) { await addRankFilter(id); }
   const client = channelClient("g-rank", [], { gone });
 
-  assert.equal(await forgetStaleRankFilters(client), 0);
-  assert.equal(await forgetStaleRankFilters(client), 5);
+  const removedDay0 = await forgetStaleRankFilters(client, DAY_0);
+  const removedDay1 = await forgetStaleRankFilters(client, DAY_1);
+
+  assert.equal((removedDay0 ?? 0) + (removedDay1 ?? 0), 5);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM ChannelPartnerRank WHERE id_channel LIKE 'r-zzgone-%'"), 0);
   await (await getBddInstance()).raw("DELETE FROM ChannelPartnerRank WHERE id_channel LIKE 'r-live-%'");
-  resetStaleRankCursor();
+});
+
+test("staleRankBatch_candidatesAtLimit_returnsAll", () => {
+  const ids = Array.from({ length: STALE_RANK_FETCH_LIMIT }, (_, i) => `c-${String(i).padStart(4, "0")}`);
+
+  const batch = staleRankBatch(ids, DAY_0);
+
+  assert.deepEqual(batch, ids);
+});
+
+test("staleRankBatch_overLimitSameDay_sameWindowAfterRestart", () => {
+  // Deux passes du même jour (démarrage puis nuit) : aucun état en mémoire.
+  const ids = Array.from({ length: STALE_RANK_FETCH_LIMIT + 30 }, (_, i) => `c-${String(i).padStart(4, "0")}`);
+
+  const morning = staleRankBatch(ids, DAY_0);
+  const evening = staleRankBatch(ids, DAY_0 + 15 * 60 * 60 * 1000);
+
+  assert.equal(morning.length, STALE_RANK_FETCH_LIMIT);
+  assert.deepEqual(evening, morning);
+});
+
+test("staleRankBatch_overLimitConsecutiveDays_coversEveryId", () => {
+  const ids = Array.from({ length: STALE_RANK_FETCH_LIMIT + 30 }, (_, i) => `c-${String(i).padStart(4, "0")}`);
+
+  const seen = new Set([...staleRankBatch(ids, DAY_0), ...staleRankBatch(ids, DAY_1)]);
+
+  assert.equal(seen.size, ids.length);
 });
 
 test("forgetStaleRankFilters_outageWithMissingAccess_keepsFilter", async () => {

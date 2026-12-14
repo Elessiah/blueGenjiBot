@@ -42,8 +42,11 @@ export const JOURNAL_MODE_PRAGMA = "PRAGMA journal_mode = WAL";
  * Taille gardée du `-wal` après un point de contrôle : zéro. Sans borne, le
  * fichier garde sa plus grande taille atteinte, et avec elle d'anciennes
  * images de pages effacées que `secure_delete` n'atteint pas (il n'écrase
- * que le fichier principal). Complété par `Bdd.truncateWal` après chaque
- * effacement RGPD.
+ * que le fichier principal). Complété par `Bdd.truncateWal` après
+ * l'effacement d'un serveur quitté (`eraseGuild`) et en fin de chaque passe
+ * de nuit ; les autres effacements (salon supprimé, levée d'exclusion,
+ * routes internes) attendent ce point de contrôle de nuit, ou le
+ * point de contrôle automatique qui survient avant.
  */
 export const JOURNAL_SIZE_LIMIT_PRAGMA = "PRAGMA journal_size_limit = 0";
 

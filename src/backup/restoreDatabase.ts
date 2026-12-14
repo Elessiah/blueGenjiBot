@@ -274,6 +274,41 @@ async function recoverAfterFailedRestore(dbPath: string, rollbackPath: string, m
     : " Vérifie l'état de la base avant de relancer le bot.";
 }
 
+/** Attente des lecteurs d'un autre programme avant de refuser (ms). */
+export const FOREIGN_READER_WAIT_MS = 5000;
+
+/** Une autre connexion (hors bot) tient encore la base : la restauration est refusée. */
+export class ForeignConnectionError extends Error {
+  constructor() {
+    super("la base est encore lue par un autre programme");
+    this.name = "ForeignConnectionError";
+  }
+}
+
+/**
+ * Vide le journal WAL avant d'écraser la base, une fois les connexions du bot
+ * fermées. Une autre connexion (le `sqlite3 .backup` de nuit, typiquement)
+ * qui fermerait la dernière, après la copie, rejouerait sinon les pages de
+ * l'ancien journal par-dessus la base restaurée. Un journal vide ne laisse
+ * rien à rejouer ; s'il ne peut pas l'être (un lecteur le tient encore après
+ * `FOREIGN_READER_WAIT_MS`), la restauration est refusée avant toute écriture.
+ * En mode journal classique, le point de contrôle ne fait rien (`busy` 0).
+ * @param dbPath Chemin de la base, connexions du bot fermées.
+ * @param waitMs Attente des lecteurs (tests).
+ * @throws {ForeignConnectionError} Si le journal n'a pas pu être vidé.
+ */
+export async function drainWalBeforeOverwrite(dbPath: string, waitMs: number = FOREIGN_READER_WAIT_MS): Promise<void> {
+  if (!fs.existsSync(dbPath)) { return; }
+  const db = await open({ filename: dbPath, driver: sqlite3.Database });
+  try {
+    await db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(waitMs))}`);
+    const row = await db.get<{ busy: number; log: number; checkpointed: number }>("PRAGMA wal_checkpoint(TRUNCATE)");
+    if (row?.busy !== 0 || row.log > 0) { throw new ForeignConnectionError(); }
+  } finally {
+    await db.close();
+  }
+}
+
 /**
  * Corps de {@link restoreDatabase}, exécuté seul à la fois.
  * @param candidatePath Fichier de sauvegarde déjà validé et téléchargé.
@@ -315,6 +350,7 @@ async function restoreDatabaseExclusive(
     // Aucune commande ne doit rouvrir le fichier pendant qu'on l'écrase.
     setBddRestoring(true);
     await resetBddInstance();
+    await drainWalBeforeOverwrite(dbPath);
     mayBeDamaged = true;
     await fs.promises.copyFile(candidatePath, dbPath);
 
@@ -340,11 +376,14 @@ async function restoreDatabaseExclusive(
     await resetBddInstance().catch(() => {});
 
     const state = await recoverAfterFailedRestore(dbPath, rollbackPath, mayBeDamaged);
+    const busy = error instanceof ForeignConnectionError
+      ? " La base était lue par un autre programme (sauvegarde de nuit ?) : rien n'a été écrasé, réessaie dans quelques minutes."
+      : "";
 
     return {
       success: false,
-      message: `Restauration échouée : ${(error as Error).message}.${state}`,
-      summary: `Restauration échouée.${state}`,
+      message: `Restauration échouée : ${(error as Error).message}.${busy}${state}`,
+      summary: `Restauration échouée.${busy}${state}`,
       rollbackPath: fs.existsSync(rollbackPath) ? rollbackPath : undefined,
     };
   }

@@ -278,6 +278,15 @@ test("listUnrelayedRankFilterChannels_mixedFilters_returnsDistinctUnrelayedChann
   assert.deepEqual(channels, ["c-unrelayed"]);
 });
 
+test("listUnrelayedRankFilterChannels_insertedOutOfOrder_returnsSorted", async (t) => {
+  const bdd = await freshBdd(t);
+  await bdd.raw("INSERT INTO ChannelPartnerRank (id_channel, id_rank) VALUES ('c-3', 1), ('c-1', 1), ('c-2', 1)");
+
+  const channels = await bdd.listUnrelayedRankFilterChannels();
+
+  assert.deepEqual(channels, ["c-1", "c-2", "c-3"]);
+});
+
 test("listUnrelayedRankFilterChannels_closedDatabase_throws", async () => {
   await assert.rejects(closedBdd().listUnrelayedRankFilterChannels(), /Database is not open/);
 });

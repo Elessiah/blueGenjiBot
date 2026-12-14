@@ -12,7 +12,7 @@ process.env.BDD_PATH = path.join(WORK_DIR, "database.sqlite");
 const sqlite3 = (await import("sqlite3")).default;
 const { open } = await import("sqlite");
 const { getBddInstance, reopenBddAfterRestore, resetBddInstance, setBddRestoring, BDD_RESTORING_ERROR } = await import("../../bdd/Bdd.js");
-const { purgeOldRollbacks, restoreDatabase, rollbackTimestamp, selectExpiredRollbacks, validateSqliteFile } =
+const { drainWalBeforeOverwrite, ForeignConnectionError, purgeOldRollbacks, restoreDatabase, rollbackTimestamp, selectExpiredRollbacks, validateSqliteFile } =
   await import("../../backup/restoreDatabase.js");
 
 /** Crée une base SQLite jetable portant une valeur repère. */
@@ -392,4 +392,64 @@ test("restoreDatabase_afterFirstFinished_nextRestoreAccepted", async () => {
   const result = await restoreDatabase(candidate, process.env.BDD_PATH!);
 
   assert.equal(result.success, true);
+});
+
+/** Base en WAL portant des trames non reportées, et une connexion de lecture ouverte dessus. */
+async function walWithFrames(name: string): Promise<{ file: string; writer: Awaited<ReturnType<typeof open>> }> {
+  const file = path.join(WORK_DIR, name);
+  const writer = await open({ filename: file, driver: sqlite3.Database });
+  await writer.exec("PRAGMA journal_mode = WAL");
+  await writer.exec("PRAGMA wal_autocheckpoint = 0");
+  await writer.exec("CREATE TABLE Repere (valeur TEXT)");
+  await writer.run("INSERT INTO Repere (valeur) VALUES ('ancienne')");
+  return { file, writer };
+}
+
+test("drainWalBeforeOverwrite_missingFile_resolves", async () => {
+  await assert.doesNotReject(drainWalBeforeOverwrite(path.join(WORK_DIR, "absente.sqlite"), 0));
+});
+
+test("drainWalBeforeOverwrite_walWithFramesNoOtherReader_truncatesWal", async () => {
+  const { file, writer } = await walWithFrames("drain-ok.sqlite");
+  assert.ok(fs.statSync(`${file}-wal`).size > 0);
+
+  await drainWalBeforeOverwrite(file, 0);
+
+  assert.equal(fs.statSync(`${file}-wal`).size, 0);
+  await writer.close();
+});
+
+test("drainWalBeforeOverwrite_foreignReadTransactionOpen_throwsForeignConnectionError", async () => {
+  const { file, writer } = await walWithFrames("drain-busy.sqlite");
+  const reader = await open({ filename: file, driver: sqlite3.Database });
+  await reader.exec("BEGIN");
+  await reader.get("SELECT COUNT(*) AS n FROM Repere");
+
+  await assert.rejects(drainWalBeforeOverwrite(file, 50), ForeignConnectionError);
+
+  await reader.exec("COMMIT");
+  await reader.close();
+  await writer.close();
+});
+
+test("restoreDatabase_foreignReaderHoldsWal_refusedNothingOverwritten", async () => {
+  const dbPath = process.env.BDD_PATH!;
+  const bdd = await getBddInstance();
+  await bdd.raw("CREATE TABLE IF NOT EXISTS RepereEtranger (valeur TEXT)");
+  await bdd.raw("DELETE FROM RepereEtranger");
+  await bdd.raw("INSERT INTO RepereEtranger (valeur) VALUES ('avant')");
+  // Le `sqlite3 .backup` de nuit : une lecture ouverte, hors du bot.
+  const reader = await open({ filename: dbPath, driver: sqlite3.Database });
+  await reader.exec("BEGIN");
+  await reader.get("SELECT COUNT(*) AS n FROM RepereEtranger");
+  const candidate = await makeSqliteFile("etrangere");
+
+  const result = await restoreDatabase(candidate, dbPath);
+
+  await reader.exec("COMMIT");
+  await reader.close();
+  assert.equal(result.success, false);
+  assert.match(result.summary, /autre programme/);
+  const rows = await (await getBddInstance()).raw<{ valeur: string }>("SELECT valeur FROM RepereEtranger");
+  assert.deepEqual(rows.map((row) => row.valeur), ["avant"]);
 });

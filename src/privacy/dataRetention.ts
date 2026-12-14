@@ -340,13 +340,7 @@ export async function forgetStaleRankFilters(client: Client, now: number = Date.
   const unreachable: string[] = [];
   let deferred = 0;
   const candidates = (await bdd.listUnrelayedRankFilterChannels()).filter((id) => !client.channels.cache.has(id));
-  // Au plus `STALE_RANK_FETCH_LIMIT` appels Discord par passe (chaque refus
-  // 403/404 compte dans la limite de requêtes invalides) : le reste passe la
-  // nuit suivante, à partir d'où la passe précédente s'est arrêtée, pour
-  // qu'un salon joignable (relu chaque nuit) n'en affame pas d'autres.
-  const start = candidates.length === 0 ? 0 : staleRankCursor % candidates.length;
-  const batch = [...candidates.slice(start), ...candidates.slice(0, start)].slice(0, STALE_RANK_FETCH_LIMIT);
-  staleRankCursor = candidates.length > STALE_RANK_FETCH_LIMIT ? start + batch.length : 0;
+  const batch = staleRankBatch(candidates, now);
   for (const channelId of batch) {
     const state = await channelReachability(client, channelId);
     if (state === "gone" || (state === "noAccess" && !outage)) {
@@ -383,12 +377,22 @@ export const STALE_RANK_DEFERRAL_ALERT_MS = 3 * DAY_MS;
 /** Appels Discord au plus, par passe, pour relire les salons à filtres de rang non relayés. */
 export const STALE_RANK_FETCH_LIMIT = 1000;
 
-/** Où reprend la prochaine passe quand la liste dépasse `STALE_RANK_FETCH_LIMIT`. */
-let staleRankCursor = 0;
-
-/** Remet la reprise au premier salon (tests). */
-export function resetStaleRankCursor(): void {
-  staleRankCursor = 0;
+/**
+ * Fenêtre de salons relus par une passe : au plus `STALE_RANK_FETCH_LIMIT`
+ * appels Discord (chaque refus 403/404 compte dans la limite de requêtes
+ * invalides). Au-delà, la fenêtre avance d'un lot par jour (calée sur la
+ * date, pas sur un compteur en mémoire qu'un redémarrage remettrait à zéro) :
+ * les salons joignables, relus chaque fois, n'affament pas les autres, et
+ * toute la liste (triée par identifiant) est relue en
+ * `ceil(n / STALE_RANK_FETCH_LIMIT)` jours, redémarrages compris.
+ * @param candidates Salons à relire, triés.
+ * @param now Heure de la passe (ms).
+ * @returns Les salons de la passe.
+ */
+export function staleRankBatch(candidates: readonly string[], now: number): string[] {
+  if (candidates.length <= STALE_RANK_FETCH_LIMIT) { return [...candidates]; }
+  const start = (Math.floor(now / DAY_MS) * STALE_RANK_FETCH_LIMIT) % candidates.length;
+  return [...candidates.slice(start), ...candidates.slice(0, start)].slice(0, STALE_RANK_FETCH_LIMIT);
 }
 
 /** Début du report en cours (`null` : aucun salon reporté à la dernière passe). */

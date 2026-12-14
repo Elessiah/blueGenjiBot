@@ -1105,7 +1105,8 @@ class Bdd {
    * Salons portant des filtres de rang sans être relayés (absents de
    * `ChannelPartner`) : filtres posés avant `/assign-channel`, ou laissés par
    * un salon retiré avant que `deleteChannel` ne les emporte.
-   * @returns Identifiants distincts de ces salons.
+   * @returns Identifiants distincts de ces salons, triés (fenêtre stable de
+   *          `forgetStaleRankFilters`).
    * @throws Sans base ouverte (restauration en cours).
    */
   async listUnrelayedRankFilterChannels(): Promise<string[]> {
@@ -1113,7 +1114,8 @@ class Bdd {
     const rows = await this.Database.all(
       `SELECT DISTINCT id_channel FROM ChannelPartnerRank
        WHERE id_channel IS NOT NULL
-         AND NOT EXISTS (SELECT 1 FROM ChannelPartner WHERE ChannelPartner.id_channel = ChannelPartnerRank.id_channel)`,
+         AND NOT EXISTS (SELECT 1 FROM ChannelPartner WHERE ChannelPartner.id_channel = ChannelPartnerRank.id_channel)
+       ORDER BY id_channel`,
     ) as { id_channel: string }[];
     return rows.map((row) => row.id_channel);
   }
