@@ -118,6 +118,35 @@ const RANK_FILTER_DELETE_CHUNK = 500;
 const dedicatedWork = new Set<Promise<unknown>>();
 
 /**
+ * Connexions à part ouvertes et pas (encore) fermées : celles du travail en
+ * cours, plus celles dont la fermeture a échoué. Une restauration refuse
+ * d'écraser le fichier tant qu'il en reste (`resetBddInstance`).
+ */
+let openDedicatedConnections = 0;
+
+/** Oublie les connexions à part comptées comme restées ouvertes (tests). */
+function forgetStuckDedicatedConnections(): void {
+  openDedicatedConnections = dedicatedWork.size;
+}
+
+/**
+ * Un essai de `wal_checkpoint(TRUNCATE)` sans attente (voir `Bdd.truncateWal`).
+ * @param db Connexion à part, `busy_timeout = 0`.
+ * @returns `true` si le journal a été vidé entièrement.
+ * @throws Toute erreur autre qu'un verrou occupé (`SQLITE_BUSY`).
+ */
+async function checkpointTruncate(db: Database): Promise<boolean> {
+  try {
+    const row = await db.get("PRAGMA wal_checkpoint(TRUNCATE)") as { busy: number } | undefined;
+    return row?.busy === 0;
+  } catch (error) {
+    // Verrou d'écriture tenu par une autre connexion : rien à attendre ici.
+    if ((error as { code?: string }).code === "SQLITE_BUSY") { return false; }
+    throw error;
+  }
+}
+
+/**
  * Chemin absolu de la base que le bot ouvre : `BDD_PATH`, sinon le repli.
  * Partagé avec la restauration et sa purge des copies de secours, qui
  * viseraient sinon un autre fichier que la base réelle.
@@ -223,6 +252,8 @@ async function closeBddInstance(): Promise<boolean> {
  * `getBddInstance()` rendrait une instance fermée. La restauration d'une
  * sauvegarde a besoin d'en rouvrir une, d'où ce variant.
  * @returns `true` si une instance était ouverte, sinon `false`.
+ * @throws Si une connexion à part n'a pas pu être fermée (le fichier ne doit
+ *   pas être écrasé sous elle).
  */
 async function resetBddInstance(): Promise<boolean> {
   if (opening) {
@@ -239,6 +270,10 @@ async function resetBddInstance(): Promise<boolean> {
   // La connexion partagée fermée, aucun travail à part ne peut plus partir
   // (il exige une base ouverte) : ceux en cours finissent avant la copie.
   await Promise.allSettled([...dedicatedWork]);
+  if (openDedicatedConnections > 0) {
+    // Une connexion restée ouverte écrirait ses pages dans le fichier copié.
+    throw new Error("une connexion à la base n'a pas pu être fermée : redémarre le bot avant de restaurer");
+  }
   return true;
 }
 
@@ -1114,23 +1149,27 @@ class Bdd {
    * Sur une connexion à part, sans délai d'attente (`busy_timeout = 0`) : sur
    * la connexion partagée, le point attendait jusqu'à deux fois 5 s un
    * verrou tenu ailleurs (transaction de nuit, `sqlite3 .backup`), et tout
-   * le relais attendait avec lui. Occupé, il rend « partiel » sur-le-champ.
+   * le relais attendait avec lui. Occupé, il est retenté quelques fois à
+   * court intervalle (un relais qui écrit libère le verrou en quelques
+   * millisecondes), puis rend « partiel » : un lecteur long (copie de nuit)
+   * n'est pas attendu.
    * Une transaction de la connexion partagée n'est pas touchée : le point ne
    * recopie que les pages déjà validées.
+   * @param options.attempts Essais au plus (4 par défaut).
+   * @param options.delayMs Pause entre deux essais (250 ms par défaut).
    * @returns `true` si le journal a été vidé entièrement, `false` sinon (verrou
-   *   ou lecteur en cours, ou base fermée).
+   *   ou lecteur en cours à chaque essai, ou base fermée).
    */
-  async truncateWal(): Promise<boolean> {
+  async truncateWal(options: { attempts?: number; delayMs?: number } = {}): Promise<boolean> {
     if (!this.Database || this.name.startsWith(":memory:")) { return false; }
+    const attempts = Math.max(1, options.attempts ?? 4);
+    const delayMs = options.delayMs ?? 250;
     return this.withDedicatedConnection(async (db) => {
       await db.exec("PRAGMA busy_timeout = 0");
-      try {
-        const row = await db.get("PRAGMA wal_checkpoint(TRUNCATE)") as { busy: number } | undefined;
-        return row?.busy === 0;
-      } catch (error) {
-        // Verrou d'écriture tenu par une autre connexion : rien à attendre.
-        if ((error as { code?: string }).code === "SQLITE_BUSY") { return false; }
-        throw error;
+      for (let attempt = 1; ; attempt++) {
+        if (await checkpointTruncate(db)) { return true; }
+        if (attempt >= attempts) { return false; }
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
     });
   }
@@ -1425,10 +1464,19 @@ class Bdd {
   private async withDedicatedConnection<T>(work: (db: Database) => Promise<T>): Promise<T> {
     const task = (async () => {
       const db = await open({ filename: this.name, driver: sqlite3.Database });
+      openDedicatedConnections++;
       try {
         return await work(db);
       } finally {
-        await db.close();
+        // Un échec de fermeture ne remplace pas le résultat du travail (déjà
+        // validé) : il est noté, et la connexion comptée comme restée ouverte
+        // bloque toute restauration jusqu'au redémarrage.
+        try {
+          await db.close();
+          openDedicatedConnections--;
+        } catch (error) {
+          console.error("[bdd] Fermeture d'une connexion à part en échec :", (error as Error).message);
+        }
       }
     })();
     dedicatedWork.add(task);
@@ -1479,6 +1527,6 @@ class Bdd {
   }
 }
 
-export { Bdd, getBddInstance, closeBddInstance, resetBddInstance, resolveBddPath, setBddRestoring, reopenBddAfterRestore, BDD_RESTORING_ERROR };
+export { Bdd, getBddInstance, closeBddInstance, forgetStuckDedicatedConnections, resetBddInstance, resolveBddPath, setBddRestoring, reopenBddAfterRestore, BDD_RESTORING_ERROR };
 
 

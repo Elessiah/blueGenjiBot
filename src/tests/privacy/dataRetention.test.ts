@@ -21,7 +21,7 @@ import {
   forgetStaleRankFilters,
   resetStaleRankDeferrals,
   runDataRetention,
-  STALE_RANK_DEFERRAL_ALERT_PASSES,
+  STALE_RANK_DEFERRAL_ALERT_MS,
 } from "../../privacy/dataRetention.js";
 import { formatPlayerStats } from "../../commandsHandlers/statsPlayer.js";
 import { _resetServer } from "../../commandsHandlers/services/resetServer.js";
@@ -572,27 +572,76 @@ test("forgetStaleRankFilters_outageWithUnknownChannel_deletesGoneChannel", async
   assert.equal(await rankFilterCount("r-outage-gone"), 0);
 });
 
-test("forgetStaleRankFilters_threeDeferredPasses_sendsAlertOnce", async () => {
+const T0 = Date.parse("2026-12-01T03:00:00.000Z");
+const HOUR = 60 * 60 * 1000;
+
+/** Alertes de report envoyées depuis la remise à zéro de `logs`. */
+function deferralAlerts(): number {
+  return logs.filter((line) => line.includes("forgetStaleRankFilters:")).length;
+}
+
+/** Client en panne où `r-long-outage` répond « accès manquant ». */
+function outageClient(): Client {
+  return channelClient("g-rank", [], { hidden: ["r-long-outage"], available: false });
+}
+
+async function withLongOutageFilter(run: () => Promise<void>): Promise<void> {
   resetStaleRankDeferrals();
   await addRankFilter("r-long-outage");
-  const client = channelClient("g-rank", [], { hidden: ["r-long-outage"], available: false });
   logs.length = 0;
+  try {
+    await run();
+  } finally {
+    await (await getBddInstance()).raw("DELETE FROM ChannelPartnerRank WHERE id_channel = 'r-long-outage'");
+    resetStaleRankDeferrals();
+  }
+}
 
-  assert.equal(STALE_RANK_DEFERRAL_ALERT_PASSES, 3);
-  await forgetStaleRankFilters(client);
-  await forgetStaleRankFilters(client);
-  const afterTwo = logs.filter((line) => line.includes("forgetStaleRankFilters:")).length;
-  await forgetStaleRankFilters(client);
-  const afterThree = logs.filter((line) => line.includes("forgetStaleRankFilters:")).length;
-  await forgetStaleRankFilters(client);
-  const afterFour = logs.filter((line) => line.includes("forgetStaleRankFilters:")).length;
+test("forgetStaleRankFilters_deferredUnderThreeDays_noAlert", async () => {
+  await withLongOutageFilter(async () => {
+    // Démarrage, restauration et nuits : bien des passes, mais moins de trois jours.
+    for (const at of [T0, T0 + HOUR, T0 + 2 * HOUR, T0 + STALE_RANK_DEFERRAL_ALERT_MS - 1]) {
+      await forgetStaleRankFilters(outageClient(), at);
+    }
 
-  assert.equal(afterTwo, 0);
-  assert.ok(afterThree > 0, "alerte à la troisième passe reportée");
-  assert.equal(afterFour, afterThree, "une seule alerte");
-  assert.equal(await rankFilterCount("r-long-outage"), 1);
-  await (await getBddInstance()).raw("DELETE FROM ChannelPartnerRank WHERE id_channel = 'r-long-outage'");
-  resetStaleRankDeferrals();
+    assert.equal(deferralAlerts(), 0);
+    assert.equal(await rankFilterCount("r-long-outage"), 1);
+  });
+});
+
+test("forgetStaleRankFilters_deferredThreeDays_alertsOnce", async () => {
+  await withLongOutageFilter(async () => {
+    await forgetStaleRankFilters(outageClient(), T0);
+    await forgetStaleRankFilters(outageClient(), T0 + STALE_RANK_DEFERRAL_ALERT_MS);
+    await forgetStaleRankFilters(outageClient(), T0 + STALE_RANK_DEFERRAL_ALERT_MS + HOUR);
+
+    assert.equal(STALE_RANK_DEFERRAL_ALERT_MS, 3 * 24 * HOUR);
+    assert.equal(deferralAlerts(), 1);
+    assert.ok(logs.some((line) => line.includes("depuis 3 jour(s)")));
+    assert.equal(await rankFilterCount("r-long-outage"), 1);
+  });
+});
+
+test("forgetStaleRankFilters_deferredSixDays_alertsAgain", async () => {
+  await withLongOutageFilter(async () => {
+    await forgetStaleRankFilters(outageClient(), T0);
+    await forgetStaleRankFilters(outageClient(), T0 + STALE_RANK_DEFERRAL_ALERT_MS);
+    await forgetStaleRankFilters(outageClient(), T0 + 2 * STALE_RANK_DEFERRAL_ALERT_MS);
+
+    assert.equal(deferralAlerts(), 2);
+    assert.ok(logs.some((line) => line.includes("depuis 6 jour(s)")));
+  });
+});
+
+test("forgetStaleRankFilters_passWithoutDeferral_resetsClock", async () => {
+  await withLongOutageFilter(async () => {
+    await forgetStaleRankFilters(outageClient(), T0);
+    // Passe sans panne ni salon reporté : le report en cours est oublié.
+    await forgetStaleRankFilters(channelClient("g-rank", ["r-long-outage"]), T0 + HOUR);
+    await forgetStaleRankFilters(outageClient(), T0 + STALE_RANK_DEFERRAL_ALERT_MS);
+
+    assert.equal(deferralAlerts(), 0);
+  });
 });
 
 test("forgetStaleRankFilters_clientNotReady_returnsNull", async () => {

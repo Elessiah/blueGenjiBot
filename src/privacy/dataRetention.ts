@@ -321,8 +321,10 @@ async function forgetGuildDeletedChannels(client: Client, bdd: Bdd, guild: Guild
  * toujours ; « accès manquant » (serveur quitté — le cache décrit tous les
  * salons d'un serveur rejoint) l'efface aussi, sauf tant qu'un serveur rejoint
  * est indisponible (panne Discord : ses salons manquent alors au cache et
- * répondraient de même) — reporté à la passe suivante, avec une alerte après
- * `STALE_RANK_DEFERRAL_ALERT_PASSES` passes reportées de suite. Toute autre
+ * répondraient de même) — reporté à la passe suivante, avec une alerte quand
+ * le report dure depuis `STALE_RANK_DEFERRAL_ALERT_MS`, renouvelée à chaque
+ * nouvelle période tant qu'il dure (compté en durée, pas en passes : le
+ * démarrage et une restauration en jouent aussi). Toute autre
  * erreur le garde pour la nuit suivante. « Accès manquant » vaut aussi pour un salon que le bot ne
  * peut pas lire dans un serveur rejoint (fil privé dont il n'est pas membre) :
  * il ne pourrait pas y relayer, et ses filtres se reposent par
@@ -330,7 +332,7 @@ async function forgetGuildDeletedChannels(client: Client, bdd: Bdd, guild: Guild
  * @param client Client Discord connecté.
  * @returns Nombre de filtres effacés, ou `null` si le ménage n'a pas été joué.
  */
-export async function forgetStaleRankFilters(client: Client): Promise<number | null> {
+export async function forgetStaleRankFilters(client: Client, now: number = Date.now()): Promise<number | null> {
   if (!client.isReady()) { return null; }
   if ((await ownsDatabase(client)) !== true) { return null; }
   const outage = [...client.guilds.cache.values()].some((guild) => guild.available === false);
@@ -347,27 +349,40 @@ export async function forgetStaleRankFilters(client: Client): Promise<number | n
     }
   }
   const removed = await bdd.deleteUnrelayedRankFilters(unreachable);
-  staleRankDeferredPasses = deferred > 0 ? staleRankDeferredPasses + 1 : 0;
-  if (staleRankDeferredPasses === STALE_RANK_DEFERRAL_ALERT_PASSES) {
+  if (deferred === 0) {
+    resetStaleRankDeferrals();
+    return removed;
+  }
+  staleRankDeferredSince ??= now;
+  const elapsed = now - staleRankDeferredSince;
+  if (elapsed >= STALE_RANK_DEFERRAL_ALERT_MS
+    && (staleRankLastAlertAt === null || now - staleRankLastAlertAt >= STALE_RANK_DEFERRAL_ALERT_MS)) {
+    staleRankLastAlertAt = now;
     // Effacement RGPD reporté sans fin prévisible : action requise.
     await sendAlert(
       client,
-      `forgetStaleRankFilters: ${deferred} salon(s) en « accès manquant » gardé(s) ${STALE_RANK_DEFERRAL_ALERT_PASSES} passes de suite : ` +
+      `forgetStaleRankFilters: ${deferred} salon(s) en « accès manquant » gardé(s) depuis ${Math.floor(elapsed / DAY_MS)} jour(s) : ` +
         "un serveur rejoint reste indisponible chez Discord. Leurs filtres de rang partiront à la première passe sans panne.",
     );
   }
   return removed;
 }
 
-/** Passes de suite qui ont reporté un « accès manquant » au-delà desquelles une alerte part. */
-export const STALE_RANK_DEFERRAL_ALERT_PASSES = 3;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Passes de `forgetStaleRankFilters` qui ont, de suite, reporté un salon. */
-let staleRankDeferredPasses = 0;
+/** Durée d'un report d'« accès manquant » au-delà de laquelle une alerte part (et repart). */
+export const STALE_RANK_DEFERRAL_ALERT_MS = 3 * DAY_MS;
 
-/** Remet le compteur des passes reportées à zéro (tests). */
+/** Début du report en cours (`null` : aucun salon reporté à la dernière passe). */
+let staleRankDeferredSince: number | null = null;
+
+/** Heure de la dernière alerte du report en cours. */
+let staleRankLastAlertAt: number | null = null;
+
+/** Oublie le report en cours (passe sans report, tests). */
 export function resetStaleRankDeferrals(): void {
-  staleRankDeferredPasses = 0;
+  staleRankDeferredSince = null;
+  staleRankLastAlertAt = null;
 }
 
 /**

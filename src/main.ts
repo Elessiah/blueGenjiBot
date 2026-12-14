@@ -380,7 +380,15 @@ client.on("guildCreate", async (guild) => {
 });
 
 // Avant `guildDelete`, qui ne voit plus les salons du serveur quitté.
-client.on("raw", (packet) => rememberDepartedGuildChannels(client, packet));
+client.on("raw", (packet) => {
+  // Appelé dans la boucle de réception de discord.js : une exception ici
+  // empêcherait le traitement du paquet (et de `guildDelete`).
+  try {
+    rememberDepartedGuildChannels(client, packet);
+  } catch (error) {
+    console.error("[guildDelete] Relevé des salons d'un serveur quitté en échec :", (error as Error).message);
+  }
+});
 
 client.on("guildDelete", async (guild) => {
   try {

@@ -153,13 +153,13 @@ test("restoreDatabase_failureAfterSidecarsWritten_rollbackPutBackWithoutThem", a
   assert.notEqual(await readMarker(dbPath), "restauree-puis-echouee");
 });
 
-test("restoreDatabase_sidecarUnlinkFails_reportsFailure", async () => {
+test("restoreDatabase_sidecarStuckAfterRollback_keepsDatabaseClosed", async () => {
   await getBddInstance();
   const dbPath = process.env.BDD_PATH!;
   const candidate = await makeSqliteFile("journal-indelebile");
 
-  // Un ancien journal impossible à effacer (droits) : la base restaurée le
-  // rejouerait ; la restauration ne doit pas se dire réussie.
+  // Un ancien journal impossible à effacer (droits), même après la remise en
+  // place de la copie de secours : rouvrir la base le rejouerait.
   const vraiUnlink = fs.promises.unlink;
   (fs.promises as { unlink: typeof vraiUnlink }).unlink = async (target) => {
     if (String(target).endsWith("-wal")) {
@@ -175,9 +175,44 @@ test("restoreDatabase_sidecarUnlinkFails_reportsFailure", async () => {
     (fs.promises as { unlink: typeof vraiUnlink }).unlink = vraiUnlink;
   }
 
+  try {
+    assert.equal(result.success, false);
+    assert.match(result.message, /permission refusée/);
+    assert.match(result.summary, /la base reste fermée/);
+    assert.doesNotMatch(result.summary, /remise en place/);
+    await assert.rejects(getBddInstance(), (error: Error) => error.message === BDD_RESTORING_ERROR);
+  } finally {
+    // Journal effacé « à la main » : la base se rouvre pour les tests suivants.
+    await reopenBddAfterRestore();
+  }
+});
+
+test("restoreDatabase_sidecarFailsOnceThenClears_rollbackReopened", async () => {
+  await getBddInstance();
+  const dbPath = process.env.BDD_PATH!;
+  const candidate = await makeSqliteFile("journal-efface-au-second-essai");
+
+  const vraiUnlink = fs.promises.unlink;
+  let premier = true;
+  (fs.promises as { unlink: typeof vraiUnlink }).unlink = async (target) => {
+    if (premier && String(target).endsWith("-wal")) {
+      premier = false;
+      throw Object.assign(new Error("fichier occupé"), { code: "EBUSY" });
+    }
+    return vraiUnlink(target);
+  };
+
+  let result;
+  try {
+    result = await restoreDatabase(candidate, dbPath);
+  } finally {
+    (fs.promises as { unlink: typeof vraiUnlink }).unlink = vraiUnlink;
+  }
+
   assert.equal(result.success, false);
-  assert.match(result.message, /permission refusée/);
-  assert.ok((await getBddInstance()) !== undefined, "le bot doit rester utilisable");
+  assert.match(result.summary, /remise en place/);
+  assert.notEqual(await readMarker(dbPath), "journal-efface-au-second-essai");
+  assert.notEqual(await (await getBddInstance()).get("Repere", ["*"], {}), undefined);
 });
 
 const PREFIX = "database.sqlite.avant-";

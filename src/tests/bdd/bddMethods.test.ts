@@ -15,8 +15,8 @@ const TMP_DIR = path.join(os.tmpdir(), `bgenji-bdd-methods-${randomUUID()}`);
 fs.mkdirSync(TMP_DIR, { recursive: true });
 process.env.BDD_PATH = path.join(TMP_DIR, "singleton.sqlite");
 
-import { Bdd, closeBddInstance, getBddInstance, resetBddInstance, resolveBddPath } from "../../bdd/Bdd.js";
-import { open } from "sqlite";
+import { Bdd, closeBddInstance, forgetStuckDedicatedConnections, getBddInstance, resetBddInstance, resolveBddPath } from "../../bdd/Bdd.js";
+import { Database, open } from "sqlite";
 import sqlite3 from "sqlite3";
 
 /** Schéma bâti une fois ; chaque test en ouvre une copie (la rouvrir ne resème rien). */
@@ -376,6 +376,47 @@ test("truncateWal_writeLockHeldElsewhere_returnsFalseWithoutWaiting", async (t) 
 
   assert.equal(emptied, false);
   assert.ok(elapsed < 2000, `rendu sans attendre le délai de 5 s (${elapsed} ms)`);
+});
+
+test("truncateWal_lockReleasedBeforeLastAttempt_returnsTrue", async (t) => {
+  await buildTemplate();
+  const file = path.join(TMP_DIR, `${randomUUID()}.sqlite`);
+  fs.copyFileSync(TEMPLATE, file);
+  const bdd = await Bdd.create(file);
+  t.after(() => bdd.close());
+  const other = await open({ filename: file, driver: sqlite3.Database });
+  t.after(() => other.close());
+  await other.exec("BEGIN IMMEDIATE");
+  await other.run("INSERT INTO MessageService (id_msg, id_service) VALUES ('m-brief', 1)");
+  // Écriture brève d'un relais : le verrou part pendant les essais.
+  setTimeout(() => { void other.exec("COMMIT"); }, 100);
+
+  const emptied = await bdd.truncateWal({ attempts: 20, delayMs: 50 });
+
+  assert.equal(emptied, true);
+  assert.equal(fs.statSync(`${file}-wal`).size, 0);
+});
+
+test("truncateWal_closeFails_keepsResultAndBlocksRestore", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const errors = t.mock.method(console, "error", () => {});
+  const bdd = await getBddInstance();
+  const realClose = Database.prototype.close;
+  let failNext = true;
+  t.mock.method(Database.prototype, "close", async function (this: Database) {
+    await realClose.call(this);
+    if (failNext) {
+      failNext = false;
+      throw new Error("fermeture refusée");
+    }
+  });
+  t.after(() => forgetStuckDedicatedConnections());
+
+  const emptied = await bdd.truncateWal();
+
+  assert.equal(emptied, true, "le résultat du point de contrôle est gardé");
+  assert.equal(errors.mock.callCount(), 1);
+  await assert.rejects(resetBddInstance(), /n'a pas pu être fermée/);
 });
 
 test("resetBddInstance_dedicatedWorkInFlight_waitsForIt", async (t) => {

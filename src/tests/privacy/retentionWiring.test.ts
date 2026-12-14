@@ -55,9 +55,11 @@ test("guildDelete passe par eraseGuild, le chemin du rattrapage", () => {
 test("guildDelete_channelsList_capturedAtRawPacketBeforeDiscordJsEmptiesCache", () => {
   const source = read("main.ts");
 
-  const rawAt = source.indexOf('client.on("raw", (packet) => rememberDepartedGuildChannels(client, packet));');
-
+  const rawAt = source.indexOf('client.on("raw", (packet) => {');
   assert.ok(rawAt >= 0, "salons relevés au paquet GUILD_DELETE");
+  const guarded = source.slice(rawAt, source.indexOf("});", rawAt));
+  // Gardé : une exception ici empêcherait le traitement du paquet par discord.js.
+  assert.match(guarded, /try \{\s*rememberDepartedGuildChannels\(client, packet\);\s*\} catch/);
   assert.ok(rawAt < source.indexOf('client.on("guildDelete"'));
 });
 

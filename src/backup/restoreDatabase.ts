@@ -237,6 +237,44 @@ export async function restoreDatabase(
 let restoreInFlight = false;
 
 /**
+ * Remet la base en état après une restauration échouée, et dit dans quel état
+ * elle est laissée.
+ *
+ * Une copie interrompue laisse une base tronquée : sans remise en état, le
+ * bot repartirait dessus. La copie de secours n'est reposée que si l'on a
+ * effectivement écrasé le fichier et qu'elle est elle-même exploitable — un
+ * `VACUUM INTO` interrompu produirait sinon une seconde base corrompue.
+ *
+ * Le fichier remplacé, un journal de l'ancienne base, ou de la base restaurée
+ * (réouverte puis écrite avant l'échec), serait rejoué sur ce qui est en place
+ * et le corromprait : s'il ne peut pas être effacé, la base n'est **pas**
+ * rouverte (verrou de restauration laissé posé) ; un redémarrage la rouvre,
+ * une fois le journal effacé à la main. Sans fichier remplacé, le journal en
+ * place est le sien et reste.
+ * @param dbPath Chemin de la base.
+ * @param rollbackPath Copie de secours écrite avant la restauration.
+ * @param mayBeDamaged `true` si le fichier a pu être (partiellement) écrasé.
+ * @returns La phrase d'état ajoutée au message d'échec.
+ */
+async function recoverAfterFailedRestore(dbPath: string, rollbackPath: string, mayBeDamaged: boolean): Promise<string> {
+  const rolledBack =
+    mayBeDamaged && (await validateSqliteFile(rollbackPath)) === null
+      ? await fs.promises.copyFile(rollbackPath, dbPath).then(() => true, () => false)
+      : false;
+  const sidecarsCleared = !mayBeDamaged || (await removeSidecars(dbPath).then(() => true, () => false));
+  forgetBanVerdict();
+  if (!sidecarsCleared) {
+    return " Un journal de l'ancienne base n'a pas pu être effacé : la base reste fermée. " +
+      "Arrête le bot, efface les fichiers -wal, -shm et -journal de la base, puis relance-le.";
+  }
+  // Le bot doit continuer de répondre.
+  await reopenBddAfterRestore().catch(() => {});
+  return rolledBack
+    ? " La base précédente a été remise en place."
+    : " Vérifie l'état de la base avant de relancer le bot.";
+}
+
+/**
  * Corps de {@link restoreDatabase}, exécuté seul à la fois.
  * @param candidatePath Fichier de sauvegarde déjà validé et téléchargé.
  * @param dbPath Chemin de la base de production à remplacer.
@@ -301,27 +339,7 @@ async function restoreDatabaseExclusive(
     setBddRestoring(true);
     await resetBddInstance().catch(() => {});
 
-    // Une copie interrompue laisse une base tronquée : sans remise en état, le
-    // bot repartirait dessus. La copie de secours n'est reposée que si l'on a
-    // effectivement écrasé le fichier et qu'elle est elle-même exploitable —
-    // un `VACUUM INTO` interrompu produirait sinon une seconde base corrompue.
-    const recovered =
-      mayBeDamaged && (await validateSqliteFile(rollbackPath)) === null
-        ? await fs.promises
-            .copyFile(rollbackPath, dbPath)
-            // Le `-wal` de la base restaurée (réouverte puis écrite avant
-            // l'échec) serait sinon rejoué sur la copie de secours.
-            .then(() => removeSidecars(dbPath))
-            .then(() => true)
-            .catch(() => false)
-        : false;
-    // On rouvre dans tous les cas : le bot doit continuer de répondre.
-    await reopenBddAfterRestore().catch(() => {});
-    forgetBanVerdict();
-
-    const state = recovered
-      ? " La base précédente a été remise en place."
-      : " Vérifie l'état de la base avant de relancer le bot.";
+    const state = await recoverAfterFailedRestore(dbPath, rollbackPath, mayBeDamaged);
 
     return {
       success: false,
