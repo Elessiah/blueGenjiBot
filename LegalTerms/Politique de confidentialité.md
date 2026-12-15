@@ -2,7 +2,7 @@
 
 # Politique de Confidentialité — BlueGenji Bot
 
-**Dernière mise à jour** : 15 décembre 2026
+**Dernière mise à jour** : 16 décembre 2026
 
 > Copie du texte publié sur [https://bluegenji-esport.fr/privacy-policy-bot](https://bluegenji-esport.fr/privacy-policy-bot), **qui fait foi** en cas de divergence. Ne modifiez pas ce fichier à la main : il est régénéré depuis le site (`lib/shared/bot-legal-content.ts` d'AppBlueGenji).
 
@@ -91,7 +91,7 @@ Ces traitements reposent sur l'**intérêt légitime** de l'association (article
 - **Compte refusé par une commande réservée au staff** : son identifiant Discord est tenu en mémoire une minute (pour n'écrire dans les journaux du serveur qu'une ligne au plus par compte et par commande chaque minute), et perdu au redémarrage du Bot.
 - **Journaux du serveur** : selon leur rotation automatique.
 - **Annonces #live** (message de la soirée des matchs diffusés : noms d'équipe ou, en tournoi individuel, pseudo public BlueGenji des joueurs) : gardées dans le salon tant qu'il existe, même après la suppression du compte du joueur ; supprimées sur demande de l'équipe, du joueur ou du caster concerné (formulaire « Signaler un problème » du site, catégorie RGPD). Une annonce bloquée ou signalée par une règle AutoMod : son alerte reste dans le salon d'alertes de modération ; à la suppression du compte du joueur (dès la demande, le site en avertit le staff sans nommer le joueur), les modérateurs suppriment à la main les alertes qu'ils parviennent à identifier, sans garantie de toutes les retrouver ; elle n'est pas supprimée sur demande autrement.
-- **Sauvegardes** : la base du Bot est sauvegardée deux fois par semaine (dimanche et mardi soir), chiffrée, et chaque copie est supprimée définitivement au bout de 30 jours au plus. Une restauration se fait depuis ces archives, déchiffrées sur la machine du Bot : la base ne transite plus par Discord ; la copie de la base précédente qu'elle laisse à côté est supprimée à la restauration réussie suivante, au plus tard dans la nuit qui suit ses 30 jours.
+- **Sauvegardes** : la base du Bot est sauvegardée deux fois par semaine (dimanche et mardi soir), et aussi quand le titulaire du Bot lance une sauvegarde à la demande, chiffrée, et chaque copie est supprimée définitivement au bout de 30 jours au plus. Une restauration se fait depuis ces archives, déchiffrées sur la machine du Bot : la base ne transite plus par Discord ; la copie de la base précédente qu'elle laisse à côté est supprimée à la restauration réussie suivante, au plus tard dans la nuit qui suit ses 30 jours.
 
 ---
 
