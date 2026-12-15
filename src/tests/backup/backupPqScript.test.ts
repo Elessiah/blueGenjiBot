@@ -412,7 +412,9 @@ test("backupScript_pqSetup_archiveUploadedAndStatusOk", skipNoFullRun, () => {
 
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.statusJson.ok, true);
-  assert.match(result.rcloneCalls, /^copy \S+\/bluegenji-\d{4}-\d{2}-\d{2}\.tar\.age distant:BlueGenji\/backups /m);
+  // Envoi sous un nom provisoire, puis renommage côté stockage : jamais d'archive du jour tronquée.
+  assert.match(result.rcloneCalls, /^copyto \S+\/bluegenji-\d{4}-\d{2}-\d{2}\.tar\.age distant:BlueGenji\/backups\/bluegenji-\d{4}-\d{2}-\d{2}\.tar\.age\.uploading /m);
+  assert.match(result.rcloneCalls, /^moveto distant:BlueGenji\/backups\/(bluegenji-\d{4}-\d{2}-\d{2}\.tar\.age)\.uploading distant:BlueGenji\/backups\/\1 /m);
 });
 
 test("backupScript_classicRecipient_statusErrorCarriesNoHostPath", skipNoFullRun, () => {
@@ -452,7 +454,7 @@ test("backupScript_uploadsDirMissing_statusCarriesNoHostPath", skipNoFullRun, ()
 });
 
 test("backupScript_rcloneCopyFails_statusGenericLogHasDestination", skipNoFullRun, () => {
-  const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`, () => ({ RCLONE_STUB_FAIL: "copy" }));
+  const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`, () => ({ RCLONE_STUB_FAIL: "copyto" }));
 
   assert.equal(result.status, 1);
   assert.equal(result.statusJson.ok, false);
@@ -480,4 +482,51 @@ test("backupScript_uploadsSyncFails_statusGenericLogHasDestination", skipNoFullR
   assert.equal(result.status, 1);
   assert.equal(result.statusJson.error, "bases envoyées, mais images non synchronisées : synchronisation des images impossible");
   assert.match(result.stderr, /\[uploads\] destination : distant:/);
+});
+
+test("backupScript_moveFails_failedStatusGeneric", skipNoFullRun, () => {
+  const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`, () => ({ RCLONE_STUB_FAIL: "moveto" }));
+
+  assert.equal(result.status, 1);
+  assert.equal(result.statusJson.ok, false);
+  assert.equal(result.statusJson.error, "mise en place de l'archive envoyée impossible");
+});
+
+test("backupScript_runLock_takenBeforeWorkDirAndMarker", () => {
+  // Une seule exécution à la fois (cron, /backup-now) : le verrou précède tout travail.
+  const lock = SCRIPT.indexOf('exec 7<"$SCRIPT_DIR"');
+  assert.ok(lock > 0);
+  assert.ok(lock < SCRIPT.indexOf('WORK_DIR="$(mktemp -d)"'));
+  assert.ok(lock < SCRIPT.indexOf("with_running_lock add_running_line"));
+  assert.match(SCRIPT, /^BUSY_EXIT_CODE=75$/m);
+  assert.match(SCRIPT, /flock -n 7 \|\| \{ [^}]*exit "\$BUSY_EXIT_CODE"; \}/);
+});
+
+test("backupScript_busyRun_exitsWithoutStatus", skipNoFullRun, () => {
+  // Verrou déjà tenu : sortie 75, ni statut ni envoi.
+  const dir = tempDir("bluegenji-busy-");
+  try {
+    fs.mkdirSync(`${dir}/bin`);
+    writeStubs(`${dir}/bin`);
+    fs.writeFileSync(`${dir}/bin/flock`, "#!/usr/bin/env bash\nexit 1\n", { mode: 0o755 });
+    fs.writeFileSync(`${dir}/rclone.log`, "");
+    const shDir = bashPath(dir);
+    const result = spawnSync("bash", [SCRIPT_PATH], {
+      encoding: "utf8",
+      timeout: 60_000,
+      env: {
+        ...process.env,
+        PATH: `${shDir}/bin:${process.env.PATH ?? ""}`,
+        BACKUP_CONFIG: `${shDir}/absent.env`,
+        STATUS_FILE: `${shDir}/status/backup-status.json`,
+        BACKUP_LOCK_WAIT_S: "0",
+        RCLONE_STUB_LOG: `${shDir}/rclone.log`,
+      },
+    });
+    assert.equal(result.status, 75);
+    assert.equal(fs.existsSync(`${dir}/status/backup-status.json`), false);
+    assert.equal(fs.readFileSync(`${dir}/rclone.log`, "utf8"), "");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

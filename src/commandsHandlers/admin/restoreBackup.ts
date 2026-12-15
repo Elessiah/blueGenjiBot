@@ -74,6 +74,35 @@ export async function reserveRestore(
   return null;
 }
 
+/**
+ * Dernier contrôle du marqueur du cron avant d'écraser la base. Un marqueur
+ * illisible annule la restauration **sans** la dire échouée (la base n'a pas
+ * été touchée) : ni « Restauration échouée » ni ligne d'échec au journal Discord.
+ * @param interaction Interaction en cours (réponse différée).
+ * @param runningSince Lecture du marqueur, injectable pour les tests.
+ * @param statusPath Statut du script, dont le marqueur `.running` est relu.
+ * @returns `true` si la restauration doit s'arrêter (réponse déjà envoyée).
+ */
+export async function cronStartedSinceReserve(
+  interaction: ChatInputCommandInteraction,
+  runningSince: (statusPath: string) => Promise<number | null> = readRunningSince,
+  statusPath: string = backupNowPlanFromEnv().statusPath,
+): Promise<boolean> {
+  let since: number | null;
+  try {
+    since = await runningSince(statusPath);
+  } catch (error) {
+    console.error("[restore-backup] Marqueur de sauvegarde illisible :", (error as Error).message);
+    await safeReply(interaction, "❌ Restauration annulée : détail dans les journaux pm2.", true, true);
+    return true;
+  }
+  if (since !== null) {
+    await safeReply(interaction, RESTORE_DURING_CRON_REFUSAL[langOf(interaction.locale)], true, true);
+    return true;
+  }
+  return false;
+}
+
 /** Refus d'une restauration, selon ce qui la bloque. */
 const RESTORE_BLOCKED_REFUSALS: Record<RestoreBlocker, Record<Lang, string>> = {
   backup: RESTORE_DURING_BACKUP_REFUSAL,
@@ -308,9 +337,10 @@ export async function restoreBackup(
     const dbPath = await decryptDatabase(archivePath, sources.identity, tmpDir);
 
     // Le téléchargement et le déchiffrement durent : une sauvegarde du cron a pu
-    // partir depuis la première vérification. Dernier contrôle avant d'écraser la base.
-    if ((await readRunningSince(backupNowPlanFromEnv().statusPath)) !== null) {
-      await safeReply(interaction, RESTORE_DURING_CRON_REFUSAL[langOf(interaction.locale)], true, true);
+    // partir depuis la première vérification. Dernier contrôle avant d'écraser la base
+    // (une sauvegarde qui partirait après ne lit jamais une base à moitié écrite :
+    // le remplacement est atomique, `replaceFileAtomically`).
+    if (await cronStartedSinceReserve(interaction)) {
       return;
     }
     const result = await restoreDatabase(dbPath);

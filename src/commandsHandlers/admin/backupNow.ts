@@ -59,6 +59,7 @@ export function formatDuration(ms: number): string {
 export const BACKUP_NOW_TEXTS: Record<Lang, {
   refusals: Record<BackupNowRefusal, (retryInMs: number) => string>;
   started: string;
+  confirmRequired: string;
   success: (outcome: BackupNowOutcome) => string;
   failures: Record<Exclude<BackupNowOutcome["reason"], "ok">, string>;
   unexpected: string;
@@ -71,11 +72,13 @@ export const BACKUP_NOW_TEXTS: Record<Lang, {
       cooldown: (retryInMs) => `❌ Une sauvegarde a été lancée il y a moins de ${minutes(BACKUP_NOW_COOLDOWN_MS)} min (même échouée). Réessaie dans ${minutes(retryInMs)} min.`,
       "script-missing": () => "❌ Script de sauvegarde introuvable ou non exécutable sur la machine du bot (détail dans les journaux pm2).",
     },
+    confirmRequired: "❌ Sauvegarde non lancée : l'archive porte la date du jour et remplace celle d'aujourd'hui, s'il y en a une. Relance la commande avec `confirmer: true`.",
     started: `⏳ Sauvegarde lancée. Le résultat s'affiche ici (en message privé si elle dépasse 14 min ; arrêt forcé à ${minutes(BACKUP_NOW_TIMEOUT_MS)} min). L'archive porte la date du jour : celle d'aujourd'hui, s'il y en a une, est remplacée.`,
     success: (o) => `✅ Sauvegarde terminée en ${formatDuration(o.durationMs)} : ${o.parts || "base"}, ${formatArchiveSize(o.sizeBytes, "fr")}. L'archive du jour est à jour ; durée de conservation inchangée.`,
     failures: {
       timeout: `❌ Sauvegarde arrêtée : pas finie au bout de ${minutes(BACKUP_NOW_TIMEOUT_MS)} min (détail dans les journaux pm2).`,
       spawn: "❌ Le script de sauvegarde n'a pas pu être lancé (détail dans les journaux pm2).",
+      busy: "❌ Une sauvegarde planifiée a démarré juste avant : rien n'a été lancé, et le délai entre deux lancements n'est pas compté. Relance une fois qu'elle est finie.",
       "no-status": "❌ Sauvegarde sans statut : le script n'a rien écrit pour cette exécution, elle est comptée en échec (détail dans les journaux pm2).",
       failed: "❌ Sauvegarde échouée (détail dans les journaux pm2).",
     },
@@ -89,11 +92,13 @@ export const BACKUP_NOW_TEXTS: Record<Lang, {
       cooldown: (retryInMs) => `❌ A backup was started less than ${minutes(BACKUP_NOW_COOLDOWN_MS)} min ago (even a failed one). Try again in ${minutes(retryInMs)} min.`,
       "script-missing": () => "❌ Backup script missing or not executable on the bot's machine (details in the pm2 logs).",
     },
+    confirmRequired: "❌ Backup not started: the archive is named after today's date and replaces today's archive, if there is one. Run the command again with `confirmer: true`.",
     started: `⏳ Backup started. The result will show here (by private message if it takes more than 14 min; forced stop at ${minutes(BACKUP_NOW_TIMEOUT_MS)} min). The archive is named after today's date: today's archive, if there is one, is replaced.`,
     success: (o) => `✅ Backup finished in ${formatDuration(o.durationMs)}: ${o.parts || "database"}, ${formatArchiveSize(o.sizeBytes, "en")}. Today's archive is up to date; retention period unchanged.`,
     failures: {
       timeout: `❌ Backup stopped: not finished after ${minutes(BACKUP_NOW_TIMEOUT_MS)} min (details in the pm2 logs).`,
       spawn: "❌ The backup script could not be started (details in the pm2 logs).",
+      busy: "❌ A scheduled backup started just before: nothing was started, and the delay between two runs is not counted. Try again once it is done.",
       "no-status": "❌ Backup without status: the script wrote nothing for this run, it counts as a failure (details in the pm2 logs).",
       failed: "❌ Backup failed (details in the pm2 logs).",
     },
@@ -184,6 +189,11 @@ export async function answerBackupNow(
   }
   const lang = langOf(interaction.locale);
   const texts = BACKUP_NOW_TEXTS[lang];
+  // Geste qui remplace l'archive du jour : confirmé, comme `/restore-backup`.
+  if (interaction.options.getBoolean("confirmer") !== true) {
+    await safeReply(interaction, texts.confirmRequired, true);
+    return;
+  }
   const now = deps.now ?? Date.now;
   const discordLog = deps.discordLog ?? sendLog;
   const plan = deps.plan ?? backupNowPlanFromEnv();

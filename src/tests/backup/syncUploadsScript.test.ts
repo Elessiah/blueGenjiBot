@@ -490,3 +490,10 @@ test("syncUploads_failureMessages_carryNoRemoteName", () => {
     assert.match(SCRIPT, new RegExp(`echo "\\[uploads\\] destination : \\$${destination}" >&2; die "`));
   }
 });
+
+test("scripts_purge_includesUploadingLeftovers", () => {
+  // Un envoi interrompu laisse « .uploading » : purgé comme les archives, jamais gardé au-delà.
+  for (const source of [SCRIPT, BACKUP_SCRIPT]) {
+    assert.match(source, /--include "bluegenji-\*\.tar\.age" \\\n\s+--include "bluegenji-\*\.tar\.age\.uploading"/);
+  }
+});

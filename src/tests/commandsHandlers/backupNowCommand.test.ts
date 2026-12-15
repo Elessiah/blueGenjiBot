@@ -66,11 +66,12 @@ function status(overrides: Partial<BackupStatus> = {}): BackupStatus {
 }
 
 /** Interaction minimale : relève ce qui est répondu. */
-function fakeInteraction(userId: string, locale = "fr", createdTimestamp = START) {
+function fakeInteraction(userId: string, locale = "fr", createdTimestamp = START, confirm: boolean | null = true) {
   const replies: { content: string; deferred: boolean }[] = [];
   let deferred = false;
   const interaction = {
     user: { id: userId, tag: "proprio" },
+    options: { getBoolean: (name: string) => (name === "confirmer" ? confirm : null) },
     locale,
     createdTimestamp,
     client: {},
@@ -243,7 +244,7 @@ test("restoreBackup_duringBackupNow_lockTakenBeforeRestoreAndReleasedInFinally",
   assert.ok(lock < source.indexOf("fetchArchive(sources"));
   assert.match(source, /finally \{\r?\n\s+endOperation\("restore"\);/);
   // Dernier contrôle du marqueur du cron, juste avant d'écraser la base.
-  const recheck = source.indexOf("await readRunningSince(backupNowPlanFromEnv().statusPath)");
+  const recheck = source.indexOf("await cronStartedSinceReserve(interaction)");
   assert.ok(recheck > source.indexOf("decryptDatabase(archivePath"));
   assert.ok(recheck < source.indexOf("await restoreDatabase(dbPath)"));
 });
@@ -297,4 +298,32 @@ test("answerBackupNow_throwBeforeExecute_releasesLock", async () => {
   (interaction as unknown as { user: unknown }).user = { id: "1", get tag(): string { throw new Error("tag"); } };
   await assert.rejects(answerBackupNow(CLIENT, interaction, deps().value), /tag/);
   assert.equal(currentOperation(), null);
+});
+
+test("answerBackupNow_confirmFalse_refusedFrNothingLaunched", async () => {
+  const { interaction, replies, isDeferred } = fakeInteraction("1", "fr", START, false);
+  let spawned = false;
+  await answerBackupNow(CLIENT, interaction, deps({ spawnFn: () => { spawned = true; return new FakeChild() as unknown as ChildProcess; } }).value);
+  assert.equal(spawned, false);
+  assert.equal(isDeferred(), false);
+  assert.deepEqual(replies.map((r) => r.content), [BACKUP_NOW_TEXTS.fr.confirmRequired]);
+});
+
+test("answerBackupNow_confirmMissing_refusedEnNoLock", async () => {
+  const { interaction, replies } = fakeInteraction("1", "en-US", START, null);
+  await answerBackupNow(CLIENT, interaction, deps().value);
+  assert.deepEqual(replies.map((r) => r.content), [BACKUP_NOW_TEXTS.en.confirmRequired]);
+  assert.equal(currentOperation(), null);
+});
+
+test("answerBackupNow_busyOutcome_replyFrBusyText", async () => {
+  const { interaction, replies } = fakeInteraction("1");
+  await answerBackupNow(CLIENT, interaction, deps({ spawnFn: scriptExiting(75) }).value);
+  assert.equal(replies[1].content, BACKUP_NOW_TEXTS.fr.failures.busy);
+});
+
+test("BACKUP_NOW_TEXTS_confirmAndBusy_frAndEnDistinct", () => {
+  assert.notEqual(BACKUP_NOW_TEXTS.fr.confirmRequired, BACKUP_NOW_TEXTS.en.confirmRequired);
+  assert.match(BACKUP_NOW_TEXTS.en.confirmRequired, /confirmer: true/);
+  assert.match(BACKUP_NOW_TEXTS.en.failures.busy, /scheduled backup/);
 });

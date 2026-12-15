@@ -88,7 +88,7 @@ export async function logRefusalOnce(client: Client, command: string, line: stri
  */
 export function isOwnerOrPresident(userId: string): boolean {
     return isBotOwner(userId)
-        || (Boolean(process.env.PRESIDENT) && userId === process.env.PRESIDENT);
+        || (Boolean(process.env.PRESIDENT?.trim()) && userId === process.env.PRESIDENT?.trim());
 }
 
 /** Remet à zéro la limite du journal (tests seulement). */

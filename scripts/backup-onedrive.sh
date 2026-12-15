@@ -47,6 +47,33 @@ source "$SCRIPT_DIR/rclone-backend.sh"
 : "${MYSQL_DEFAULTS_FILE:=}"
 : "${DB_DATABASE:=}"
 : "${UPLOADS_DIR:=}"
+# Attente du verrou d'exécution, en secondes (voir plus bas) : le cron attend
+# qu'une sauvegarde lancée par `/backup-now` finisse ; le bot passe 0.
+: "${BACKUP_LOCK_WAIT_S:=1800}"
+[[ "$BACKUP_LOCK_WAIT_S" =~ ^[0-9]+$ ]] || BACKUP_LOCK_WAIT_S=1800
+# Code de sortie d'une exécution qui n'a pas obtenu le verrou (EX_TEMPFAIL) :
+# rien n'a été fait, aucun statut n'est écrit. `BUSY_EXIT_CODE` du bot.
+BUSY_EXIT_CODE=75
+
+# Une seule exécution à la fois, cron et `/backup-now` confondus : deux
+# exécutions simultanées enverraient la même archive du jour en même temps,
+# et l'une pourrait relire le statut de l'autre. Verrou pris sur le dossier du
+# script (le même pour le cron et le bot), sans fichier de verrou à côté, et
+# tenu jusqu'à la sortie — par les enfants aussi (`rclone`, `age`) : il ne se
+# libère qu'une fois le dernier processus de l'exécution parti. Avant le
+# dossier de travail et le marqueur : une exécution refusée ne laisse rien.
+# Sans `flock` (machine incomplète), l'exécution part quand même.
+if command -v flock >/dev/null 2>&1; then
+  exec 7<"$SCRIPT_DIR"
+  if (( BACKUP_LOCK_WAIT_S == 0 )); then
+    flock -n 7 || { echo "[backup] une autre sauvegarde est en cours : rien n'est lancé." >&2; exit "$BUSY_EXIT_CODE"; }
+  else
+    flock -w "$BACKUP_LOCK_WAIT_S" 7 \
+      || { echo "[backup] une autre sauvegarde tient le verrou depuis plus de $BACKUP_LOCK_WAIT_S s : rien n'est lancé." >&2; exit "$BUSY_EXIT_CODE"; }
+  fi
+else
+  echo "[backup] flock absent : exécutions simultanées non exclues." >&2
+fi
 
 STAMP="$(date +%Y-%m-%d)"
 WORK_DIR="$(mktemp -d)"
@@ -351,9 +378,18 @@ rm -f "$ARCHIVE"
 STATUS_SIZE="$(stat -c %s "$ARCHIVE.age")"
 
 # --- 4. Envoi vers le stockage distant ---------------------------------------
-rclone copy "$ARCHIVE.age" "$RCLONE_REMOTE:$REMOTE_DIR" \
-  --transfers 1 --retries 3 --low-level-retries 10 \
+# Envoyée sous un nom provisoire, puis renommée sur le stockage : une
+# exécution interrompue en plein envoi (délai de `/backup-now`, coupure) ne
+# laisse jamais une archive du jour tronquée à la place de la bonne — seul le
+# provisoire reste, purgé avec les archives (étape 5). Le renommage est fait
+# par le stockage (`moveto`, côté serveur), sans renvoyer l'archive.
+REMOTE_ARCHIVE="bluegenji-$STAMP.tar.age"
+rclone copyto "$ARCHIVE.age" "$RCLONE_REMOTE:$REMOTE_DIR/$REMOTE_ARCHIVE.uploading" \
+  --retries 3 --low-level-retries 10 \
   || { echo "[backup] destination : $RCLONE_REMOTE:$REMOTE_DIR" >&2; fail "envoi rclone de l'archive impossible"; }
+rclone moveto "$RCLONE_REMOTE:$REMOTE_DIR/$REMOTE_ARCHIVE.uploading" "$RCLONE_REMOTE:$REMOTE_DIR/$REMOTE_ARCHIVE" \
+  --retries 3 --low-level-retries 10 \
+  || { echo "[backup] destination : $RCLONE_REMOTE:$REMOTE_DIR" >&2; fail "mise en place de l'archive envoyée impossible"; }
 
 # --- 5. Rétention -------------------------------------------------------------
 # Un échec de purge ne doit pas invalider une sauvegarde déjà envoyée.
@@ -367,6 +403,7 @@ rclone copy "$ARCHIVE.age" "$RCLONE_REMOTE:$REMOTE_DIR" \
 mapfile -t DELETE_FLAGS < <(provider_delete_flags "$RCLONE_REMOTE")
 rclone delete "$RCLONE_REMOTE:$REMOTE_DIR" \
   --min-age "$((RETENTION_DAYS * 24 - PURGE_MARGIN_HOURS))h" --include "bluegenji-*.tar.age" \
+  --include "bluegenji-*.tar.age.uploading" \
   "${DELETE_FLAGS[@]}" \
   || echo "[backup] purge des anciennes sauvegardes incomplète." >&2
 

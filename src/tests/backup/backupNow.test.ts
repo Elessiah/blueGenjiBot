@@ -5,9 +5,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
+import type { ChatInputCommandInteraction } from "discord.js";
 
 import {
   BACKUP_NOW_COOLDOWN_MS,
+  BUSY_EXIT_CODE,
   MAX_FORWARDED_LINES,
   MAX_FORWARDED_LINE_CHARS,
   DEFAULT_STATUS_PATH,
@@ -24,7 +26,7 @@ import {
 import { currentOperation, endOperation, tryBeginOperation } from "../../backup/operationLock.js";
 import type { BackupStatus } from "../../backup/backupStatus.js";
 import { isBotOwner } from "../../check/requireOwner.js";
-import { RESTORE_DURING_CRON_REFUSAL, reserveRestore } from "../../commandsHandlers/admin/restoreBackup.js";
+import { RESTORE_DURING_CRON_REFUSAL, cronStartedSinceReserve, reserveRestore } from "../../commandsHandlers/admin/restoreBackup.js";
 
 /**
  * `/backup-now` : verrou partagé avec `/restore-backup`, quota, lancement du
@@ -240,8 +242,11 @@ test("runBackupScript_exitZero_returnsCode0AndForwardsOutputToLog", async () => 
 test("runBackupScript_timeout_sendsSigtermThenSigkill_reportsTimedOut", async () => {
   const child = new FakeChild();
   const { spawnFn } = fakeSpawn(child);
-  const run = runBackupScript(PLAN, { ...clearDeps, spawnFn, timeoutMs: 10, killGraceMs: 10 });
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  const run = runBackupScript(PLAN, { ...clearDeps, spawnFn, timeoutMs: 10, killGraceMs: 50 });
+  // Attente bornée du SIGKILL, sans délai fixe (une machine chargée retarde les minuteurs).
+  for (let waited = 0; child.signals.length < 2 && waited < 2000; waited += 5) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
   assert.deepEqual(child.signals, ["SIGTERM", "SIGKILL"]);
   child.emit("close", null);
   assert.deepEqual(await run, { code: null, timedOut: true, spawnFailed: false });
@@ -534,4 +539,134 @@ test("executeBackupNow_spawnFailure_refundsCooldown", async () => {
   const again = await beginBackupNow(PLAN, { ...clearDeps, now: () => ENDED + 1000 });
   assert.equal(again.started, true);
   endOperation("backup");
+});
+
+// --- cycle sécurité 1 ------------------------------------------------------------
+
+test("backupNowPlanFromEnv_configDefinesAbsoluteStatusFile_usesConfigValue", () => {
+  const cwd = path.resolve("/srv/bot");
+  const warnings: string[] = [];
+  const plan = backupNowPlanFromEnv({}, cwd, () => "STATUS_FILE=/srv/bg/status.json\n", (line) => warnings.push(line));
+  assert.equal(plan.statusPath, path.resolve("/srv/bg/status.json"));
+  assert.deepEqual(warnings, []);
+});
+
+test("backupNowPlanFromEnv_configAndEnvDiffer_configWinsAndWarns", () => {
+  const warnings: string[] = [];
+  const plan = backupNowPlanFromEnv({ BACKUP_STATUS_PATH: "/tmp/s.json" }, path.resolve("/srv/bot"), () => "STATUS_FILE=/srv/bg/status.json", (line) => warnings.push(line));
+  assert.equal(plan.statusPath, path.resolve("/srv/bg/status.json"));
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /diffère de BACKUP_STATUS_PATH/);
+});
+
+test("backupNowPlanFromEnv_configStatusUnresolvable_keepsEnvAndWarns", () => {
+  const warnings: string[] = [];
+  const plan = backupNowPlanFromEnv({ BACKUP_STATUS_PATH: "/tmp/s.json" }, path.resolve("/srv/bot"), () => "STATUS_FILE=$AUTRE/s.json", (line) => warnings.push(line));
+  assert.equal(plan.statusPath, "/tmp/s.json");
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /illisible/);
+});
+
+test("backupNowPlanFromEnv_configWithScriptDirPrefix_resolvesAgainstScriptsDir", () => {
+  const cwd = path.resolve("/srv/bot");
+  const plan = backupNowPlanFromEnv({}, cwd, () => "STATUS_FILE=$SCRIPT_DIR/statut.json", () => {});
+  assert.equal(plan.statusPath, path.join(cwd, "scripts", "statut.json"));
+});
+
+test("runBackupScript_spawn_passesLockWaitZero", async () => {
+  const child = new FakeChild();
+  const { spawnFn, calls } = fakeSpawn(child);
+  const run = runBackupScript(PLAN, { ...clearDeps, spawnFn });
+  child.emit("close", 0);
+  await run;
+  assert.equal(calls[0].options.env?.BACKUP_LOCK_WAIT_S, "0");
+});
+
+test("executeBackupNow_scriptExitsBusyCode_busyOutcomeAndCooldownRefunded", async () => {
+  const child = new FakeChild();
+  const { spawnFn } = fakeSpawn(child);
+  const start = await beginBackupNow(PLAN, { ...clearDeps, now: () => START });
+  assert.equal(start.started, true);
+  // Le statut relu est celui du cron qui tient le verrou : il ne passe pas pour le nôtre.
+  const pending = executeBackupNow(PLAN, START, { ...clearDeps, spawnFn, readStatus: statusSequence(null, status()), now: () => START + 1000 });
+  await new Promise((resolve) => setImmediate(resolve));
+  child.emit("close", BUSY_EXIT_CODE);
+  const outcome = await pending;
+  assert.equal(outcome.reason, "busy");
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.sizeBytes, 0);
+  const again = await beginBackupNow(PLAN, { ...clearDeps, now: () => START + 2000 });
+  assert.equal(again.started, true);
+  endOperation("backup");
+});
+
+test("runBackupScript_logErrorThrowsOnTimeout_stillSignalsAndResolves", async () => {
+  const child = new FakeChild();
+  const { spawnFn } = fakeSpawn(child);
+  const throwingLog = (): void => { throw new Error("journal indisponible"); };
+  const actual = await runBackupScript(PLAN, { ...clearDeps, spawnFn, logError: throwingLog, timeoutMs: 10, killGraceMs: 10 });
+  assert.deepEqual(actual, { code: null, timedOut: true, spawnFailed: false });
+  assert.deepEqual(child.signals, ["SIGTERM", "SIGKILL"]);
+});
+
+/** Lance puis abandonne un script qui ne se ferme jamais (PID 4242) : il reste « bloqué ». */
+async function strandScript(): Promise<void> {
+  const child = new FakeChild();
+  child.pid = 4242;
+  const { spawnFn } = fakeSpawn(child);
+  await runBackupScript(PLAN, { ...clearDeps, spawnFn, timeoutMs: 10, killGraceMs: 10 });
+}
+
+test("beginBackupNow_strandedScriptAlive_refusedRunningLockReleased", async () => {
+  await strandScript();
+  const actual = await beginBackupNow(PLAN, { ...clearDeps, now: () => START, isAlive: (pid) => pid === 4242 });
+  assert.deepEqual(actual, { started: false, refusal: "running" });
+  assert.equal(currentOperation(), null);
+});
+
+test("beginBackupNow_strandedScriptDead_startsNormally", async () => {
+  await strandScript();
+  const actual = await beginBackupNow(PLAN, { ...clearDeps, now: () => START, isAlive: () => false });
+  assert.deepEqual(actual, { started: true, startedAt: START });
+  endOperation("backup");
+});
+
+// --- restoreBackup.cronStartedSinceReserve -----------------------------------------
+
+/** Interaction différée minimale : relève les réponses. */
+function restoreInteraction(locale = "fr") {
+  const replies: string[] = [];
+  const interaction = {
+    locale,
+    editReply: async ({ content }: { content: string }) => { replies.push(content); },
+    reply: async ({ content }: { content: string }) => { replies.push(content); },
+  };
+  return { interaction: interaction as unknown as ChatInputCommandInteraction, replies };
+}
+
+test("cronStartedSinceReserve_markerLive_cronRefusalFrReturnsTrue", async () => {
+  const { interaction, replies } = restoreInteraction("fr");
+  const actual = await cronStartedSinceReserve(interaction, async () => START, PLAN.statusPath);
+  assert.equal(actual, true);
+  assert.deepEqual(replies, [RESTORE_DURING_CRON_REFUSAL.fr]);
+});
+
+test("cronStartedSinceReserve_markerLiveEnglish_cronRefusalEn", async () => {
+  const { interaction, replies } = restoreInteraction("en-US");
+  await cronStartedSinceReserve(interaction, async () => START, PLAN.statusPath);
+  assert.deepEqual(replies, [RESTORE_DURING_CRON_REFUSAL.en]);
+});
+
+test("cronStartedSinceReserve_readerThrows_cancelledReplyReturnsTrue", async () => {
+  const { interaction, replies } = restoreInteraction("fr");
+  const actual = await cronStartedSinceReserve(interaction, async () => { throw new Error("EACCES /var/lib/bluegenji"); }, PLAN.statusPath);
+  assert.equal(actual, true);
+  assert.deepEqual(replies, ["❌ Restauration annulée : détail dans les journaux pm2."]);
+});
+
+test("cronStartedSinceReserve_noMarker_returnsFalseNoReply", async () => {
+  const { interaction, replies } = restoreInteraction("fr");
+  const actual = await cronStartedSinceReserve(interaction, async () => null, PLAN.statusPath);
+  assert.equal(actual, false);
+  assert.deepEqual(replies, []);
 });

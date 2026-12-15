@@ -12,7 +12,7 @@ process.env.BDD_PATH = path.join(WORK_DIR, "database.sqlite");
 const sqlite3 = (await import("sqlite3")).default;
 const { open } = await import("sqlite");
 const { getBddInstance, reopenBddAfterRestore, resetBddInstance, setBddRestoring, BDD_RESTORING_ERROR } = await import("../../bdd/Bdd.js");
-const { drainWalBeforeOverwrite, ForeignConnectionError, purgeOldRollbacks, restoreDatabase, rollbackTimestamp, selectExpiredRollbacks, validateSqliteFile } =
+const { drainWalBeforeOverwrite, ForeignConnectionError, purgeOldRollbacks, replaceFileAtomically, restoreDatabase, rollbackTimestamp, selectExpiredRollbacks, validateSqliteFile } =
   await import("../../backup/restoreDatabase.js");
 
 /** Crée une base SQLite jetable portant une valeur repère. */
@@ -89,23 +89,23 @@ test("restoreDatabase remet la base precedente en place si la copie echoue", asy
   const dbPath = process.env.BDD_PATH!;
   const candidate = await makeSqliteFile("jamais-appliquee");
 
-  // La copie echoue apres la creation du filet de securite : c'est exactement
-  // la fenetre ou la base de production peut rester tronquee.
-  const vraieCopie = fs.promises.copyFile;
+  // Le remplacement echoue apres la creation du filet de securite, au renommage
+  // (seul instant ou la base change) : la base precedente est remise en place.
+  const vraiRename = fs.promises.rename;
   let premiere = true;
-  (fs.promises as { copyFile: typeof vraieCopie }).copyFile = async (...args) => {
+  (fs.promises as { rename: typeof vraiRename }).rename = async (...args) => {
     if (premiere) {
       premiere = false;
       throw new Error("disque plein");
     }
-    return vraieCopie(...(args as Parameters<typeof vraieCopie>));
+    return vraiRename(...(args as Parameters<typeof vraiRename>));
   };
 
   let result;
   try {
     result = await restoreDatabase(candidate, dbPath);
   } finally {
-    (fs.promises as { copyFile: typeof vraieCopie }).copyFile = vraieCopie;
+    (fs.promises as { rename: typeof vraiRename }).rename = vraiRename;
   }
 
   assert.equal(result.success, false);
@@ -127,14 +127,43 @@ test("restoreDatabase_failureAfterSidecarsWritten_rollbackPutBackWithoutThem", a
   const dbPath = process.env.BDD_PATH!;
   const candidate = await makeSqliteFile("restauree-puis-echouee");
 
-  // Échec de la copie après qu'un journal de la base remplacée a été écrit :
+  // Échec du remplacement après qu'un journal de la base remplacée a été écrit :
   // il ne doit pas survivre à la remise en place de la copie de secours.
+  const vraiRename = fs.promises.rename;
+  let premiere = true;
+  (fs.promises as { rename: typeof vraiRename }).rename = async (...args) => {
+    if (premiere) {
+      premiere = false;
+      fs.writeFileSync(`${dbPath}-journal`, "journal de la base restauree");
+      throw new Error("disque plein");
+    }
+    return vraiRename(...(args as Parameters<typeof vraiRename>));
+  };
+
+  let result;
+  try {
+    result = await restoreDatabase(candidate, dbPath);
+  } finally {
+    (fs.promises as { rename: typeof vraiRename }).rename = vraiRename;
+  }
+
+  assert.equal(result.success, false);
+  assert.match(result.message, /remise en place/);
+  assert.equal(fs.existsSync(`${dbPath}-journal`), false);
+  assert.notEqual(await readMarker(dbPath), "restauree-puis-echouee");
+});
+
+test("restoreDatabase_copyToTemporaryFails_databaseUntouchedAndNoTemporaryLeft", async () => {
+  await getBddInstance();
+  const dbPath = process.env.BDD_PATH!;
+  const before = await readMarker(dbPath);
+  const candidate = await makeSqliteFile("jamais-copiee");
+  // La copie vers le temporaire echoue : la base en place n'est jamais ouverte en ecriture.
   const vraieCopie = fs.promises.copyFile;
   let premiere = true;
   (fs.promises as { copyFile: typeof vraieCopie }).copyFile = async (...args) => {
     if (premiere) {
       premiere = false;
-      fs.writeFileSync(`${dbPath}-journal`, "journal de la base restauree");
       throw new Error("disque plein");
     }
     return vraieCopie(...(args as Parameters<typeof vraieCopie>));
@@ -148,9 +177,32 @@ test("restoreDatabase_failureAfterSidecarsWritten_rollbackPutBackWithoutThem", a
   }
 
   assert.equal(result.success, false);
-  assert.match(result.message, /remise en place/);
-  assert.equal(fs.existsSync(`${dbPath}-journal`), false);
-  assert.notEqual(await readMarker(dbPath), "restauree-puis-echouee");
+  assert.match(result.summary, /n'a pas été modifiée/);
+  assert.equal(await readMarker(dbPath), before);
+  const leftovers = fs.readdirSync(path.dirname(dbPath)).filter((name) => name.includes(".restauration-"));
+  assert.deepEqual(leftovers, []);
+});
+
+test("replaceFileAtomically_readerDuringReplace_seesOldOrNewFileWhole", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bg-atomic-"));
+  try {
+    const dest = path.join(dir, "base.sqlite");
+    const src = path.join(dir, "nouvelle.sqlite");
+    fs.writeFileSync(dest, "ancienne");
+    fs.writeFileSync(src, "nouvelle");
+    fs.chmodSync(dest, 0o640);
+    let seenBeforeRename: string | null = null;
+    await replaceFileAtomically(src, dest, () => {
+      // Juste avant le renommage, un lecteur voit encore l'ancienne base entière.
+      seenBeforeRename = fs.readFileSync(dest, "utf8");
+    });
+    assert.equal(seenBeforeRename, "ancienne");
+    assert.equal(fs.readFileSync(dest, "utf8"), "nouvelle");
+    if (process.platform !== "win32") { assert.equal(fs.statSync(dest).mode & 0o777, 0o640); }
+    assert.deepEqual(fs.readdirSync(dir).sort(), ["base.sqlite", "nouvelle.sqlite"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("restoreDatabase_sidecarStuckAfterRollback_keepsDatabaseClosed", async () => {

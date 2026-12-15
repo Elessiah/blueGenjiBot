@@ -9,12 +9,16 @@
  *   configuration est celle que relit `/backup-check`
  *   (`BACKUP_ONEDRIVE_ENV`, `BACKUP_CONFIG`, sinon `scripts/backup-onedrive.env`),
  *   transmise au script par `BACKUP_CONFIG`.
- * - Statut : `BACKUP_STATUS_PATH` (défaut du script), transmis au script par
- *   `STATUS_FILE` (sa configuration peut le redéfinir), relu seulement s'il est
+ * - Statut : celui que le script écrira réellement — `STATUS_FILE` de sa
+ *   configuration s'il y figure (le script la lit après son environnement, elle
+ *   l'emporte), sinon `BACKUP_STATUS_PATH`, sinon le défaut du script —, transmis
+ *   au script par `STATUS_FILE`, relu seulement s'il est
  *   **postérieur au lancement** et différent du statut relu avant le départ : le
  *   statut d'une exécution précédente ne passe jamais pour celui-ci.
  * - Exclusion : verrou en mémoire partagé avec `/restore-backup`
- *   (`operationLock.ts`), marqueur du script pour une sauvegarde du cron.
+ *   (`operationLock.ts`), marqueur du script pour une sauvegarde du cron, et
+ *   verrou d'exécution du script lui-même (`flock`, sans attente pour le bot :
+ *   code {@link BUSY_EXIT_CODE} si une sauvegarde du cron vient de le prendre).
  * - Quota : un lancement toutes les {@link BACKUP_NOW_COOLDOWN_MS}, en mémoire.
  * - Délai : au-delà de {@link BACKUP_NOW_TIMEOUT_MS}, le groupe de processus du
  *   script reçoit `SIGTERM` (son `trap EXIT` retire sa ligne du marqueur), puis
@@ -33,8 +37,8 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import { commandEnv } from "./archiveSource.js";
-import type { SpawnFn } from "./backupCheck.js";
-import { readBackupStatus, readRunningSince, type BackupStatus } from "./backupStatus.js";
+import { parseEnvFile, resolveScriptPath, type SpawnFn } from "./backupCheck.js";
+import { isProcessAlive, readBackupStatus, readRunningSince, type BackupStatus } from "./backupStatus.js";
 import { endOperation, tryBeginOperation } from "./operationLock.js";
 
 /** Délai maximal d'une sauvegarde lancée à la demande. */
@@ -45,6 +49,11 @@ export const KILL_GRACE_MS = 10 * 1000;
 export const BACKUP_NOW_COOLDOWN_MS = 10 * 60 * 1000;
 /** Statut par défaut, le même que celui du script (`STATUS_FILE`). */
 export const DEFAULT_STATUS_PATH = "/var/lib/bluegenji/backup-status.json";
+/**
+ * Code de sortie du script quand une autre exécution tient son verrou
+ * (`BUSY_EXIT_CODE` de `backup-onedrive.sh`) : rien n'a été fait.
+ */
+export const BUSY_EXIT_CODE = 75;
 
 /** Chemins d'une sauvegarde à la demande. */
 export interface BackupNowPlan {
@@ -57,17 +66,57 @@ export interface BackupNowPlan {
 }
 
 /**
- * Chemins tirés de l'environnement du bot.
+ * Lit un fichier qui peut ne pas exister.
+ * @param file Chemin.
+ * @returns Son contenu, ou `null`.
+ */
+function readOptionalFile(file: string): string | null {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Chemins tirés de l'environnement du bot et de la configuration du script.
+ *
+ * Le statut est celui que le script écrira : sa configuration est lue **après**
+ * son environnement (`source`), donc un `STATUS_FILE` qui y figure l'emporte sur
+ * celui que le bot lui passe. Le bot relit alors ce chemin-là (statut et
+ * marqueur `.running`), sans quoi chaque sauvegarde réussie finirait « sans
+ * statut » et l'exclusion avec `/restore-backup` lirait le mauvais marqueur.
+ * Une valeur que l'on ne sait pas résoudre comme bash (autre variable, chemin
+ * relatif) est écartée et signalée dans pm2 : le chemin de l'environnement reste.
  * @param env Environnement (défaut : `process.env`).
  * @param cwd Dossier du bot (défaut : dossier courant, celui de pm2).
+ * @param readFile Lecture de la configuration ; `null` si elle est absente.
+ * @param warn Journal d'avertissement (pm2).
  * @returns Le plan de la sauvegarde.
  */
-export function backupNowPlanFromEnv(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): BackupNowPlan {
-  return {
-    scriptPath: path.resolve(cwd, "scripts", "backup-onedrive.sh"),
-    configPath: path.resolve(cwd, env.BACKUP_ONEDRIVE_ENV?.trim() || env.BACKUP_CONFIG?.trim() || "scripts/backup-onedrive.env"),
-    statusPath: env.BACKUP_STATUS_PATH?.trim() || DEFAULT_STATUS_PATH,
-  };
+export function backupNowPlanFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  cwd: string = process.cwd(),
+  readFile: (file: string) => string | null = readOptionalFile,
+  warn: (line: string) => void = console.error,
+): BackupNowPlan {
+  const scriptDir = path.resolve(cwd, "scripts");
+  const configPath = path.resolve(cwd, env.BACKUP_ONEDRIVE_ENV?.trim() || env.BACKUP_CONFIG?.trim() || "scripts/backup-onedrive.env");
+  const envStatus = env.BACKUP_STATUS_PATH?.trim() || DEFAULT_STATUS_PATH;
+  const configured = parseEnvFile(readFile(configPath) ?? "").STATUS_FILE;
+  let statusPath = envStatus;
+  if (configured) {
+    const resolved = resolveScriptPath(configured, scriptDir);
+    if (resolved) {
+      statusPath = resolved;
+      if (env.BACKUP_STATUS_PATH?.trim() && path.resolve(envStatus) !== resolved) {
+        warn("[backup] STATUS_FILE de la configuration du script diffère de BACKUP_STATUS_PATH : celui de la configuration est relu.");
+      }
+    } else {
+      warn("[backup] STATUS_FILE de la configuration du script illisible (chemin absolu attendu) : BACKUP_STATUS_PATH est relu.");
+    }
+  }
+  return { scriptPath: path.join(scriptDir, "backup-onedrive.sh"), configPath, statusPath };
 }
 
 /**
@@ -109,14 +158,24 @@ export interface BackupNowDeps {
   log?: (line: string) => void;
   /** Journal d'erreur (pm2). */
   logError?: (line: string) => void;
+  /** Test de vie d'un processus (script resté bloqué). */
+  isAlive?: (pid: number) => boolean;
 }
 
 /** Dernier lancement accepté (ms), pour le quota. */
 let lastLaunchAt: number | null = null;
 
-/** Remet le quota à zéro (tests seulement). */
+/**
+ * PID d'un script rendu en échec sans s'être fermé (toujours vivant après
+ * `SIGKILL`, E/S bloquée) : tant qu'il tourne, un nouveau lancement est refusé
+ * comme « déjà en cours » — c'est le sien, pas une sauvegarde du cron.
+ */
+let strandedPid: number | null = null;
+
+/** Remet le quota et le script resté bloqué à zéro (tests seulement). */
 export function resetBackupNowCooldown(): void {
   lastLaunchAt = null;
+  strandedPid = null;
 }
 
 /** Refus, ou départ accepté (le verrou `backup` est alors tenu). */
@@ -138,6 +197,14 @@ export async function beginBackupNow(plan: BackupNowPlan, deps: BackupNowDeps = 
   const held = tryBeginOperation("backup");
   if (held !== null) {
     return { started: false, refusal: held === "restore" ? "restoring" : "running" };
+  }
+  if (strandedPid !== null) {
+    if ((deps.isAlive ?? isProcessAlive)(strandedPid)) {
+      (deps.logError ?? console.error)(`[backup-now] le script précédent (PID ${strandedPid}) tourne encore après son arrêt forcé.`);
+      endOperation("backup");
+      return { started: false, refusal: "running" };
+    }
+    strandedPid = null;
   }
   const at = now();
   if (lastLaunchAt !== null && at - lastLaunchAt < BACKUP_NOW_COOLDOWN_MS) {
@@ -293,7 +360,9 @@ export function runBackupScript(plan: BackupNowPlan, deps: BackupNowDeps = {}): 
     try {
       child = (deps.spawnFn ?? spawn)(plan.scriptPath, [], {
         cwd: process.cwd(),
-        env: { ...commandEnv(), BACKUP_CONFIG: plan.configPath, STATUS_FILE: plan.statusPath },
+        // `BACKUP_LOCK_WAIT_S=0` : si le cron tient le verrou du script, le
+        // script sort aussitôt (code BUSY_EXIT_CODE) au lieu d'attendre.
+        env: { ...commandEnv(), BACKUP_CONFIG: plan.configPath, STATUS_FILE: plan.statusPath, BACKUP_LOCK_WAIT_S: "0" },
         stdio: ["ignore", "pipe", "pipe"],
         detached: process.platform !== "win32",
         shell: false,
@@ -319,22 +388,38 @@ export function runBackupScript(plan: BackupNowPlan, deps: BackupNowDeps = {}): 
     running.on("close", (code) => {
       finish({ code: typeof code === "number" ? code : null, timedOut, spawnFailed: false });
     });
-    timer = setTimeout(() => {
-      timedOut = true;
-      logError(`[backup-now] délai de ${Math.round(timeoutMs / 60000)} min dépassé : arrêt du script.`);
-      signalScript(running, "SIGTERM");
-      killTimer = setTimeout(() => {
-        signalScript(running, "SIGKILL");
-        // Un processus qui ne se ferme pas (E/S bloquée, sortie gardée par un
-        // petit-enfant hors du groupe) ne garde pas le verrou indéfiniment.
-        killTimer = setTimeout(() => {
-          logError("[backup-now] le script ne s'est pas fermé après SIGKILL : exécution rendue en échec.");
-          finish({ code: null, timedOut: true, spawnFailed: false });
-        }, graceMs);
-        killTimer.unref?.();
-      }, graceMs);
+    // Chaque rappel a sa propre garde : un journal qui lève ne laisse ni le
+    // script sans arrêt ni l'exécution jamais rendue (verrou tenu).
+    const guarded = (step: () => void): void => {
+      try {
+        step();
+      } catch (error) {
+        try { console.error("[backup-now] arrêt du script :", (error as Error).message); } catch { /* journal indisponible */ }
+      }
+    };
+    const logStranded = (): void => {
+      logError(`[backup-now] le script (PID ${running.pid ?? "inconnu"}) ne s'est pas fermé après SIGKILL : exécution rendue en échec.`);
+    };
+    // Un processus qui ne se ferme pas (E/S bloquée, sortie gardée par un
+    // petit-enfant hors du groupe) ne garde pas le verrou indéfiniment.
+    const giveUp = (): void => {
+      if (running.pid !== undefined) { strandedPid = running.pid; }
+      guarded(logStranded);
+      finish({ code: null, timedOut: true, spawnFailed: false });
+    };
+    const kill = (): void => {
+      guarded(() => signalScript(running, "SIGKILL"));
+      killTimer = setTimeout(giveUp, graceMs);
       killTimer.unref?.();
-    }, timeoutMs);
+    };
+    const terminate = (): void => {
+      timedOut = true;
+      guarded(() => logError(`[backup-now] délai de ${Math.round(timeoutMs / 60000)} min dépassé : arrêt du script.`));
+      guarded(() => signalScript(running, "SIGTERM"));
+      killTimer = setTimeout(kill, graceMs);
+      killTimer.unref?.();
+    };
+    timer = setTimeout(terminate, timeoutMs);
     timer.unref?.();
   });
 }
@@ -344,7 +429,7 @@ export interface BackupNowOutcome {
   /** `true` si l'archive est partie et que le statut de cette exécution le dit. */
   ok: boolean;
   /** Cause d'un échec (`ok` seulement en cas de succès). */
-  reason: "ok" | "timeout" | "spawn" | "no-status" | "failed";
+  reason: "ok" | "timeout" | "spawn" | "busy" | "no-status" | "failed";
   /** Taille de l'archive (statut de cette exécution), 0 sinon. */
   sizeBytes: number;
   /** Parties sauvegardées (`sqlite+mysql+images`), vide sinon. */
@@ -391,6 +476,9 @@ export function backupNowOutcome(
   const base = { sizeBytes: fresh?.sizeBytes ?? 0, parts: fresh?.parts ?? "", durationMs };
   if (run.spawnFailed) { return { ...base, ok: false, reason: "spawn" }; }
   if (run.timedOut) { return { ...base, ok: false, reason: "timeout" }; }
+  // Verrou du script tenu par une autre exécution (le cron) : rien n'a été fait,
+  // et le statut éventuellement relu est le sien.
+  if (run.code === BUSY_EXIT_CODE) { return { sizeBytes: 0, parts: "", durationMs, ok: false, reason: "busy" }; }
   if (!fresh) { return { ...base, ok: false, reason: "no-status" }; }
   if (run.code !== 0 || !fresh.ok) { return { ...base, ok: false, reason: "failed" }; }
   return { ...base, ok: true, reason: "ok" };
@@ -412,8 +500,9 @@ export async function executeBackupNow(plan: BackupNowPlan, startedAt: number, d
     const run = await runBackupScript(plan, deps);
     const status = await readStatus(plan.statusPath);
     const outcome = backupNowOutcome(run, status, startedAt, now(), previous?.date ?? null);
-    // Script jamais parti : rien n'a été sauvegardé ni écrasé, le quota n'est pas consommé.
-    if (outcome.reason === "spawn") { lastLaunchAt = null; }
+    // Script jamais parti, ou sorti sans rien faire : rien n'a été sauvegardé
+    // ni écrasé, le quota n'est pas consommé.
+    if (outcome.reason === "spawn" || outcome.reason === "busy") { lastLaunchAt = null; }
     if (!outcome.ok) {
       const cause = isStatusFromRun(status, startedAt, previous?.date ?? null) && status.error ? ` — ${status.error}` : "";
       (deps.logError ?? console.error)(`[backup-now] échec (${outcome.reason}, code ${run.code ?? "aucun"})${cause}`);

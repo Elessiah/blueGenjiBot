@@ -511,6 +511,17 @@ const commands = {
             description_localizations: {
                 fr: "Lance tout de suite une sauvegarde chiffrée des bases (PROPRIÉTAIRE UNIQUEMENT)",
             },
+            options: [
+                {
+                    name: "confirmer",
+                    description: "Confirms replacing today's archive, if there is one",
+                    description_localizations: {
+                        fr: "Confirme le remplacement de l'archive du jour, s'il y en a une",
+                    },
+                    type: ApplicationCommandOptionType.Boolean,
+                    required: true
+                }
+            ]
         }
     },
     "restore-backup": {
