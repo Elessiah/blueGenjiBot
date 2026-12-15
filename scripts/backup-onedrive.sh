@@ -19,14 +19,17 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_FILE="${BACKUP_CONFIG:-$SCRIPT_DIR/backup-onedrive.env}"
 
-# Attente du verrou d'exécution passée par l'environnement (le bot passe 0) :
-# gardée avant la configuration, qui ne doit pas la faire attendre.
+# Attente du verrou d'exécution et statut passés par l'environnement (le bot
+# passe 0 et le statut qu'il relira) : gardés avant la configuration, qui ne
+# doit ni faire attendre le bot ni lui faire relire un autre statut.
 LOCK_WAIT_FROM_ENV="${BACKUP_LOCK_WAIT_S-}"
+STATUS_FILE_FROM_ENV="${STATUS_FILE-}"
 if [[ -f "$CONFIG_FILE" ]]; then
   # shellcheck disable=SC1090
   source "$CONFIG_FILE"
 fi
 [[ -n "$LOCK_WAIT_FROM_ENV" ]] && BACKUP_LOCK_WAIT_S="$LOCK_WAIT_FROM_ENV"
+[[ -n "$STATUS_FILE_FROM_ENV" ]] && STATUS_FILE="$STATUS_FILE_FROM_ENV"
 # shellcheck source=rclone-backend.sh
 source "$SCRIPT_DIR/rclone-backend.sh"
 
@@ -62,17 +65,26 @@ BUSY_EXIT_CODE=75
 
 # Une seule exécution à la fois, cron et `/backup-now` confondus : deux
 # exécutions simultanées enverraient la même archive du jour en même temps,
-# et l'une pourrait relire le statut de l'autre. Verrou pris sur le script
-# lui-même (le même fichier pour le cron et le bot), sans fichier de verrou à
-# côté — jamais sur un dossier, que le marqueur et l'historique verrouillent
-# déjà (un `STATUS_FILE` rangé dans `scripts/` les bloquerait) —, et
-# tenu jusqu'à la sortie — par les enfants aussi (`rclone`, `age`) : il ne se
+# et l'une pourrait relire le statut de l'autre. Verrou pris sur le dossier du
+# script (le même pour le cron et le bot), sans fichier de verrou à côté — pas
+# sur le script : un déploiement le réécrit (nouveau fichier), et une exécution
+# lancée ensuite prendrait un autre verrou que celle qui tourne encore. Un
+# `STATUS_FILE` rangé dans ce même dossier ne bloque pas le marqueur ni
+# l'historique : leur verrou, alors le même, est déjà tenu (`run_lock_covers`).
+# Tenu jusqu'à la sortie — par les enfants aussi (`rclone`, `age`) : il ne se
 # libère qu'une fois le dernier processus de l'exécution parti. Avant le
 # dossier de travail et le marqueur : une exécution refusée ne laisse rien.
 # Sans `flock` (machine incomplète), l'exécution part quand même.
 RUN_LOCKED=0
+RUN_LOCK_ID=""
+# Vrai si le dossier `$1` est celui du verrou d'exécution, déjà tenu : le
+# reverrouiller par un autre descripteur attendrait ce verrou-là, jamais rendu.
+run_lock_covers() {
+  [[ "$RUN_LOCKED" == 1 && -n "$RUN_LOCK_ID" ]] \
+    && [[ "$(stat -L -c '%d:%i' -- "$1" 2>/dev/null || true)" == "$RUN_LOCK_ID" ]]
+}
 if command -v flock >/dev/null 2>&1; then
-  exec 7<"${BASH_SOURCE[0]}"
+  exec 7<"$SCRIPT_DIR"
   if (( BACKUP_LOCK_WAIT_S == 0 )); then
     flock -n 7 || { echo "[backup] une autre sauvegarde est en cours : rien n'est lancé." >&2; exit "$BUSY_EXIT_CODE"; }
   else
@@ -80,6 +92,7 @@ if command -v flock >/dev/null 2>&1; then
       || { echo "[backup] une autre sauvegarde tient le verrou depuis plus de $BACKUP_LOCK_WAIT_S s : rien n'est lancé." >&2; exit "$BUSY_EXIT_CODE"; }
   fi
   RUN_LOCKED=1
+  RUN_LOCK_ID="$(stat -L -c '%d:%i' -- "$SCRIPT_DIR" 2>/dev/null || true)"
 else
   echo "[backup] flock absent : exécutions simultanées non exclues." >&2
 fi
@@ -117,7 +130,7 @@ RUNNING_FILE="$STATUS_FILE.running"
 RUNNING_LINE="$(date --iso-8601=seconds) $$"
 with_running_lock() {
   (
-    if command -v flock >/dev/null 2>&1; then
+    if command -v flock >/dev/null 2>&1 && ! run_lock_covers "$(dirname "$RUNNING_FILE")"; then
       flock -w 10 9 || exit 1
     fi
     "$@"
@@ -206,7 +219,10 @@ STATUS_PARTS=""
 STATUS_SIZE=0
 # `true` une fois l'archive du jour mise en place sur le stockage (étape 4) :
 # un échec ensuite (images, délai) a tout de même remplacé l'archive du jour,
-# et le bot le dit.
+# et le bot le dit. `null` (inconnu) si la mise en place elle-même échoue :
+# le stockage a pu effacer l'archive du jour déjà présente avant d'y renommer
+# la nouvelle (rclone efface la destination puis déplace), et le bot dit
+# qu'elle a pu être remplacée ou effacée.
 STATUS_ARCHIVE_SENT=false
 
 # Lignes gardées dans l'historique : un peu plus de deux mois.
@@ -270,7 +286,7 @@ JSON
   # d'échec. Sans `flock` (machine incomplète), l'écriture reste tentée.
   {
     (
-      if command -v flock >/dev/null 2>&1; then
+      if command -v flock >/dev/null 2>&1 && ! run_lock_covers "$(dirname "$STATUS_HISTORY_FILE")"; then
         flock -w 30 8 || exit 1
       fi
       # Réécrit dans un temporaire `mktemp` puis renommé : jamais `>>` sur l'historique,
@@ -397,6 +413,9 @@ CONTENTS=(database.sqlite)
 [[ -f "$WORK_DIR/appbluegenji.sql" ]] && CONTENTS+=(appbluegenji.sql)
 tar -cf "$ARCHIVE" -C "$WORK_DIR" "${CONTENTS[@]}" \
   || fail "création de l'archive impossible"
+# Bases en clair effacées dès qu'elles sont dans l'archive : l'envoi et les
+# images durent des minutes, et un arrêt brutal entre-temps ne les laisse pas.
+rm -f "$WORK_DIR/database.sqlite" "$WORK_DIR/appbluegenji.sql"
 
 # Destinataires post-quantiques et version d'age déjà vérifiés (0 bis).
 age --encrypt --recipients-file "$PQ_RECIPIENTS_COPY" \
@@ -427,7 +446,7 @@ rclone copyto "$ARCHIVE.age" "$RCLONE_REMOTE:$REMOTE_DIR/$REMOTE_ARCHIVE.uploadi
 rclone moveto "$RCLONE_REMOTE:$REMOTE_DIR/$REMOTE_ARCHIVE.uploading" "$RCLONE_REMOTE:$REMOTE_DIR/$REMOTE_ARCHIVE" \
   --retries 3 --low-level-retries 10 \
   "${DELETE_FLAGS[@]}" \
-  || { echo "[backup] destination : $RCLONE_REMOTE:$REMOTE_DIR" >&2; fail "mise en place de l'archive envoyée impossible"; }
+  || { STATUS_ARCHIVE_SENT=null; echo "[backup] destination : $RCLONE_REMOTE:$REMOTE_DIR" >&2; fail "mise en place de l'archive envoyée impossible"; }
 STATUS_ARCHIVE_SENT=true
 
 # --- 5. Rétention -------------------------------------------------------------

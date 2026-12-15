@@ -334,17 +334,22 @@ const FAILED_OUTCOME = { ok: false, reason: "failed" as const, sizeBytes: 0, par
 
 test("outcomeText_failedArchiveReplaced_appendsReplacedNoteFr", () => {
   const actual = outcomeText({ ...FAILED_OUTCOME, archiveReplaced: true }, "fr");
-  assert.equal(actual, "❌ Sauvegarde échouée (détail dans les journaux pm2). L'archive des bases a toutefois été envoyée : elle a remplacé celle d'aujourd'hui.");
+  assert.equal(actual, "❌ Sauvegarde échouée (détail dans les journaux pm2). L'archive des bases a toutefois été envoyée : c'est désormais l'archive du jour (elle a remplacé celle d'aujourd'hui, s'il y en avait une).");
 });
 
 test("outcomeText_failedArchiveReplaced_appendsReplacedNoteEn", () => {
   const actual = outcomeText({ ...FAILED_OUTCOME, archiveReplaced: true }, "en");
-  assert.equal(actual, "❌ Backup failed (details in the pm2 logs). The databases archive was sent all the same: it replaced today's archive.");
+  assert.equal(actual, "❌ Backup failed (details in the pm2 logs). The databases archive was sent all the same: it is now today's archive (it replaced today's archive, if there was one).");
 });
 
 test("outcomeText_timeoutArchiveUnknown_appendsMaybeNote", () => {
   const actual = outcomeText({ ...FAILED_OUTCOME, reason: "timeout", archiveReplaced: null }, "fr");
-  assert.equal(actual, BACKUP_NOW_TEXTS.fr.failures.timeout + " L'archive d'aujourd'hui a pu être remplacée, si l'envoi était fini.");
+  assert.equal(actual, BACKUP_NOW_TEXTS.fr.failures.timeout + " L'archive d'aujourd'hui, s'il y en avait une, a pu être remplacée ou effacée : vérifie avec `/backup-check`.");
+});
+
+test("outcomeText_failedArchiveUnknown_mentionsMaybeDeletedAndBackupCheckEn", () => {
+  const actual = outcomeText({ ...FAILED_OUTCOME, archiveReplaced: null }, "en");
+  assert.equal(actual, "❌ Backup failed (details in the pm2 logs). Today's archive, if there was one, may have been replaced or deleted: check with `/backup-check`.");
 });
 
 test("outcomeText_spawnArchiveNotReplaced_noNote", () => {

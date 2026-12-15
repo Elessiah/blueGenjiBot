@@ -20,6 +20,7 @@ import { purgeFeedIdentifiers } from "../../feed/feedBus.js";
 import { backupNowPlanFromEnv } from "../../backup/backupNow.js";
 import { readRunningSince } from "../../backup/backupStatus.js";
 import { endOperation, tryBeginOperation, type BackupOperation } from "../../backup/operationLock.js";
+import { sweepStaleRestoreDirs } from "../../backup/restoreTempDirs.js";
 import { requireOwner } from "../../check/requireOwner.js";
 import { safeReply } from "../../safe/safeReply.js";
 import { langOf, type Lang } from "../../tournament/staffMessageView.js";
@@ -332,6 +333,9 @@ export async function restoreBackup(
   let tmpDir = "";
 
   try {
+    // Verrou `restore` tenu : aucune autre restauration ne s'y sert encore. La base
+    // en clair d'une restauration tuée en route (bot redémarré) part ici.
+    await sweepStaleRestoreDirs();
     tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "bluegenji-restore-"));
     const archivePath = await fetchArchive(sources, archive, tmpDir);
     const dbPath = await decryptDatabase(archivePath, sources.identity, tmpDir);

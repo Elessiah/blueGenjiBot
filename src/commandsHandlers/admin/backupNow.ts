@@ -86,8 +86,8 @@ export const BACKUP_NOW_TEXTS: Record<Lang, {
       failed: "❌ Sauvegarde échouée (détail dans les journaux pm2).",
     },
     archiveNote: {
-      replaced: " L'archive des bases a toutefois été envoyée : elle a remplacé celle d'aujourd'hui.",
-      maybe: " L'archive d'aujourd'hui a pu être remplacée, si l'envoi était fini.",
+      replaced: " L'archive des bases a toutefois été envoyée : c'est désormais l'archive du jour (elle a remplacé celle d'aujourd'hui, s'il y en avait une).",
+      maybe: " L'archive d'aujourd'hui, s'il y en avait une, a pu être remplacée ou effacée : vérifie avec `/backup-check`.",
     },
     unexpected: "❌ Erreur inattendue pendant la sauvegarde (détail dans les journaux pm2).",
   },
@@ -111,8 +111,8 @@ export const BACKUP_NOW_TEXTS: Record<Lang, {
       failed: "❌ Backup failed (details in the pm2 logs).",
     },
     archiveNote: {
-      replaced: " The databases archive was sent all the same: it replaced today's archive.",
-      maybe: " Today's archive may have been replaced, if the upload had finished.",
+      replaced: " The databases archive was sent all the same: it is now today's archive (it replaced today's archive, if there was one).",
+      maybe: " Today's archive, if there was one, may have been replaced or deleted: check with `/backup-check`.",
     },
     unexpected: "❌ Unexpected error during the backup (details in the pm2 logs).",
   },

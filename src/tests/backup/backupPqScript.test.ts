@@ -340,6 +340,8 @@ function writeStubs(dir: string): void {
   // rend RCLONE_STUB_REMOTES (« nom: type »).
   stub("rclone", [
     'echo "$*" >> "$RCLONE_STUB_LOG"',
+    // Contenu du dossier de travail au moment de l'envoi (bases en clair déjà effacées ?).
+    'if [[ "$1" == "copyto" && -n "${RCLONE_STUB_LS_LOG:-}" ]]; then ls "$(dirname "$2")" >> "$RCLONE_STUB_LS_LOG"; fi',
     'if [[ "$1" == "listremotes" ]]; then printf \'%s\\n\' "${RCLONE_STUB_REMOTES:-}"; exit 0; fi',
     '[[ "$1" != "${RCLONE_STUB_FAIL:-}" ]]',
   ].join("\n"));
@@ -351,12 +353,13 @@ function runFullBackup(
   recipients: string,
   envOverrides: (dir: string) => Record<string, string> = () => ({}),
   prepare: (dir: string) => void = () => {},
-): { status: number | null; stderr: string; statusJson: { ok: boolean; error: string; archiveSent?: boolean }; rcloneCalls: string; flockCalls: string; tmpEntries: string[] } {
+): { status: number | null; stderr: string; statusJson: { ok: boolean; error: string; archiveSent?: boolean | null }; rcloneCalls: string; flockCalls: string; tmpEntries: string[]; workDirAtUpload: string; dirEntries: string[] } {
   const dir = tempDir("bluegenji-pq-full-");
   try {
     fs.mkdirSync(`${dir}/bin`);
     fs.mkdirSync(`${dir}/tmp`);
     fs.writeFileSync(`${dir}/flock.log`, "");
+    fs.writeFileSync(`${dir}/ls.log`, "");
     prepare(dir);
     writeStubs(`${dir}/bin`);
     fs.writeFileSync(`${dir}/database.sqlite`, "base");
@@ -382,6 +385,7 @@ function runFullBackup(
         AGE_STUB_VERSION: version,
         RCLONE_STUB_LOG: `${shDir}/rclone.log`,
         FLOCK_STUB_LOG: `${shDir}/flock.log`,
+        RCLONE_STUB_LS_LOG: `${shDir}/ls.log`,
         TMPDIR: `${shDir}/tmp`,
         ...envOverrides(shDir),
       },
@@ -393,6 +397,8 @@ function runFullBackup(
       rcloneCalls: fs.readFileSync(`${dir}/rclone.log`, "utf8"),
       flockCalls: fs.readFileSync(`${dir}/flock.log`, "utf8"),
       tmpEntries: fs.readdirSync(`${dir}/tmp`).sort(),
+      workDirAtUpload: fs.readFileSync(`${dir}/ls.log`, "utf8"),
+      dirEntries: fs.readdirSync(dir).sort(),
     };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -504,12 +510,13 @@ test("backupScript_moveFails_failedStatusGeneric", skipNoFullRun, () => {
   assert.equal(result.statusJson.error, "mise en place de l'archive envoyée impossible");
 });
 
-test("backupScript_runLock_takenOnScriptFileBeforeWorkDirAndMarker", () => {
+test("backupScript_runLock_takenOnScriptDirBeforeWorkDirAndMarker", () => {
   // Une seule exécution à la fois (cron, /backup-now) : le verrou précède tout travail,
-  // et il est pris sur le script lui-même, jamais sur un dossier (marqueur, historique).
-  const lock = SCRIPT.indexOf('exec 7<"${BASH_SOURCE[0]}"');
+  // et il est pris sur le dossier du script, que le déploiement ne remplace pas
+  // (le script, lui, est réécrit : un verrou sur lui ne survivrait pas au déploiement).
+  const lock = SCRIPT.indexOf('exec 7<"$SCRIPT_DIR"');
   assert.ok(lock > 0);
-  assert.doesNotMatch(SCRIPT, /exec 7<"\$SCRIPT_DIR"/);
+  assert.doesNotMatch(SCRIPT, /exec 7<"\$\{BASH_SOURCE\[0\]\}"/);
   assert.ok(lock < SCRIPT.indexOf('WORK_DIR="$(mktemp -d'));
   assert.ok(lock < SCRIPT.indexOf("with_running_lock add_running_line"));
   assert.match(SCRIPT, /^BUSY_EXIT_CODE=75$/m);
@@ -560,10 +567,83 @@ test("backupScript_pqSetup_statusArchiveSentTrue", skipNoFullRun, () => {
   assert.equal(result.statusJson.archiveSent, true);
 });
 
-test("backupScript_moveFails_statusArchiveSentFalse", skipNoFullRun, () => {
+test("backupScript_moveFails_statusArchiveSentNull", skipNoFullRun, () => {
+  // rclone efface la destination avant d'y déplacer : l'archive du jour a pu disparaître.
   const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`, () => ({ RCLONE_STUB_FAIL: "moveto" }));
 
+  assert.equal(result.statusJson.archiveSent, null);
+});
+
+test("backupScript_copyFails_statusArchiveSentFalse", skipNoFullRun, () => {
+  const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`, () => ({ RCLONE_STUB_FAIL: "copyto" }));
+
   assert.equal(result.statusJson.archiveSent, false);
+});
+
+test("backupScript_envStatusFile_winsOverConfigFile", skipNoFullRun, () => {
+  // Le bot relit le statut qu'il passe : la configuration ne le déplace pas.
+  const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`, (dir) => ({ BACKUP_CONFIG: `${dir}/config.env` }), (dir) => {
+    fs.writeFileSync(`${dir}/config.env`, `STATUS_FILE=${bashPath(dir)}/autre/backup-status.json\n`);
+  });
+
+  assert.equal(result.statusJson.ok, true);
+  assert.ok(!result.dirEntries.includes("autre"));
+});
+
+test("backupScript_afterTar_plaintextDumpsRemovedBeforeUpload", skipNoFullRun, () => {
+  const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.workDirAtUpload, /\.tar\.age$/m);
+  assert.doesNotMatch(result.workDirAtUpload, /database\.sqlite|appbluegenji\.sql/);
+});
+
+const REAL_FLOCK = FULL_RUN && spawnSync("bash", ["-c", "command -v flock"]).status === 0;
+
+test("backupScript_statusDirIsScriptDir_markerAndHistoryWrittenWithoutWaiting", { skip: !REAL_FLOCK && "flock absent (Linux seulement)" }, () => {
+  // Statut rangé dans le dossier du script : le verrou d'exécution est déjà celui du
+  // marqueur et de l'historique, qui ne l'attendent pas (sinon : délai puis « non écrit »).
+  const dir = tempDir("bluegenji-samedir-");
+  try {
+    fs.mkdirSync(`${dir}/bin`);
+    fs.mkdirSync(`${dir}/scripts`);
+    fs.mkdirSync(`${dir}/tmp`);
+    writeStubs(`${dir}/bin`);
+    fs.rmSync(`${dir}/bin/flock`);
+    const scriptsDir = path.dirname(SCRIPT_PATH);
+    fs.copyFileSync(SCRIPT_PATH, `${dir}/scripts/backup-onedrive.sh`);
+    fs.copyFileSync(path.join(scriptsDir, "rclone-backend.sh"), `${dir}/scripts/rclone-backend.sh`);
+    fs.writeFileSync(`${dir}/database.sqlite`, "base");
+    fs.writeFileSync(`${dir}/recipients.txt`, `${PQ_KEY}\n`);
+    fs.writeFileSync(`${dir}/rclone.log`, "");
+    const started = Date.now();
+    const result = spawnSync("bash", [`${dir}/scripts/backup-onedrive.sh`], {
+      encoding: "utf8",
+      timeout: 60_000,
+      env: {
+        ...process.env,
+        PATH: `${dir}/bin:${process.env.PATH ?? ""}`,
+        BACKUP_CONFIG: `${dir}/absent.env`,
+        BDD_PATH: `${dir}/database.sqlite`,
+        AGE_RECIPIENTS_FILE: `${dir}/recipients.txt`,
+        STATUS_FILE: `${dir}/scripts/backup-status.json`,
+        RCLONE_REMOTE: "distant",
+        MYSQL_DEFAULTS_FILE: "",
+        DB_DATABASE: "",
+        UPLOADS_DIR: "",
+        AGE_STUB_VERSION: "v1.4.0",
+        RCLONE_STUB_LOG: `${dir}/rclone.log`,
+        TMPDIR: `${dir}/tmp`,
+      },
+    });
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stderr, /non écrit/);
+    assert.ok(fs.existsSync(`${dir}/scripts/backup-status-history.jsonl`));
+    assert.ok(Date.now() - started < 10_000);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("backupScript_uploadsSyncFailsAfterMove_statusArchiveSentTrueOkFalse", skipNoFullRun, () => {

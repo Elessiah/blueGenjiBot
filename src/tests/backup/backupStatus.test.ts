@@ -510,6 +510,15 @@ test("readBackupStatus_archiveSentMissing_absent", async () => {
   assert.equal(actual !== null && "archiveSent" in actual, false);
 });
 
+test("readBackupStatus_archiveSentNull_absentSoOutcomeIsUnknown", async () => {
+  // `null` : mise en place échouée, l'archive du jour a pu être effacée.
+  const file = await writeStatusFile(JSON.stringify({ ...OK_STATUS, ok: false, archiveSent: null }));
+
+  const actual = await readBackupStatus(file);
+
+  assert.equal(actual !== null && "archiveSent" in actual, false);
+});
+
 test("readBackupStatus_archiveSentNotBoolean_absent", async () => {
   const file = await writeStatusFile(JSON.stringify({ ...OK_STATUS, archiveSent: "true" }));
 

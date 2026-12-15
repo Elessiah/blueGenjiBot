@@ -17,6 +17,7 @@ import {
   backupNowPlanFromEnv,
   beginBackupNow,
   executeBackupNow,
+  isBackupScriptAlive,
   isStatusFromRun,
   resetBackupNowCooldown,
   runBackupScript,
@@ -696,4 +697,24 @@ test("backupNowOutcome_timeout_archiveReplacedNull", () => {
 test("backupNowOutcome_busy_archiveReplacedFalse", () => {
   const actual = backupNowOutcome({ ...OK_RUN, code: BUSY_EXIT_CODE }, null, START, ENDED);
   assert.equal(actual.archiveReplaced, false);
+});
+
+test("isBackupScriptAlive_deadPid_false", () => {
+  const actual = isBackupScriptAlive(4242, () => "bash\0/srv/bot/scripts/backup-onedrive.sh\0", () => false);
+  assert.equal(actual, false);
+});
+
+test("isBackupScriptAlive_cmdlineNamesScript_true", () => {
+  const actual = isBackupScriptAlive(4242, () => "bash\0/srv/bot/scripts/backup-onedrive.sh\0", () => true);
+  assert.equal(actual, true);
+});
+
+test("isBackupScriptAlive_pidReusedByOtherProcess_false", () => {
+  const actual = isBackupScriptAlive(4242, () => "/usr/sbin/sshd\0-D\0", () => true);
+  assert.equal(actual, false);
+});
+
+test("isBackupScriptAlive_cmdlineUnreadable_fallsBackToAlive", () => {
+  const actual = isBackupScriptAlive(4242, () => null, () => true);
+  assert.equal(actual, true);
 });

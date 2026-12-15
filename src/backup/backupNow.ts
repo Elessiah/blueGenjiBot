@@ -9,10 +9,9 @@
  *   configuration est celle que relit `/backup-check`
  *   (`BACKUP_ONEDRIVE_ENV`, `BACKUP_CONFIG`, sinon `scripts/backup-onedrive.env`),
  *   transmise au script par `BACKUP_CONFIG`.
- * - Statut : celui que le script écrira réellement — `STATUS_FILE` de sa
- *   configuration s'il y figure (le script la lit après son environnement, elle
- *   l'emporte), sinon `BACKUP_STATUS_PATH`, sinon le défaut du script —, transmis
- *   au script par `STATUS_FILE`, relu seulement s'il est
+ * - Statut : celui du cron — `STATUS_FILE` de la configuration du script s'il y
+ *   figure, sinon `BACKUP_STATUS_PATH`, sinon le défaut du script —, transmis au
+ *   script par `STATUS_FILE` (qui l'emporte sur sa configuration), relu seulement s'il est
  *   **postérieur au lancement** et différent du statut relu avant le départ : le
  *   statut d'une exécution précédente ne passe jamais pour celui-ci.
  * - Exclusion : verrou en mémoire partagé avec `/restore-backup`
@@ -81,11 +80,11 @@ function readOptionalFile(file: string): string | null {
 /**
  * Chemins tirés de l'environnement du bot et de la configuration du script.
  *
- * Le statut est celui que le script écrira : sa configuration est lue **après**
- * son environnement (`source`), donc un `STATUS_FILE` qui y figure l'emporte sur
- * celui que le bot lui passe. Le bot relit alors ce chemin-là (statut et
- * marqueur `.running`), sans quoi chaque sauvegarde réussie finirait « sans
- * statut » et l'exclusion avec `/restore-backup` lirait le mauvais marqueur.
+ * Le statut est celui du cron : un `STATUS_FILE` de la configuration du script
+ * l'emporte sur `BACKUP_STATUS_PATH`. Le bot relit ce chemin-là (statut et
+ * marqueur `.running` du cron) et le passe au script, dont l'environnement
+ * l'emporte sur la configuration : le script écrit toujours le statut que le bot
+ * relit, et l'exclusion avec `/restore-backup` lit le marqueur du cron.
  * Une valeur que l'on ne sait pas résoudre comme bash (autre variable, chemin
  * relatif) est écartée et signalée dans pm2 : le chemin de l'environnement reste.
  * @param env Environnement (défaut : `process.env`).
@@ -172,6 +171,39 @@ let lastLaunchAt: number | null = null;
  */
 let strandedPid: number | null = null;
 
+/**
+ * Le script resté bloqué tourne-t-il encore ? Un PID vivant ne suffit pas : mort
+ * puis recyclé par un autre processus, il ferait refuser `/backup-now` jusqu'au
+ * redémarrage du bot et enverrait chercher un script qui n'existe plus. Là où
+ * `/proc/<pid>/cmdline` se lit (Linux), il doit nommer `backup-onedrive.sh` ;
+ * ailleurs, le seul test de vie reste.
+ * @param pid PID du script resté bloqué.
+ * @param readCmdline Lecture de la ligne de commande ; `null` si illisible.
+ * @param isAlive Test de vie.
+ * @returns `true` si le script tourne encore.
+ */
+export function isBackupScriptAlive(
+  pid: number,
+  readCmdline: (pid: number) => string | null = readProcCmdline,
+  isAlive: (pid: number) => boolean = isProcessAlive,
+): boolean {
+  if (!isAlive(pid)) { return false; }
+  const cmdline = readCmdline(pid);
+  return cmdline === null || cmdline.includes("backup-onedrive.sh");
+}
+
+/**
+ * @param pid PID.
+ * @returns La ligne de commande (`/proc/<pid>/cmdline`), ou `null` si illisible.
+ */
+function readProcCmdline(pid: number): string | null {
+  try {
+    return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8");
+  } catch {
+    return null;
+  }
+}
+
 /** Remet le quota et le script resté bloqué à zéro (tests seulement). */
 export function resetBackupNowCooldown(): void {
   lastLaunchAt = null;
@@ -199,7 +231,7 @@ export async function beginBackupNow(plan: BackupNowPlan, deps: BackupNowDeps = 
     return { started: false, refusal: held === "restore" ? "restoring" : "running" };
   }
   if (strandedPid !== null) {
-    if ((deps.isAlive ?? isProcessAlive)(strandedPid)) {
+    if ((deps.isAlive ?? isBackupScriptAlive)(strandedPid)) {
       (deps.logError ?? console.error)(`[backup-now] le script précédent (PID ${strandedPid}) tourne encore après son arrêt forcé.`);
       endOperation("backup");
       return { started: false, refusal: "stuck" };

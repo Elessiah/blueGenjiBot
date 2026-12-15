@@ -96,7 +96,8 @@ test("backupScript_writeStatus_appendsToHistory", () => {
 test("backupScript_writeStatus_historyUpdatedUnderFlock", () => {
   // Lancement manuel pendant le cron : l'ajout puis l'élagage forment un tout.
   const write = BACKUP_SCRIPT.slice(BACKUP_SCRIPT.indexOf("status_fallback() {"), BACKUP_SCRIPT.indexOf("\nfail() {"));
-  assert.match(write, /\(\n\s+if command -v flock >\/dev\/null 2>&1; then\n\s+flock -w 30 8 \|\| exit 1\n\s+fi\n/);
+  // Sauf si ce dossier est celui du verrou d'exécution, déjà tenu (`run_lock_covers`).
+  assert.match(write, /\(\n\s+if command -v flock >\/dev\/null 2>&1 && ! run_lock_covers "\$\(dirname "\$STATUS_HISTORY_FILE"\)"; then\n\s+flock -w 30 8 \|\| exit 1\n\s+fi\n/);
   assert.match(write, /mv -f -T "\$tmp" "\$STATUS_HISTORY_FILE" \|\| \{ rm -f "\$tmp"; exit 1; \}\n\s+\) 8<"\$\(dirname "\$STATUS_HISTORY_FILE"\)"/);
   // Jamais `>` ni `>>` sur l'historique ou le statut eux-mêmes : un lien posé à leur place serait suivi.
   assert.doesNotMatch(write, />>? "\$STATUS_HISTORY_FILE"/);
@@ -131,6 +132,8 @@ function runWriteStatus(dir: string, count: number, lines = 100, siblingTmp = si
     `STATUS_HISTORY_LINES=${lines} STATUS_OK=false STATUS_ERROR=boom STATUS_SIZE=0 STATUS_PARTS= RCLONE_REMOTE=r REMOTE_DIR=d STAMP=s STATUS_HISTORY_JSON=`,
     prelude,
     siblingTmp,
+    // Hors exécution complète, aucun verrou d'exécution n'est tenu.
+    "run_lock_covers() { return 1; }",
     write,
     `for i in $(seq 1 ${count}); do write_status; done`,
   ].join("\n");
@@ -310,6 +313,7 @@ test("backupScript_writeStatus_overlappingRuns_noLineLost", { skip: !hasBashWith
       `STATUS_HISTORY_FILE="${dir}/status-history.jsonl"`,
       "STATUS_HISTORY_LINES=100 STATUS_OK=true STATUS_ERROR= STATUS_SIZE=0 STATUS_PARTS= RCLONE_REMOTE=r REMOTE_DIR=d STAMP=s",
       siblingTmpFunction(),
+      "run_lock_covers() { return 1; }",
       write,
       "for i in 1 2 3 4 5 6 7 8 9 10; do write_status & done; wait",
     ].join("\n");
@@ -357,7 +361,7 @@ function runMarkerSteps(steps: string): { status: number | null; marker: string 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bg-running-"));
   try {
     const statusFile = path.join(dir, "status.json").split(path.sep).join("/");
-    const script = `set -euo pipefail\nSTATUS_FILE='${statusFile}'\n${BACKUP_SCRIPT.slice(start, end)}\n${steps}\n`;
+    const script = `set -euo pipefail\nSTATUS_FILE='${statusFile}'\nrun_lock_covers() { return 1; }\n${BACKUP_SCRIPT.slice(start, end)}\n${steps}\n`;
     const result = spawnSync("bash", ["-c", script], { encoding: "utf8" });
     const markerPath = path.join(dir, "status.json.running");
     return {
