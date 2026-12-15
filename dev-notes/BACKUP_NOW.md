@@ -1,6 +1,6 @@
 # `/backup-now` — mécanique interne
 
-Partie publique : `doc/backup-onedrive.md`, « Sauvegarde à la demande ». Ici, le détail et le pourquoi (jamais dans `doc/`, servi sur `/bot/docs`).
+Partie publique : `doc/backup-cloud.md`, « Sauvegarde à la demande ». Ici, le détail et le pourquoi (jamais dans `doc/`, servi sur `/bot/docs`).
 
 ## Lancement (`src/backup/backupNow.ts`)
 

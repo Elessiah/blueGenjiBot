@@ -33,7 +33,7 @@ export const BUSY_TIMEOUT_PRAGMA = "PRAGMA busy_timeout = 5000";
  * de nuit (`sqlite3 .backup`, API de sauvegarde) comme `VACUUM INTO`
  * (`Bdd.backupTo`) emportent les pages encore dans le `-wal`, et la
  * restauration efface déjà les fichiers `-wal`/`-shm` de l'ancienne base
- * (restauration à la main : `doc/backup-onedrive.md`, les effacer aussi).
+ * (restauration à la main : `doc/backup-cloud.md`, les effacer aussi).
  * Lu en retour par `Bdd.enableWal`, qui signale un passage refusé.
  */
 export const JOURNAL_MODE_PRAGMA = "PRAGMA journal_mode = WAL";

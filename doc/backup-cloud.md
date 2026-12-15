@@ -1,8 +1,8 @@
 # Sauvegarde chiffrée vers un stockage distant
 
-> Le nom de ce fichier, et ceux des scripts (`backup-onedrive.sh`,
-> `sync-uploads-onedrive.sh`, `backup-onedrive.env`), sont **historiques** : le
-> cron de production les appelle sous ces noms. Le stockage distant est celui du
+> Les noms des scripts (`backup-onedrive.sh`, `sync-uploads-onedrive.sh`,
+> `backup-onedrive.env`) sont **historiques** : le cron de production les
+> appelle sous ces noms. Le stockage distant est celui du
 > remote `rclone` configuré, quel que soit son fournisseur — aujourd'hui un
 > Nextcloud géré (WebDAV), hébergé dans l'Union européenne.
 

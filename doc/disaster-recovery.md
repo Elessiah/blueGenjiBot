@@ -4,10 +4,10 @@ Ce guide couvre le pire cas : la machine qui fait tourner le bot **et** le site
 est perdue (carte SD morte, vol, panne matérielle), et tout doit être remonté
 sur une machine neuve à partir du stockage distant. Pour une simple restauration
 sur une machine intacte, la section « Restauration » de
-`doc/backup-onedrive.md` suffit.
+`doc/backup-cloud.md` suffit.
 
 Les noms `distant` et `distant-crypt` sont ceux des exemples de
-`backup-onedrive.md` : ce sont les remotes `rclone` que `RCLONE_REMOTE` et
+`backup-cloud.md` : ce sont les remotes `rclone` que `RCLONE_REMOTE` et
 `UPLOADS_RCLONE_REMOTE` désignent dans `scripts/backup-onedrive.env`. `<bot>`
 désigne le dossier du dépôt du bot, `<app>` celui du site.
 
@@ -26,7 +26,7 @@ chiffrées, et le fournisseur du stockage n'a aucun moyen de les lire. Ils se
 gardent **hors de la machine** (gestionnaire de mots de passe, clé USB rangée
 hors ligne), **jamais dans un dépôt git** :
 
-- **Clé privée `age`** (`~/.bluegenji-backup.key`) : seule clé qui déchiffre les archives des bases. Post-quantique (`AGE-SECRET-KEY-PQ-1…`) ; après le passage aux clés post-quantiques, le fichier porte aussi l'ancienne clé classique, seule à ouvrir les archives d'avant, au moins 31 jours après la **dernière** sauvegarde chiffrée pour elle (un retour arrière repousse d'autant ce délai ; `backup-onedrive.md`, « Passage aux clés post-quantiques », étape 7) : garder la copie **des deux** jusqu'à la purge de la dernière archive classique, corbeille et versions du stockage comprises.
+- **Clé privée `age`** (`~/.bluegenji-backup.key`) : seule clé qui déchiffre les archives des bases. Post-quantique (`AGE-SECRET-KEY-PQ-1…`) ; après le passage aux clés post-quantiques, le fichier porte aussi l'ancienne clé classique, seule à ouvrir les archives d'avant, au moins 31 jours après la **dernière** sauvegarde chiffrée pour elle (un retour arrière repousse d'autant ce délai ; `backup-cloud.md`, « Passage aux clés post-quantiques », étape 7) : garder la copie **des deux** jusqu'à la purge de la dernière archive classique, corbeille et versions du stockage comprises.
 - **`rclone.conf`** (`~/.config/rclone/rclone.conf` ; `rclone config file` donne le chemin exact) : accès au stockage distant (`distant`) et au remote chiffré des images (`distant-crypt`).
 - **Les deux mots de passe du remote `crypt`** (mot de passe et sel), en clair : `rclone.conf` ne les garde qu'obscurcis, et sans eux une copie perdue de `rclone.conf` rend les images irrécupérables.
 - **`.env` du bot** (`<bot>/.env`) : jeton du bot, `OWNER_ID`, `INTERNAL_API_TOKEN`, variables `BACKUP_*`.
@@ -107,13 +107,13 @@ ne remplace pas ce contrôle-ci, qui est le seul à éprouver **tes copies**.
 
 ## 1. Préparer la machine neuve
 
-- **Système** : un Debian (ou Raspberry Pi OS) 64 bits — l'ancienne machine tournait sous **Debian 13** (`arm64`), qui livre directement MariaDB 11.8. Les commandes de `backup-onedrive.md` visent `arm64` ; sur une machine x86, prendre les binaires `amd64`.
+- **Système** : un Debian (ou Raspberry Pi OS) 64 bits — l'ancienne machine tournait sous **Debian 13** (`arm64`), qui livre directement MariaDB 11.8. Les commandes de `backup-cloud.md` visent `arm64` ; sur une machine x86, prendre les binaires `amd64`.
 - **Node.js 24** (LTS), depuis le dépôt APT **NodeSource** (`node_24.x`), comme l'ancienne machine depuis le 2026-11-29, pour le bot comme pour le site. Les deux dépôts l'annoncent (`engines` : `>=24`, un minimum qui ne fait qu'avertir — `engine-strict` n'est posé nulle part, un Node plus ancien installe sans échouer) et leur CI tourne sous Node 24 : prendre la dernière 24.x, la seule version LTS éprouvée (ni une 22, ni une version impaire comme la 25, que `>=24` laisse passer sans avertir). Procédure et retour arrière : `docs/DEPLOYMENT.md` du site, § « Version de Node.js sur le serveur ».
 - **npm** : celui livré avec Node 24 (11.x), ou plus récent — **jamais npm 10** (celui de Node 22), qui ignore `allowScripts`. Les deux `package.json` déclarent `allowScripts`, et le `.npmrc` des deux dépôts pose `strict-allow-scripts=true` : un script d'installation qui n'y figure pas fait échouer `npm ci` au lieu de tourner (npm 12 le bloque de lui-même). Le bot en dépend pour la liaison native de `sqlite3`, approuvée : elle s'installe sous l'un comme sous l'autre.
 - **MariaDB 11.8** — la production tourne sous MariaDB, pas sous MySQL. **Pas une version plus ancienne** : un dump de MariaDB 11.8 nomme par défaut la collation `utf8mb4_uca1400_ai_ci`, que MariaDB 10.11 (Debian 12 / Raspberry Pi OS Bookworm) ne connaît pas — l'import de l'étape 4 échouerait en `Unknown collation`. Debian 13 livre la 11.8 ; sur une version plus ancienne, passer par le dépôt officiel de MariaDB.
 - **pm2**, installé globalement (`npm install -g pm2`), puis `pm2 startup` pour qu'il redémarre avec la machine — lancé sans `sudo`, il n'installe rien et **affiche** une commande `sudo …` qu'il faut copier et exécuter —, et **`pm2 install pm2-logrotate`** : sans lui, les journaux pm2 grossissent jusqu'à remplir le disque (ne jamais les effacer à la main : `pm2 flush`, voir `docs/DEPLOYMENT.md` du site).
 - **nginx** (reverse proxy du site).
-- **`sqlite3`** et **`mariadb-client`** depuis APT ; **`rclone`** et **`age`** depuis leurs binaires officiels, **jamais d'APT** (trop anciens : l'`age` de Debian ne connaît pas les clés post-quantiques, que les archives exigent depuis 2026-12) — `rclone` vérifié par sa signature PGP, `age` (v1.4.0, figée) par sa somme et sa preuve Sigsum, contre des clés figées dans `backup-onedrive.md`, sections « 1. Outils » et « 1 bis », commandes comprises (`golang-go` sert à `sigsum-verify` : Go 1.23 au moins, voir « 1. Outils » pour Debian 12). Sans `age` 1.3.0 au moins, aucune archive ne se déchiffre (étapes 3 et 4).
+- **`sqlite3`** et **`mariadb-client`** depuis APT ; **`rclone`** et **`age`** depuis leurs binaires officiels, **jamais d'APT** (trop anciens : l'`age` de Debian ne connaît pas les clés post-quantiques, que les archives exigent depuis 2026-12) — `rclone` vérifié par sa signature PGP, `age` (v1.4.0, figée) par sa somme et sa preuve Sigsum, contre des clés figées dans `backup-cloud.md`, sections « 1. Outils » et « 1 bis », commandes comprises (`golang-go` sert à `sigsum-verify` : Go 1.23 au moins, voir « 1. Outils » pour Debian 12). Sans `age` 1.3.0 au moins, aucune archive ne se déchiffre (étapes 3 et 4).
 
 ```bash
 sudo apt update && sudo apt install -y sqlite3 mariadb-client nginx gnupg golang-go
@@ -261,7 +261,7 @@ Le dump est fait sans `--databases` : il ne crée pas la base, d'où le
 `CREATE DATABASE` préalable.
 
 Recréer aussi le compte **en lecture seule** de la sauvegarde
-(`backup-onedrive.md`, « 4. Accès MySQL en lecture seule »), et le fichier
+(`backup-cloud.md`, « 4. Accès MySQL en lecture seule »), et le fichier
 `~/.mysql-backup.cnf` qui va avec. Ce compte porte le nom du **compte système**
 et s'authentifie par socket, avec `SELECT, SHOW VIEW, EVENT, TRIGGER` sur la seule
 base du site — les droits exacts de l'ancienne machine. Il doit être **distinct**
@@ -417,7 +417,7 @@ sudo mkdir -p /var/lib/bluegenji && sudo chown "$USER" /var/lib/bluegenji
 Vérifier dans `backup-onedrive.env` les chemins de la machine neuve
 (`BDD_PATH`, `AGE_RECIPIENTS_FILE`, `MYSQL_DEFAULTS_FILE`, `UPLOADS_DIR`), puis
 réinstaller les deux lignes de cron (`crontab -e`), ligne `PATH` comprise —
-elles sont données dans `backup-onedrive.md`, « 6. Cron ».
+elles sont données dans `backup-cloud.md`, « 6. Cron ».
 
 ## 8. Contrôle final
 
@@ -445,7 +445,7 @@ Puis, point par point :
 - **Bot** : en ligne dans Discord, `pm2 logs bluegenjibot` sans erreur, et la page `/bot` du site affiche son état (le site joint le bot).
 - **Images** : un avatar et un logo d'équipe s'affichent.
 - **Sauvegardes relisibles** : `/backup-check` (propriétaire seul) rend trois « ✅ », et la clé publique affichée est celle que donne `age-keygen -y` sur ta copie hors ligne.
-- **Première sauvegarde** : `/backup-now confirmer: true` (propriétaire seul) envoie tout de suite une archive de la machine neuve, sans attendre le cron du dimanche ou du mardi ; puis `/backup-check` la relit. Même geste avant toute opération risquée (mise à jour majeure, migration) — détail dans [`backup-onedrive.md`](backup-onedrive.md#sauvegarde-à-la-demande-backup-now).
+- **Première sauvegarde** : `/backup-now confirmer: true` (propriétaire seul) envoie tout de suite une archive de la machine neuve, sans attendre le cron du dimanche ou du mardi ; puis `/backup-check` la relit. Même geste avant toute opération risquée (mise à jour majeure, migration) — détail dans [`backup-cloud.md`](backup-cloud.md#sauvegarde-à-la-demande-backup-now).
 - **Crons** : `crontab -l` montre les deux lignes, et le journal de la synchronisation horaire se remplit à l'heure suivante.
 - **pm2** : `pm2 save` fait après le dernier changement, pour qu'un redémarrage de la machine relance le bot et le site.
 - **Copies hors ligne** : si une clé, un remote ou un `.env` a changé pendant la reprise, mettre à jour les copies de l'étape 0.

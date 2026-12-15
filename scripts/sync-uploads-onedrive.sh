@@ -22,7 +22,7 @@
 # garderait encore 30 jours) et `--onedrive-no-versions` (sans quoi un fichier
 # réécrit garde ses anciennes versions) ne sont passées que si le remote y mène
 # (`provider_delete_flags`) ; sur Nextcloud/WebDAV, corbeille et versions se
-# coupent côté serveur (doc/backup-onedrive.md). C'est ce qui rend effective la
+# coupent côté serveur (doc/backup-cloud.md). C'est ce qui rend effective la
 # suppression d'un avatar ou d'un compte. Contrepartie assumée : une image supprimée par erreur ne se récupère
 # pas ici, et un dump ancien restauré peut désigner des images parties.
 #
@@ -133,7 +133,7 @@ REMOTE_TYPE="$(rclone listremotes --long 2>/dev/null \
 [[ -n "$REMOTE_TYPE" ]] \
   || { echo "[uploads] remote : $UPLOADS_RCLONE_REMOTE" >&2; die "remote rclone des images inconnu (UPLOADS_RCLONE_REMOTE)"; }
 if [[ "$REMOTE_TYPE" != "crypt" ]]; then
-  die "le remote des images n'est pas chiffré (type $REMOTE_TYPE) — voir doc/backup-onedrive.md"
+  die "le remote des images n'est pas chiffré (type $REMOTE_TYPE) — voir doc/backup-cloud.md"
 fi
 
 # Garde-fou du miroir : un dossier vide (chemin changé au redéploiement, disque
@@ -165,7 +165,7 @@ rclone sync "$UPLOADS_DIR" "$DEST" \
 #
 # Un dossier **absent**, en revanche, ne dit rien : c'est l'état d'une machine
 # reconstruite avant qu'on y ait recopié la quarantaine (voir « Restauration »
-# dans doc/backup-onedrive.md). Le purger effacerait la seule copie des logos en
+# dans doc/backup-cloud.md). Le purger effacerait la seule copie des logos en
 # attente de contestation au premier passage horaire — le cas même que cette
 # sauvegarde existe pour couvrir. On n'y touche pas.
 QUARANTINE_DEST="$UPLOADS_RCLONE_REMOTE:$QUARANTINE_REMOTE_DIR"

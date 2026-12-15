@@ -7,12 +7,12 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
 /**
- * Procédure de `doc/backup-onedrive.md` : les blocs d'installation de rclone
+ * Procédure de `doc/backup-cloud.md` : les blocs d'installation de rclone
  * et d'age s'arrêtent **avant** `sudo install` quand une vérification échoue
  * (joués ici avec des outils simulés), et le retrait de l'ancienne clé
  * (étape 7) garde le propriétaire du fichier et écrase les clés privées.
  */
-const DOC_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "doc", "backup-onedrive.md");
+const DOC_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "doc", "backup-cloud.md");
 const DOC = fs.readFileSync(DOC_PATH, "utf8").replace(/\r\n/g, "\n");
 
 const BASH_PRESENT = spawnSync("bash", ["-c", "command -v sha256sum >/dev/null"]).status === 0;

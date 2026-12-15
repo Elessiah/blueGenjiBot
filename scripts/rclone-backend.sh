@@ -44,7 +44,7 @@ rclone_backend() {
 # suppression définitive chez le fournisseur du remote NOM. Seul OneDrive en a
 # (corbeille et historique de versions évités par option) ; ailleurs rien n'est
 # passé. Sur Nextcloud/WebDAV, corbeille et versions se coupent côté serveur
-# (applications « Deleted files » et « Versions ») : voir doc/backup-onedrive.md.
+# (applications « Deleted files » et « Versions ») : voir doc/backup-cloud.md.
 #
 # Fournisseur non identifié (configuration chiffrée sans mot de passe sous
 # cron, remote défini par variables d'environnement, remote inconnu) : aucune

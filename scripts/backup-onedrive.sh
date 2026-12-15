@@ -373,7 +373,7 @@ check_pq_recipients() {
     line="${line%$'\r'}"
     [[ -z "$line" || "$line" == "#"* ]] && continue
     [[ "$line" =~ ^age1pq1[02-9ac-hj-np-z]+$ ]] \
-      || fail "destinataire non post-quantique ($AGE_RECIPIENTS_FILE, ligne $number) : seules les clés age1pq1 sont acceptées — voir doc/backup-onedrive.md"
+      || fail "destinataire non post-quantique ($AGE_RECIPIENTS_FILE, ligne $number) : seules les clés age1pq1 sont acceptées — voir doc/backup-cloud.md"
     count=$((count + 1))
   done < "$PQ_RECIPIENTS_COPY"
   (( count > 0 )) || fail "aucune clé de chiffrement dans $AGE_RECIPIENTS_FILE"
@@ -381,7 +381,7 @@ check_pq_recipients() {
 
 AGE_VERSION="$(age --version 2>/dev/null | head -n 1 | tr -d '\r' | cut -c 1-40)" || AGE_VERSION=""
 age_version_supports_pq "$AGE_VERSION" \
-  || fail "age ${AGE_VERSION:-de version illisible} refusé : $AGE_PQ_MIN_VERSION au moins pour les clés post-quantiques — voir doc/backup-onedrive.md"
+  || fail "age ${AGE_VERSION:-de version illisible} refusé : $AGE_PQ_MIN_VERSION au moins pour les clés post-quantiques — voir doc/backup-cloud.md"
 [[ -f "$AGE_RECIPIENTS_FILE" ]] || fail "clé de chiffrement absente ($AGE_RECIPIENTS_FILE)"
 PQ_RECIPIENTS_COPY="$WORK_DIR/recipients.txt"
 cp "$AGE_RECIPIENTS_FILE" "$PQ_RECIPIENTS_COPY" || fail "clé de chiffrement illisible ($AGE_RECIPIENTS_FILE)"
@@ -454,7 +454,7 @@ STATUS_ARCHIVE_SENT=true
 # Suppression définitive : sur OneDrive, `--onedrive-hard-delete` évite la
 # corbeille, qui garderait l'archive purgée 30 jours de plus — la durée annoncée
 # serait fausse d'autant. Ailleurs (Nextcloud/WebDAV), aucune option n'y peut
-# rien : corbeille et versions se coupent côté serveur (doc/backup-onedrive.md).
+# rien : corbeille et versions se coupent côté serveur (doc/backup-cloud.md).
 # Même seuil que la purge horaire (sync-uploads-onedrive.sh) : PURGE_MARGIN_HOURS
 # heures sous RETENTION_DAYS jours, pour qu'aucune archive ne dépasse la durée
 # annoncée, même quand un passage attend le verrou.

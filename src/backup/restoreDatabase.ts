@@ -114,7 +114,7 @@ export function rollbackTimestamp(name: string, prefix: string): number | null {
  *   deux restaurations de suite perdent localement l'état d'avant la première,
  *   y compris ce qui a été écrit depuis la dernière sauvegarde chiffrée. Pour
  *   chercher la bonne archive sans ce risque, restaurer d'abord à la main sur
- *   une autre machine (`doc/backup-onedrive.md`, « À la main »).
+ *   une autre machine (`doc/backup-cloud.md`, « À la main »).
  *
  * Un nom illisible n'est jamais retenu par la règle d'âge (on ne supprime pas
  * ce qu'on ne sait pas dater) — mais il l'est après une restauration réussie.

@@ -639,7 +639,7 @@ export async function checkRecipientKey(
       result: {
         label,
         ok: false,
-        detail: "backup-recipients.txt contient une clé non post-quantique (age1pq1 seulement) : la sauvegarde de la nuit sera refusée — voir doc/backup-onedrive.md",
+        detail: "backup-recipients.txt contient une clé non post-quantique (age1pq1 seulement) : la sauvegarde de la nuit sera refusée — voir doc/backup-cloud.md",
       },
       publicKey,
     };

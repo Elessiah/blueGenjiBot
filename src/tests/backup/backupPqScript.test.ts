@@ -273,7 +273,7 @@ const STATUS_TEXT_CASES: ReadonlyArray<readonly [name: string, input: string, ex
   ["statusText_trailingSlash_keepsLastDirectoryName", "clé de chiffrement absente (/home/u/scripts/)", "clé de chiffrement absente (scripts)"],
   ["statusText_absolutePathAfterEquals_keepsLastElement", "réglage BACKUP_CONFIG=/home/u/bot/scripts/backup-onedrive.env illisible", "réglage BACKUP_CONFIG=backup-onedrive.env illisible"],
   ["statusText_absolutePathsInQuotes_keepLastElement", `chemins '/home/u/a/base.sqlite' et "/home/u/c/my.cnf"`, "chemins 'base.sqlite' et my.cnf"],
-  ["statusText_relativePathAndRemote_unchanged", "voir doc/backup-onedrive.md vers distant:BlueGenji/backups", "voir doc/backup-onedrive.md vers distant:BlueGenji/backups"],
+  ["statusText_relativePathAndRemote_unchanged", "voir doc/backup-cloud.md vers distant:BlueGenji/backups", "voir doc/backup-cloud.md vers distant:BlueGenji/backups"],
   ["statusText_quotesBackslashControlChars_removedNewlineBecomesSpace", 'a"b\\c\td\ne', "abc d e"],
 ];
 
