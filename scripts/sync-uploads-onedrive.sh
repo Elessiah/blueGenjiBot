@@ -127,9 +127,12 @@ rclone delete "$RCLONE_REMOTE:$REMOTE_DIR" \
 # `rclone listremotes --long` rend « nom: type » ; seul un remote `crypt` chiffre.
 REMOTE_TYPE="$(rclone listremotes --long 2>/dev/null \
   | awk -v name="$UPLOADS_RCLONE_REMOTE:" '$1 == name { print $2 }')"
-[[ -n "$REMOTE_TYPE" ]] || die "remote rclone inconnu : $UPLOADS_RCLONE_REMOTE"
+# Le nom du remote ne va qu'au journal : le texte du `die` remonte jusqu'au
+# statut de la sauvegarde, relu sur Discord (/backup-check, rapport du lundi).
+[[ -n "$REMOTE_TYPE" ]] \
+  || { echo "[uploads] remote : $UPLOADS_RCLONE_REMOTE" >&2; die "remote rclone des images inconnu (UPLOADS_RCLONE_REMOTE)"; }
 if [[ "$REMOTE_TYPE" != "crypt" ]]; then
-  die "le remote $UPLOADS_RCLONE_REMOTE n'est pas chiffré (type $REMOTE_TYPE) — voir doc/backup-onedrive.md"
+  die "le remote des images n'est pas chiffré (type $REMOTE_TYPE) — voir doc/backup-onedrive.md"
 fi
 
 # Garde-fou du miroir : un dossier vide (chemin changé au redéploiement, disque
@@ -151,7 +154,7 @@ rclone sync "$UPLOADS_DIR" "$DEST" \
   --min-age 1m \
   "${PROVIDER_FLAGS[@]}" \
   --transfers 4 --retries 3 --low-level-retries 10 \
-  || die "synchronisation vers $DEST impossible"
+  || { echo "[uploads] destination : $DEST" >&2; die "synchronisation des images impossible"; }
 
 # --- Logos en quarantaine -------------------------------------------------------
 # Miroir lui aussi, et sans garde-fou de dossier **vide** : le site ne crée le
@@ -170,7 +173,7 @@ if [[ -d "$QUARANTINE_DIR" ]]; then
     --min-age 1m \
     "${PROVIDER_FLAGS[@]}" \
     --retries 3 --low-level-retries 10 \
-    || die "synchronisation des logos en quarantaine impossible ($QUARANTINE_DEST)"
+    || { echo "[uploads] destination : $QUARANTINE_DEST" >&2; die "synchronisation des logos en quarantaine impossible"; }
 fi
 
 # --- Journal des suppressions --------------------------------------------------
@@ -180,7 +183,7 @@ JOURNAL_DEST="$UPLOADS_RCLONE_REMOTE:$DELETION_JOURNAL_REMOTE_DIR/account-deleti
 if [[ -f "$DELETION_JOURNAL_PATH" ]]; then
   rclone copyto "$DELETION_JOURNAL_PATH" "$JOURNAL_DEST" \
     "${PROVIDER_FLAGS[@]}" --retries 3 \
-    || die "envoi du journal des suppressions impossible ($JOURNAL_DEST)"
+    || { echo "[uploads] destination : $JOURNAL_DEST" >&2; die "envoi du journal des suppressions impossible"; }
 else
   # Aucune suppression consignée (ou journal retiré) : rien ne doit rester en face.
   rclone deletefile "$JOURNAL_DEST" "${PROVIDER_FLAGS[@]}" >/dev/null 2>&1 || true

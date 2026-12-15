@@ -18,7 +18,8 @@
  *    figurer dans `backup-recipients.txt`, sans quoi les sauvegardes sont
  *    chiffrées pour une clé que le bot ne détient pas. Elle est **montrée**
  *    (une clé publique n'est pas un secret) pour que le propriétaire la
- *    compare à sa copie hors ligne.
+ *    compare à sa copie hors ligne — par son empreinte SHA-256 quand elle est
+ *    post-quantique (`age1pq1…`, trop longue pour un message Discord).
  *
  * Ce qui part sur Discord ne contient ni chemin, ni nom d'hôte, ni nom de
  * remote, ni sortie d'erreur d'une commande (qui en porterait) : seulement un
@@ -42,6 +43,7 @@
  */
 
 import type { ChildProcess, SpawnOptions } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -563,6 +565,22 @@ export function parseRecipients(content: string): string[] {
 }
 
 /**
+ * Nombre de lignes utiles (ni vides, ni commentaire) du fichier des
+ * destinataires qui ne sont pas une clé post-quantique `age1pq1…` : le script
+ * de sauvegarde refuse la moindre d'entre elles (`backup-onedrive.sh`, 0 bis).
+ * Même lecture que le script, sans `trim` : seul un `\r` final est retiré ; un
+ * espace en bord de ligne, une marque d'ordre (BOM) ou un `#` précédé d'espaces
+ * y font refuser la ligne, donc ici aussi (sinon ✅ puis échec la nuit).
+ * @param content Contenu du fichier.
+ * @returns Le nombre de lignes refusées.
+ */
+export function countNonPostQuantumRecipients(content: string): number {
+  return content
+    .split(/\r?\n/)
+    .filter((line) => line !== "" && !line.startsWith("#") && !/^age1pq1[02-9ac-hj-np-z]+$/.test(line)).length;
+}
+
+/**
  * Contrôle 3 : la clé privée du bot correspond à une clé de chiffrement.
  * @param config Configuration.
  * @param deps Dépendances.
@@ -614,6 +632,18 @@ export async function checkRecipientKey(
     };
   }
   publicKey = matching;
+  // Le script de sauvegarde refuse tout destinataire classique : trois « ✅ »
+  // ne doivent pas cacher une sauvegarde de la nuit qui échouera.
+  if (countNonPostQuantumRecipients(content) > 0) {
+    return {
+      result: {
+        label,
+        ok: false,
+        detail: "backup-recipients.txt contient une clé non post-quantique (age1pq1 seulement) : la sauvegarde de la nuit sera refusée — voir doc/backup-onedrive.md",
+      },
+      publicKey,
+    };
+  }
   return { result: { label, ok: true, detail: "correspond à backup-recipients.txt" }, publicKey };
 }
 
@@ -648,6 +678,35 @@ export function backupChecksPassed(report: BackupCheckReport): boolean {
 }
 
 /**
+ * Longueur au-delà de laquelle la clé publique est montrée par son empreinte.
+ * Une clé classique (`age1…`) en fait une soixantaine ; une clé post-quantique
+ * (`age1pq1…`) près de 2 000, soit à elle seule la limite d'un message Discord :
+ * le rapport ne partirait plus.
+ */
+export const PUBLIC_KEY_DISPLAY_MAX = 100;
+
+/**
+ * Ligne de la clé publique du rapport : la clé elle-même si elle est courte,
+ * sinon son empreinte SHA-256 (de la clé suivie d'un saut de ligne, ce que
+ * `sha256sum` calcule sur une ligne de `age-keygen -y`).
+ * @param publicKey Clé publique, ou `null`.
+ * @returns Le texte, sur deux lignes au plus.
+ */
+export function formatPublicKeyLine(publicKey: string | null): string {
+  if (!publicKey) {
+    return "🔑 Clé publique des sauvegardes : indisponible.";
+  }
+  if (publicKey.length <= PUBLIC_KEY_DISPLAY_MAX) {
+    return `🔑 Clé publique des sauvegardes : \`${publicKey}\`\n` +
+      "Compare-la à ta copie hors ligne : `age-keygen -y <copie>` doit afficher exactement cette clé.";
+  }
+  const fingerprint = createHash("sha256").update(publicKey + "\n").digest("hex");
+  return `🔑 Empreinte SHA-256 de la clé publique des sauvegardes : \`${fingerprint}\`\n` +
+    "Compare-la à ta copie hors ligne : `age-keygen -y <copie> | while read -r k; do printf '%s\\n' \"$k\" | sha256sum; done` " +
+    "doit afficher exactement cette empreinte.";
+}
+
+/**
  * Met le rapport en forme pour Discord. Les échecs sont dans un bloc `diff`,
  * où Discord rend en **rouge** les lignes qui commencent par `-` : un échec
  * doit se voir sans lire.
@@ -657,10 +716,7 @@ export function backupChecksPassed(report: BackupCheckReport): boolean {
 export function formatBackupChecks(report: BackupCheckReport): string {
   const lines = report.checks.map((check) => `${check.ok ? "✅" : "❌"} ${check.label} : ${check.detail}`);
   const failures = report.checks.filter((check) => !check.ok);
-  const keyLine = report.publicKey
-    ? `🔑 Clé publique des sauvegardes : \`${report.publicKey}\`\n` +
-      "Compare-la à ta copie hors ligne : `age-keygen -y <copie>` doit afficher exactement cette clé."
-    : "🔑 Clé publique des sauvegardes : indisponible.";
+  const keyLine = formatPublicKeyLine(report.publicKey);
   const failureLines = failures.map((check) => "- ÉCHEC " + check.label.toUpperCase()).join("\n");
   const block = failures.length > 0 ? `\n\`\`\`diff\n${failureLines}\n\`\`\`` : "";
   return `Vérification de restauration :\n${lines.join("\n")}${block}\n${keyLine}`;

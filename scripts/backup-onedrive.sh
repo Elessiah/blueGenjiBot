@@ -229,12 +229,25 @@ JSON
   } || echo "[backup] historique des statuts non écrit." >&2
 }
 
+# Texte d'erreur du statut, relu tel quel sur Discord (/backup-check, rapport
+# du lundi) : un chemin absolu (en début de texte, après une espace, « ( », « = »
+# ou un guillemet) n'y garde que son dernier élément (ni compte ni dossier
+# d'installation) — le journal, lui, garde la cause complète. Seul le texte
+# jusqu'à une espace est réduit : les chemins de la configuration n'en
+# contiennent pas. Aucune cause ne cite un nom de remote : il ne va qu'au
+# journal.
+# Antislash, guillemet et caractères de contrôle (tabulation, retour chariot
+# d'une sortie rclone) casseraient le JSON, et un JSON invalide ferait
+# afficher au bot « aucune sauvegarde » au lieu de la vraie cause de l'échec
+# — ou retirerait l'échec de l'historique relu par le rapport du lundi.
+status_text() {
+  printf '%s' "$1" | tr '\n\r\t' '   ' \
+    | sed -E 's#(^|[ (='\''"])/([^ ()]*/)?([^/ ()]+)/?#\1\3#g' \
+    | tr -d '\000-\037\\"'
+}
+
 fail() {
-  # Antislash, guillemet et caractères de contrôle (tabulation, retour chariot
-  # d'une sortie rclone) casseraient le JSON, et un JSON invalide ferait
-  # afficher au bot « aucune sauvegarde » au lieu de la vraie cause de l'échec
-  # — ou retirerait l'échec de l'historique relu par le rapport du lundi.
-  STATUS_ERROR="$(printf '%s' "$1" | tr '\n\r\t' '   ' | tr -d '\000-\037\\"')"
+  STATUS_ERROR="$(status_text "$1")"
   # La cause part au journal d'abord : un statut impossible à écrire ne la tait pas.
   echo "[backup] ÉCHEC : $1" >&2
   write_status || true
@@ -253,6 +266,54 @@ PURGE_MARGIN_HOURS=3
 for binary in sqlite3 tar age rclone; do
   command -v "$binary" >/dev/null 2>&1 || fail "binaire manquant : $binary"
 done
+
+# --- 0 bis. Chiffrement post-quantique ---------------------------------------
+# L'archive porte le dump complet du site et part chez un tiers : chiffrée pour
+# une clé classique (X25519), une copie prise aujourd'hui serait lisible demain
+# par un ordinateur quantique. Seules les clés hybrides ML-KEM-768 + X25519
+# d'age (`age1pq1…`, age 1.3.0 au moins) sont acceptées, sans exception : aucun
+# réglage ne rouvre le chiffrement classique. Vérifié avant tout travail, pour
+# qu'une mauvaise configuration laisse un statut lisible et rien en clair.
+AGE_PQ_MIN_VERSION="1.3.0"
+
+# `age --version` rend « v1.4.0 » (binaire officiel) ; une version illisible
+# (paquet de distribution « (devel) », sortie vide) est refusée, comme une
+# préversion (« v1.3.0-rc.1 ») : seul le format définitif des clés est sûr.
+age_version_supports_pq() {
+  local version="${1#v}"
+  [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+$ ]] || return 1
+  local major=$((10#${BASH_REMATCH[1]})) minor=$((10#${BASH_REMATCH[2]}))
+  (( major > 1 || (major == 1 && minor >= 3) ))
+}
+
+# Chaque ligne utile du fichier des destinataires doit être une clé `age1pq1…`
+# (alphabet bech32) ; commentaires (`#`) et lignes vides sont ignorés, comme par
+# age. Le refus cite le numéro de la ligne, jamais son contenu (le chemin du
+# fichier ne va qu'au journal : voir status_text).
+# Le fichier est lu **une seule fois** : copié dans le dossier de travail, la
+# copie est validée puis c'est elle que `age` reçoit — une modification du
+# fichier d'origine entre le contrôle et le chiffrement (minutes plus tard)
+# ne peut donc pas faire chiffrer pour des clés que le contrôle n'a pas vues.
+check_pq_recipients() {
+  local line number=0 count=0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    number=$((number + 1))
+    line="${line%$'\r'}"
+    [[ -z "$line" || "$line" == "#"* ]] && continue
+    [[ "$line" =~ ^age1pq1[02-9ac-hj-np-z]+$ ]] \
+      || fail "destinataire non post-quantique ($AGE_RECIPIENTS_FILE, ligne $number) : seules les clés age1pq1 sont acceptées — voir doc/backup-onedrive.md"
+    count=$((count + 1))
+  done < "$PQ_RECIPIENTS_COPY"
+  (( count > 0 )) || fail "aucune clé de chiffrement dans $AGE_RECIPIENTS_FILE"
+}
+
+AGE_VERSION="$(age --version 2>/dev/null | head -n 1 | tr -d '\r' | cut -c 1-40)" || AGE_VERSION=""
+age_version_supports_pq "$AGE_VERSION" \
+  || fail "age ${AGE_VERSION:-de version illisible} refusé : $AGE_PQ_MIN_VERSION au moins pour les clés post-quantiques — voir doc/backup-onedrive.md"
+[[ -f "$AGE_RECIPIENTS_FILE" ]] || fail "clé de chiffrement absente ($AGE_RECIPIENTS_FILE)"
+PQ_RECIPIENTS_COPY="$WORK_DIR/recipients.txt"
+cp "$AGE_RECIPIENTS_FILE" "$PQ_RECIPIENTS_COPY" || fail "clé de chiffrement illisible ($AGE_RECIPIENTS_FILE)"
+check_pq_recipients
 
 # --- 1. Snapshot SQLite -------------------------------------------------------
 # `.backup` (et non une copie fichier) : la base est lue pendant que le bot écrit.
@@ -281,8 +342,8 @@ CONTENTS=(database.sqlite)
 tar -cf "$ARCHIVE" -C "$WORK_DIR" "${CONTENTS[@]}" \
   || fail "création de l'archive impossible"
 
-[[ -f "$AGE_RECIPIENTS_FILE" ]] || fail "clé de chiffrement absente ($AGE_RECIPIENTS_FILE)"
-age --encrypt --recipients-file "$AGE_RECIPIENTS_FILE" \
+# Destinataires post-quantiques et version d'age déjà vérifiés (0 bis).
+age --encrypt --recipients-file "$PQ_RECIPIENTS_COPY" \
   --output "$ARCHIVE.age" "$ARCHIVE" \
   || fail "chiffrement age impossible"
 rm -f "$ARCHIVE"
@@ -292,7 +353,7 @@ STATUS_SIZE="$(stat -c %s "$ARCHIVE.age")"
 # --- 4. Envoi vers le stockage distant ---------------------------------------
 rclone copy "$ARCHIVE.age" "$RCLONE_REMOTE:$REMOTE_DIR" \
   --transfers 1 --retries 3 --low-level-retries 10 \
-  || fail "envoi rclone vers $RCLONE_REMOTE:$REMOTE_DIR impossible"
+  || { echo "[backup] destination : $RCLONE_REMOTE:$REMOTE_DIR" >&2; fail "envoi rclone de l'archive impossible"; }
 
 # --- 5. Rétention -------------------------------------------------------------
 # Un échec de purge ne doit pas invalider une sauvegarde déjà envoyée.
