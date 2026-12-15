@@ -28,13 +28,13 @@ function bashBlockAfter(marker: string): string {
   return DOC.slice(start + 8, end);
 }
 
-/** Le sous-shell de vérification du bloc (de « ( » à « ) »), seul. */
+/** Le sous-shell de vérification du bloc (de « ( » à « ) », suite `&& {` exclue), seul. */
 function verifiedSubshell(block: string): string {
   const lines = block.split("\n");
   const open = lines.indexOf("(");
-  const close = lines.indexOf(")");
+  const close = lines.findIndex((line) => line === ")" || line === ") && {");
   assert.ok(open >= 0 && close > open, "sous-shell introuvable");
-  return lines.slice(open, close + 1).join("\n");
+  return [...lines.slice(open, close), ")"].join("\n");
 }
 
 const RCLONE_BLOCK = bashBlockAfter("dig +short key.rclone.org txt");
@@ -164,6 +164,15 @@ test("runbookAge_pinnedDigestAndSigsumKeys_present", () => {
   assert.match(AGE_BLOCK, /AAAAC3NzaC1lZDI1NTE5AAAAIM1WpnEswJLPzvXJDiswowy48U\+G\+G1kmgwUE2eaRHZG/);
   assert.match(AGE_BLOCK, /AAAAC3NzaC1lZDI1NTE5AAAAIAz2WM5CyPLqiNjk7CLl4roDXwKhQ0QExXLebukZEZFS/);
   assert.match(AGE_BLOCK, /-P sigsum-generic-2025-1/);
+});
+
+test("runbookAge_cleanupGatedOnVerifiedInstall_keepsAptAgeOnFailure", () => {
+  const lines = AGE_BLOCK.split("\n");
+  const gate = lines.indexOf(") && {");
+  const removal = lines.findIndex((line) => line.includes("apt remove -y age"));
+  assert.ok(gate >= 0, "le ménage doit dépendre du sous-shell vérifié");
+  assert.ok(removal > gate, "le retrait de l'ancien age doit suivre la vérification");
+  assert.equal(lines.at(-1), "}");
 });
 
 test("runbookAge_goRemoval_onlyInstalledPackagesNoSilencedError", () => {
