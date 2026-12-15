@@ -18,6 +18,7 @@
 
 import type { ChatInputCommandInteraction, Client } from "discord.js";
 import { checkPermissions } from "./checkPermissions.js";
+import { isBotOwner } from "./requireOwner.js";
 import { safeReply } from "../safe/safeReply.js";
 import { sendLog } from "../safe/sendLog.js";
 import { warnRefusalOnce } from "./refusalWarn.js";
@@ -86,7 +87,7 @@ export async function logRefusalOnce(client: Client, command: string, line: stri
  * @returns `true` pour le titulaire du bot (`OWNER_ID`) ou la présidence (`PRESIDENT`), qui voient les données de tous les serveurs.
  */
 export function isOwnerOrPresident(userId: string): boolean {
-    return (Boolean(process.env.OWNER_ID) && userId === process.env.OWNER_ID)
+    return isBotOwner(userId)
         || (Boolean(process.env.PRESIDENT) && userId === process.env.PRESIDENT);
 }
 

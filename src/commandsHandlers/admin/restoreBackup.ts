@@ -17,7 +17,9 @@ import {
 import { restoreDatabase, type RestoreResult } from "../../backup/restoreDatabase.js";
 import { runDataRetention } from "../../privacy/dataRetention.js";
 import { purgeFeedIdentifiers } from "../../feed/feedBus.js";
-import { endOperation, tryBeginOperation } from "../../backup/operationLock.js";
+import { backupNowPlanFromEnv } from "../../backup/backupNow.js";
+import { readRunningSince } from "../../backup/backupStatus.js";
+import { endOperation, tryBeginOperation, type BackupOperation } from "../../backup/operationLock.js";
 import { requireOwner } from "../../check/requireOwner.js";
 import { safeReply } from "../../safe/safeReply.js";
 import { langOf, type Lang } from "../../tournament/staffMessageView.js";
@@ -33,6 +35,50 @@ export const RESTORE_DURING_BACKUP_REFUSAL: Record<Lang, string> = {
 export const RESTORE_DURING_RESTORE_REFUSAL: Record<Lang, string> = {
   fr: "❌ Une restauration est déjà en cours : attends son résultat.",
   en: "❌ A restore is already in progress: wait for its result.",
+};
+
+/** Refus d'une restauration pendant une sauvegarde du cron (marqueur du script). */
+export const RESTORE_DURING_CRON_REFUSAL: Record<Lang, string> = {
+  fr: "❌ Une sauvegarde planifiée est en cours sur la machine du bot : relance la restauration une fois qu'elle est finie.",
+  en: "❌ A scheduled backup is running on the bot's machine: start the restore again once it is done.",
+};
+
+/** Ce qui empêche une restauration de partir. */
+export type RestoreBlocker = BackupOperation | "cron-running";
+
+/**
+ * Prend le verrou `restore` (`operationLock.ts`), puis vérifie qu'aucune
+ * sauvegarde du cron (ou laissée par un redémarrage du bot) ne tourne : son
+ * marqueur, relu comme le fait `/backup-now`. Sur refus, le verrou est rendu.
+ * @param statusPath Statut du script, dont le marqueur `.running` est relu.
+ * @param runningSince Lecture du marqueur, injectable pour les tests.
+ * @returns `null` si la restauration peut partir (verrou tenu) ; sinon ce qui la bloque.
+ */
+export async function reserveRestore(
+  statusPath: string = backupNowPlanFromEnv().statusPath,
+  runningSince: (statusPath: string) => Promise<number | null> = readRunningSince,
+): Promise<RestoreBlocker | null> {
+  const held = tryBeginOperation("restore");
+  if (held !== null) {
+    return held;
+  }
+  try {
+    if ((await runningSince(statusPath)) !== null) {
+      endOperation("restore");
+      return "cron-running";
+    }
+  } catch (error) {
+    endOperation("restore");
+    throw error;
+  }
+  return null;
+}
+
+/** Refus d'une restauration, selon ce qui la bloque. */
+const RESTORE_BLOCKED_REFUSALS: Record<RestoreBlocker, Record<Lang, string>> = {
+  backup: RESTORE_DURING_BACKUP_REFUSAL,
+  restore: RESTORE_DURING_RESTORE_REFUSAL,
+  "cron-running": RESTORE_DURING_CRON_REFUSAL,
 };
 
 /** Nombre d'archives montrées quand la commande est lancée sans `archive`. */
@@ -235,13 +281,19 @@ export async function restoreBackup(
     return;
   }
 
-  // Une sauvegarde à la demande archiverait une base à moitié remplacée : la
-  // restauration attend qu'elle finisse (`operationLock.ts`), et la tient
-  // à l'écart jusqu'au bout.
-  const held = tryBeginOperation("restore");
-  if (held !== null) {
-    const refusal = held === "backup" ? RESTORE_DURING_BACKUP_REFUSAL : RESTORE_DURING_RESTORE_REFUSAL;
-    await safeReply(interaction, refusal[langOf(interaction.locale)], true, true);
+  // Une sauvegarde (à la demande ou du cron) archiverait une base à moitié
+  // remplacée : la restauration attend qu'elle finisse (`operationLock.ts`,
+  // marqueur du script), et tient `/backup-now` à l'écart jusqu'au bout.
+  let blocker: RestoreBlocker | null;
+  try {
+    blocker = await reserveRestore();
+  } catch (error) {
+    console.error("[restore-backup] Marqueur de sauvegarde illisible :", (error as Error).message);
+    await safeReply(interaction, "❌ Restauration annulée : détail dans les journaux pm2.", true, true);
+    return;
+  }
+  if (blocker !== null) {
+    await safeReply(interaction, RESTORE_BLOCKED_REFUSALS[blocker][langOf(interaction.locale)], true, true);
     return;
   }
 

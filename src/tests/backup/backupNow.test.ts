@@ -22,6 +22,7 @@ import {
 import { currentOperation, endOperation, tryBeginOperation } from "../../backup/operationLock.js";
 import type { BackupStatus } from "../../backup/backupStatus.js";
 import { isBotOwner } from "../../check/requireOwner.js";
+import { RESTORE_DURING_CRON_REFUSAL, reserveRestore } from "../../commandsHandlers/admin/restoreBackup.js";
 
 /**
  * `/backup-now` : verrou partagé avec `/restore-backup`, quota, lancement du
@@ -69,6 +70,12 @@ function fakeSpawn(child: FakeChild) {
     return child as unknown as ChildProcess;
   };
   return { spawnFn, calls };
+}
+
+/** Statut relu avant le départ (`before`), puis après l'exécution (`after`). */
+function statusSequence(before: BackupStatus | null, after: BackupStatus | null) {
+  let calls = 0;
+  return async (): Promise<BackupStatus | null> => (calls++ === 0 ? before : after);
 }
 
 const clearDeps = {
@@ -208,6 +215,7 @@ test("runBackupScript_spawnArgs_noShellFixedArgvMinimalEnv", async () => {
     assert.deepEqual(calls[0].args, []);
     assert.equal(calls[0].options.shell, false);
     assert.equal(calls[0].options.env?.BACKUP_CONFIG, PLAN.configPath);
+    assert.equal(calls[0].options.env?.STATUS_FILE, PLAN.statusPath);
     assert.equal(calls[0].options.env?.PATH, "/usr/local/bin:/usr/bin:/bin");
     assert.equal(calls[0].options.env?.DISCORD_TOKEN, undefined);
   } finally {
@@ -330,6 +338,7 @@ test("executeBackupNow_anyOutcome_releasesLock", async () => {
   const child = new FakeChild();
   const { spawnFn } = fakeSpawn(child);
   const pending = executeBackupNow(PLAN, START, { ...clearDeps, spawnFn, readStatus: async () => null, now: () => ENDED });
+  await new Promise(setImmediate);
   child.emit("close", 1);
   assert.equal((await pending).reason, "no-status");
   assert.equal(currentOperation(), null);
@@ -344,10 +353,96 @@ test("executeBackupNow_failure_logsStatusErrorToPm2Only", async () => {
     ...clearDeps,
     spawnFn,
     logError: (line) => errors.push(line),
-    readStatus: async () => status({ ok: false, error: "envoi rclone de l'archive impossible" }),
+    readStatus: statusSequence(null, status({ ok: false, error: "envoi rclone de l'archive impossible" })),
     now: () => ENDED,
   });
+  await new Promise(setImmediate);
   child.emit("close", 1);
   assert.equal((await pending).reason, "failed");
   assert.match(errors.join("\n"), /envoi rclone de l'archive impossible/);
+});
+
+test("isStatusFromRun_sameDateAsPreStartStatus_false", () => {
+  assert.equal(isStatusFromRun(status({ date: "2026-12-15T10:00:00+00:00" }), START + 400, "2026-12-15T10:00:00+00:00"), false);
+});
+
+test("isStatusFromRun_newDateDifferentFromPrevious_true", () => {
+  assert.equal(isStatusFromRun(status(), START, "2026-12-13T22:49:00+00:00"), true);
+});
+
+test("backupNowOutcome_cronStatusSameSecondUnchanged_noStatusFailure", () => {
+  const cron = status({ date: "2026-12-15T10:00:00+00:00" });
+  const outcome = backupNowOutcome(OK_RUN, cron, START + 400, ENDED, cron.date);
+  assert.equal(outcome.reason, "no-status");
+  assert.equal(outcome.sizeBytes, 0);
+});
+
+test("executeBackupNow_statusUnchangedAcrossRun_noStatus", async () => {
+  tryBeginOperation("backup");
+  const child = new FakeChild();
+  const { spawnFn } = fakeSpawn(child);
+  const same = status({ date: "2026-12-15T10:00:00+00:00" });
+  const pending = executeBackupNow(PLAN, START, { ...clearDeps, spawnFn, readStatus: async () => same, now: () => ENDED });
+  await new Promise(setImmediate);
+  child.emit("close", 0);
+  assert.equal((await pending).reason, "no-status");
+  assert.equal(currentOperation(), null);
+});
+
+test("executeBackupNow_statusReadBeforeSpawnThenFresh_ok", async () => {
+  tryBeginOperation("backup");
+  const child = new FakeChild();
+  const order: string[] = [];
+  const spawnFn = (_command: string, _args: string[], _options: SpawnOptions): ChildProcess => {
+    order.push("spawn");
+    return child as unknown as ChildProcess;
+  };
+  const sequence = statusSequence(status({ date: "2026-12-13T22:49:00+00:00" }), status());
+  const readStatus = async () => {
+    order.push("read");
+    return sequence();
+  };
+  const pending = executeBackupNow(PLAN, START, { ...clearDeps, spawnFn, readStatus, now: () => ENDED });
+  await new Promise(setImmediate);
+  child.emit("close", 0);
+  assert.equal((await pending).reason, "ok");
+  assert.deepEqual(order, ["read", "spawn", "read"]);
+});
+
+test("runBackupScript_noCloseAfterSigkill_resolvesTimedOutAfterGrace", async () => {
+  const child = new FakeChild();
+  const { spawnFn } = fakeSpawn(child);
+  const errors: string[] = [];
+  const actual = await runBackupScript(PLAN, { ...clearDeps, spawnFn, logError: (line) => errors.push(line), timeoutMs: 10, killGraceMs: 10 });
+  assert.deepEqual(actual, { code: null, timedOut: true, spawnFailed: false });
+  assert.deepEqual(child.signals, ["SIGTERM", "SIGKILL"]);
+  assert.match(errors.join("\n"), /ne s'est pas fermé après SIGKILL/);
+});
+
+// --- restoreBackup.reserveRestore ----------------------------------------------
+
+test("reserveRestore_free_takesRestoreLock", async () => {
+  assert.equal(await reserveRestore(PLAN.statusPath, async () => null), null);
+  assert.equal(currentOperation(), "restore");
+});
+
+test("reserveRestore_backupHeld_returnsBackup", async () => {
+  tryBeginOperation("backup");
+  assert.equal(await reserveRestore(PLAN.statusPath, async () => null), "backup");
+  assert.equal(currentOperation(), "backup");
+});
+
+test("reserveRestore_cronMarker_returnsCronRunningAndReleases", async () => {
+  assert.equal(await reserveRestore(PLAN.statusPath, async () => START), "cron-running");
+  assert.equal(currentOperation(), null);
+});
+
+test("reserveRestore_markerReadThrows_releasesAndRethrows", async () => {
+  await assert.rejects(reserveRestore(PLAN.statusPath, async () => { throw new Error("EACCES"); }), /EACCES/);
+  assert.equal(currentOperation(), null);
+});
+
+test("RESTORE_DURING_CRON_REFUSAL_frAndEn", () => {
+  assert.match(RESTORE_DURING_CRON_REFUSAL.fr, /sauvegarde planifiée/);
+  assert.match(RESTORE_DURING_CRON_REFUSAL.en, /scheduled backup/);
 });

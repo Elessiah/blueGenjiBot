@@ -70,8 +70,8 @@ export const BACKUP_NOW_TEXTS: Record<Lang, {
       cooldown: (retryInMs) => `❌ Une sauvegarde a été lancée il y a moins de ${minutes(BACKUP_NOW_COOLDOWN_MS)} min. Réessaie dans ${minutes(retryInMs)} min.`,
       "script-missing": () => "❌ Script de sauvegarde introuvable ou non exécutable sur la machine du bot (détail dans les journaux pm2).",
     },
-    started: `⏳ Sauvegarde lancée : bases du bot et du site, puis images. Le résultat s'affiche ici (en message privé si elle dépasse 14 min ; arrêt forcé à ${minutes(BACKUP_NOW_TIMEOUT_MS)} min). L'archive porte la date du jour : celle d'aujourd'hui, s'il y en a une, est remplacée.`,
-    success: (o) => `✅ Sauvegarde terminée en ${formatDuration(o.durationMs)} : ${o.parts || "base"}, ${formatArchiveSize(o.sizeBytes, "fr")}. L'archive du jour est à jour ; conservation inchangée (30 jours).`,
+    started: `⏳ Sauvegarde lancée. Le résultat s'affiche ici (en message privé si elle dépasse 14 min ; arrêt forcé à ${minutes(BACKUP_NOW_TIMEOUT_MS)} min). L'archive porte la date du jour : celle d'aujourd'hui, s'il y en a une, est remplacée.`,
+    success: (o) => `✅ Sauvegarde terminée en ${formatDuration(o.durationMs)} : ${o.parts || "base"}, ${formatArchiveSize(o.sizeBytes, "fr")}. L'archive du jour est à jour ; durée de conservation inchangée.`,
     failures: {
       timeout: `❌ Sauvegarde arrêtée : pas finie au bout de ${minutes(BACKUP_NOW_TIMEOUT_MS)} min (détail dans les journaux pm2).`,
       spawn: "❌ Le script de sauvegarde n'a pas pu être lancé (détail dans les journaux pm2).",
@@ -88,8 +88,8 @@ export const BACKUP_NOW_TEXTS: Record<Lang, {
       cooldown: (retryInMs) => `❌ A backup was started less than ${minutes(BACKUP_NOW_COOLDOWN_MS)} min ago. Try again in ${minutes(retryInMs)} min.`,
       "script-missing": () => "❌ Backup script missing or not executable on the bot's machine (details in the pm2 logs).",
     },
-    started: `⏳ Backup started: bot and site databases, then images. The result will show here (by private message if it takes more than 14 min; forced stop at ${minutes(BACKUP_NOW_TIMEOUT_MS)} min). The archive is named after today's date: today's archive, if there is one, is replaced.`,
-    success: (o) => `✅ Backup finished in ${formatDuration(o.durationMs)}: ${o.parts || "database"}, ${formatArchiveSize(o.sizeBytes, "en")}. Today's archive is up to date; retention unchanged (30 days).`,
+    started: `⏳ Backup started. The result will show here (by private message if it takes more than 14 min; forced stop at ${minutes(BACKUP_NOW_TIMEOUT_MS)} min). The archive is named after today's date: today's archive, if there is one, is replaced.`,
+    success: (o) => `✅ Backup finished in ${formatDuration(o.durationMs)}: ${o.parts || "database"}, ${formatArchiveSize(o.sizeBytes, "en")}. Today's archive is up to date; retention period unchanged.`,
     failures: {
       timeout: `❌ Backup stopped: not finished after ${minutes(BACKUP_NOW_TIMEOUT_MS)} min (details in the pm2 logs).`,
       spawn: "❌ The backup script could not be started (details in the pm2 logs).",
@@ -135,7 +135,8 @@ async function sendOwnerPrivate(client: Client, content: string): Promise<void> 
 
 /**
  * Rend l'issue : en modifiant la réponse différée tant que Discord l'accepte,
- * sinon en message privé au propriétaire.
+ * sinon (fenêtre dépassée, ou modification refusée — réponse jamais différée,
+ * jeton expiré) en message privé au propriétaire. Ne lève jamais.
  * @param client Client Discord.
  * @param interaction Interaction en cours.
  * @param content Texte de l'issue.
@@ -150,8 +151,11 @@ async function deliver(
   deps: BackupNowCommandDeps,
 ): Promise<void> {
   if (now - interaction.createdTimestamp < INTERACTION_EDIT_WINDOW_MS) {
-    await safeReply(interaction, content, true, true);
-    return;
+    try {
+      if (await safeReply(interaction, content, true, true)) { return; }
+    } catch (error) {
+      console.error("[backup-now] réponse impossible :", (error as Error).message);
+    }
   }
   try {
     await (deps.sendPrivate ?? sendOwnerPrivate)(client, content);
@@ -214,7 +218,11 @@ export async function answerBackupNow(
     return;
   }
   console.log(`[backup-now] issue : ${outcome.reason} (${formatDuration(outcome.durationMs)}).`);
-  await discordLog(client, `Sauvegarde à la demande (/backup-now) : ${outcome.ok ? "succès" : "échec"}.`);
+  try {
+    await discordLog(client, `Sauvegarde à la demande (/backup-now) : ${outcome.ok ? "succès" : "échec"}.`);
+  } catch (error) {
+    console.error("[backup-now] journal Discord impossible :", (error as Error).message);
+  }
   await deliver(client, interaction, outcomeText(outcome, lang), now(), deps);
 }
 

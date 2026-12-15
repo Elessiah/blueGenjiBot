@@ -80,7 +80,7 @@ async function sendLog(client: Client,
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
         let sending = false;
         try {
-            owner ??= await client.users.fetch(process.env.OWNER_ID as string);
+            owner ??= await client.users.fetch(process.env.OWNER_ID?.trim() as string);
             if (copyToOwner) {
                 sending = true;
                 const sent = await owner.send(logPayload(message, kind));
@@ -195,7 +195,7 @@ async function logRefusalHandled(client: Client, error: unknown): Promise<boolea
         lastOwnerNoticeAt = Date.now();
         let owner: User | null = null;
         try {
-            owner = await client.users.fetch(process.env.OWNER_ID as string);
+            owner = await client.users.fetch(process.env.OWNER_ID?.trim() as string);
         } catch {
             // Titulaire illisible : rien n'est parti, le prochain signalement
             // retente l'avis.

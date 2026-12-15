@@ -9,16 +9,19 @@
  *   configuration est celle que relit `/backup-check`
  *   (`BACKUP_ONEDRIVE_ENV`, `BACKUP_CONFIG`, sinon `scripts/backup-onedrive.env`),
  *   transmise au script par `BACKUP_CONFIG`.
- * - Statut : `BACKUP_STATUS_PATH` (défaut du script), relu seulement s'il est
- *   **postérieur au lancement** : le statut d'une exécution précédente ne passe
- *   jamais pour celui-ci.
+ * - Statut : `BACKUP_STATUS_PATH` (défaut du script), transmis au script par
+ *   `STATUS_FILE` (sa configuration peut le redéfinir), relu seulement s'il est
+ *   **postérieur au lancement** et différent du statut relu avant le départ : le
+ *   statut d'une exécution précédente ne passe jamais pour celui-ci.
  * - Exclusion : verrou en mémoire partagé avec `/restore-backup`
  *   (`operationLock.ts`), marqueur du script pour une sauvegarde du cron.
  * - Quota : un lancement toutes les {@link BACKUP_NOW_COOLDOWN_MS}, en mémoire.
  * - Délai : au-delà de {@link BACKUP_NOW_TIMEOUT_MS}, le groupe de processus du
  *   script reçoit `SIGTERM` (son `trap EXIT` retire sa ligne du marqueur), puis
  *   `SIGKILL` après {@link KILL_GRACE_MS} — une ligne laissée par un `SIGKILL`
- *   porte un PID mort, que le bot et le script ignorent.
+ *   porte un PID mort, que le bot et le script ignorent. Si le processus ne se
+ *   ferme toujours pas (E/S bloquée), l'exécution est rendue en échec après un
+ *   second {@link KILL_GRACE_MS} : le verrou ne reste jamais tenu.
  *
  * La sortie du script ne va qu'aux journaux pm2 (préfixe `[backup-now]`) :
  * chemins, noms de remote et messages d'erreur ne partent jamais sur Discord.
@@ -241,7 +244,7 @@ export function runBackupScript(plan: BackupNowPlan, deps: BackupNowDeps = {}): 
     try {
       child = (deps.spawnFn ?? spawn)(plan.scriptPath, [], {
         cwd: process.cwd(),
-        env: { ...commandEnv(), BACKUP_CONFIG: plan.configPath },
+        env: { ...commandEnv(), BACKUP_CONFIG: plan.configPath, STATUS_FILE: plan.statusPath },
         stdio: ["ignore", "pipe", "pipe"],
         detached: process.platform !== "win32",
         shell: false,
@@ -264,7 +267,16 @@ export function runBackupScript(plan: BackupNowPlan, deps: BackupNowDeps = {}): 
       timedOut = true;
       logError(`[backup-now] délai de ${Math.round(timeoutMs / 60000)} min dépassé : arrêt du script.`);
       signalScript(child, "SIGTERM");
-      killTimer = setTimeout(() => signalScript(child, "SIGKILL"), graceMs);
+      killTimer = setTimeout(() => {
+        signalScript(child, "SIGKILL");
+        // Un processus qui ne se ferme pas (E/S bloquée, sortie gardée par un
+        // petit-enfant hors du groupe) ne garde pas le verrou indéfiniment.
+        killTimer = setTimeout(() => {
+          logError("[backup-now] le script ne s'est pas fermé après SIGKILL : exécution rendue en échec.");
+          finish({ code: null, timedOut: true, spawnFailed: false });
+        }, graceMs);
+        killTimer.unref?.();
+      }, graceMs);
       killTimer.unref?.();
     }, timeoutMs);
     timer.unref?.();
@@ -287,13 +299,17 @@ export interface BackupNowOutcome {
 
 /**
  * Dit si un statut a été écrit par l'exécution partie à `startedAt` : sa date
- * (à la seconde, écrite en fin d'exécution) n'est pas antérieure au départ.
+ * (à la seconde, écrite en fin d'exécution) n'est pas antérieure au départ, et
+ * ce n'est pas le statut déjà présent avant le départ (une exécution du cron
+ * finie dans la même seconde).
  * @param status Statut lu, ou `null`.
  * @param startedAt Départ de l'exécution (ms).
+ * @param previousDate Date du statut relu juste avant le départ, s'il y en avait un.
  * @returns `true` si le statut est celui de cette exécution.
  */
-export function isStatusFromRun(status: BackupStatus | null, startedAt: number): status is BackupStatus {
+export function isStatusFromRun(status: BackupStatus | null, startedAt: number, previousDate?: string | null): status is BackupStatus {
   if (!status) { return false; }
+  if (previousDate && status.date === previousDate) { return false; }
   const date = Date.parse(status.date);
   return Number.isFinite(date) && date >= Math.floor(startedAt / 1000) * 1000;
 }
@@ -304,11 +320,18 @@ export function isStatusFromRun(status: BackupStatus | null, startedAt: number):
  * @param status Statut relu après l'exécution.
  * @param startedAt Départ (ms).
  * @param endedAt Fin (ms).
+ * @param previousDate Date du statut présent avant le départ, s'il y en avait un.
  * @returns L'issue ; un succès exige un code 0 **et** un statut réussi de cette exécution.
  */
-export function backupNowOutcome(run: ScriptRun, status: BackupStatus | null, startedAt: number, endedAt: number): BackupNowOutcome {
+export function backupNowOutcome(
+  run: ScriptRun,
+  status: BackupStatus | null,
+  startedAt: number,
+  endedAt: number,
+  previousDate?: string | null,
+): BackupNowOutcome {
   const durationMs = Math.max(0, endedAt - startedAt);
-  const fresh = isStatusFromRun(status, startedAt) ? status : null;
+  const fresh = isStatusFromRun(status, startedAt, previousDate) ? status : null;
   const base = { sizeBytes: fresh?.sizeBytes ?? 0, parts: fresh?.parts ?? "", durationMs };
   if (run.spawnFailed) { return { ...base, ok: false, reason: "spawn" }; }
   if (run.timedOut) { return { ...base, ok: false, reason: "timeout" }; }
@@ -327,12 +350,14 @@ export function backupNowOutcome(run: ScriptRun, status: BackupStatus | null, st
  */
 export async function executeBackupNow(plan: BackupNowPlan, startedAt: number, deps: BackupNowDeps = {}): Promise<BackupNowOutcome> {
   const now = deps.now ?? Date.now;
+  const readStatus = deps.readStatus ?? readBackupStatus;
   try {
+    const previous = await readStatus(plan.statusPath);
     const run = await runBackupScript(plan, deps);
-    const status = await (deps.readStatus ?? readBackupStatus)(plan.statusPath);
-    const outcome = backupNowOutcome(run, status, startedAt, now());
+    const status = await readStatus(plan.statusPath);
+    const outcome = backupNowOutcome(run, status, startedAt, now(), previous?.date ?? null);
     if (!outcome.ok) {
-      const cause = isStatusFromRun(status, startedAt) && status.error ? ` — ${status.error}` : "";
+      const cause = isStatusFromRun(status, startedAt, previous?.date ?? null) && status.error ? ` — ${status.error}` : "";
       (deps.logError ?? console.error)(`[backup-now] échec (${outcome.reason}, code ${run.code ?? "aucun"})${cause}`);
     }
     return outcome;

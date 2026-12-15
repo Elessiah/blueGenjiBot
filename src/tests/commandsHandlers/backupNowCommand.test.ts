@@ -93,6 +93,12 @@ function clock(first: number, later: number): () => number {
   return () => (calls++ === 0 ? first : later);
 }
 
+/** Statut relu avant le départ (`before`), puis après l'exécution (`after`). */
+function statusSequence(before: BackupStatus | null, after: BackupStatus | null) {
+  let calls = 0;
+  return async (): Promise<BackupStatus | null> => (calls++ === 0 ? before : after);
+}
+
 function deps(overrides: Partial<BackupNowCommandDeps> = {}) {
   const discordLines: string[] = [];
   const privates: string[] = [];
@@ -102,7 +108,7 @@ function deps(overrides: Partial<BackupNowCommandDeps> = {}) {
     canRun: async () => true,
     runningSince: async () => null,
     spawnFn: scriptExiting(0),
-    readStatus: async () => status(),
+    readStatus: statusSequence(null, status()),
     log: () => {},
     logError: () => {},
     discordLog: async (_client, line) => {
@@ -159,13 +165,13 @@ test("answerBackupNow_owner_defersStartedThenSuccessText", async () => {
   assert.equal(replies[0].content, BACKUP_NOW_TEXTS.fr.started);
   assert.equal(
     replies[1].content,
-    "✅ Sauvegarde terminée en 3 min 12 s : sqlite+mysql+images, 12,4 Mo. L'archive du jour est à jour ; conservation inchangée (30 jours).",
+    "✅ Sauvegarde terminée en 3 min 12 s : sqlite+mysql+images, 12,4 Mo. L'archive du jour est à jour ; durée de conservation inchangée.",
   );
 });
 
 test("answerBackupNow_failureWithPathsInStderr_replyHasNoPathOrStderr", async () => {
   const { interaction, replies } = fakeInteraction("1");
-  const d = deps({ spawnFn: scriptExiting(1), readStatus: async () => status({ ok: false, error: "fichier d'identifiants MySQL introuvable (.mysql-backup.cnf)" }) });
+  const d = deps({ spawnFn: scriptExiting(1), readStatus: statusSequence(null, status({ ok: false, error: "fichier d'identifiants MySQL introuvable (.mysql-backup.cnf)" })) });
   await answerBackupNow(CLIENT, interaction, d.value);
   const all = [...replies.map((r) => r.content), ...d.discordLines].join("\n");
   assert.equal(replies[1].content, BACKUP_NOW_TEXTS.fr.failures.failed);
@@ -236,4 +242,36 @@ test("restoreBackup_duringBackupNow_lockTakenBeforeRestoreAndReleasedInFinally",
   assert.ok(lock > 0);
   assert.ok(lock < source.indexOf("fetchArchive(sources"));
   assert.match(source, /finally \{\r?\n\s+endOperation\("restore"\);/);
+});
+
+test("answerBackupNow_editFailsInsideWindow_fallsBackToPrivateMessage", async () => {
+  const { interaction } = fakeInteraction("1");
+  (interaction as unknown as { editReply: () => Promise<void> }).editReply = async () => {
+    throw new Error("Unknown interaction");
+  };
+  (interaction as unknown as { client: unknown }).client = { channels: { cache: { get: () => undefined } }, users: { fetch: async () => { throw new Error("no"); } } };
+  const d = deps({ now: clock(START, START + 60_000) });
+  await answerBackupNow(CLIENT, interaction, d.value);
+  assert.equal(d.privates.length, 1);
+  assert.match(d.privates[0], /^✅ Sauvegarde terminée en /);
+});
+
+test("answerBackupNow_outcomeDiscordLogThrows_resultStillDelivered", async () => {
+  const { interaction, replies } = fakeInteraction("1");
+  let calls = 0;
+  const d = deps({
+    discordLog: async () => {
+      if (calls++ > 0) throw new Error("salon supprimé");
+    },
+  });
+  await answerBackupNow(CLIENT, interaction, d.value);
+  assert.match(replies[1].content, /^✅ Sauvegarde terminée en /);
+});
+
+test("BACKUP_NOW_TEXTS_startedAndSuccess_noPartsListNoFixedRetention", () => {
+  const outcome = { ok: true, reason: "ok" as const, sizeBytes: 1024, parts: "sqlite", durationMs: 1000 };
+  assert.doesNotMatch(BACKUP_NOW_TEXTS.fr.started, /site|images/);
+  assert.doesNotMatch(BACKUP_NOW_TEXTS.en.started, /site|images/);
+  assert.doesNotMatch(BACKUP_NOW_TEXTS.fr.success(outcome), /30/);
+  assert.doesNotMatch(BACKUP_NOW_TEXTS.en.success(outcome), /30/);
 });

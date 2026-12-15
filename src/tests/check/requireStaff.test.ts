@@ -157,3 +157,22 @@ test("logRefusalOnce_otherCommand_independent", async () => {
   assert.equal(actual, true);
   assert.deepEqual(logs, ["a", "b"]);
 });
+
+test("isOwnerOrPresident_ownerIdWithTrailingWhitespace_true", () => {
+  process.env.OWNER_ID = "owner-1\r\n";
+  try {
+    assert.equal(isOwnerOrPresident("owner-1"), true);
+  } finally {
+    process.env.OWNER_ID = "owner-1";
+  }
+});
+
+test("isOwnerOrPresident_ownerUnsetEmptyId_false", () => {
+  delete process.env.OWNER_ID;
+  delete process.env.PRESIDENT;
+  try {
+    assert.equal(isOwnerOrPresident(""), false);
+  } finally {
+    process.env.OWNER_ID = "owner-1";
+  }
+});

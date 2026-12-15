@@ -820,7 +820,9 @@ tags Discord de joueurs qui avaient demandé leur suppression.
 éphémère) lance **tout de suite** la sauvegarde du cron : le même
 `scripts/backup-onedrive.sh`, pris dans le dossier du bot, avec la même
 configuration (`BACKUP_ONEDRIVE_ENV`, `BACKUP_CONFIG`, sinon
-`scripts/backup-onedrive.env`, transmise au script par `BACKUP_CONFIG`). Il est
+`scripts/backup-onedrive.env`, transmise au script par `BACKUP_CONFIG` ; le
+statut `BACKUP_STATUS_PATH` lui est passé par `STATUS_FILE`, que sa
+configuration peut redéfinir). Il est
 lancé sans shell, sans argument, avec l'environnement réduit des autres
 commandes de sauvegarde (voir plus bas : aucun secret du `.env` du bot) et le
 `PATH` figé de la ligne `PATH` du cron. Le dossier courant est celui du bot.
@@ -828,13 +830,15 @@ commandes de sauvegarde (voir plus bas : aucun secret du `.env` du bot) et le
 La réponse donne l'issue : réussie ou non, durée, parties sauvegardées
 (`sqlite+mysql+images`) et taille de l'archive. Elle est lue dans le statut
 (`BACKUP_STATUS_PATH`), **seulement s'il a été écrit par cette exécution**
-(daté d'après son lancement) : un statut plus ancien ne passe jamais pour le
-sien, l'exécution compte alors comme un échec. Aucun chemin, nom de remote ni
+(daté d'après son lancement, et différent du statut présent avant le départ) :
+un statut plus ancien ne passe jamais pour le sien, l'exécution compte alors
+comme un échec. Aucun chemin, nom de remote ni
 sortie du script ne part sur Discord : la sortie va aux journaux pm2 (préfixe
 `[backup-now]`), qui nomment aussi le compte qui l'a lancée ; le salon de
 journal Discord n'en reçoit qu'une ligne anonyme. Au-delà de 14 minutes, la
 réponse n'est plus modifiable (jeton d'interaction de 15 min) : l'issue arrive
-en message privé.
+en message privé — de même si la réponse ne peut plus être modifiée (réponse
+différée refusée, jeton expiré).
 
 - **Même jour** : l'archive porte la date du jour (`bluegenji-AAAA-MM-JJ.tar.age`).
   Lancée un jour où une archive existe déjà, la sauvegarde la **remplace** par
@@ -842,7 +846,8 @@ en message privé.
 - **Refus** : une sauvegarde déjà en cours (lancée par `/backup-now`, ou par le
   cron : marqueur `<statut>.running` dont le PID tourne), une restauration
   (`/restore-backup`) en cours — et réciproquement, `/restore-backup` refuse de
-  restaurer pendant un `/backup-now` —, un lancement il y a moins de
+  restaurer pendant un `/backup-now` ou une sauvegarde du cron (même
+  marqueur) —, un lancement il y a moins de
   10 minutes, un script absent ou non exécutable.
 - **Quota en mémoire** : un lancement toutes les 10 minutes. Le garder en base
   ne protégerait de rien de plus : la commande n'est ouverte qu'au
@@ -850,7 +855,9 @@ en message privé.
   reste visible par le marqueur du script.
 - **Délai** : 20 minutes. Au-delà, le groupe de processus du script reçoit
   `SIGTERM` (son `trap EXIT` retire sa ligne du marqueur), puis `SIGKILL`
-  10 secondes plus tard ; l'issue est un échec.
+  10 secondes plus tard ; l'issue est un échec. Si le processus ne se ferme
+  toujours pas 10 secondes après le `SIGKILL` (E/S bloquée), l'exécution est
+  rendue en échec quand même : le verrou ne reste pas tenu.
 - **Redémarrage du bot pendant une sauvegarde** : rien ne reste verrouillé.
   Le verrou de la commande vit en mémoire et disparaît avec le processus ; le
   script gère son marqueur seul (ligne retirée à la sortie, ou ignorée par le
