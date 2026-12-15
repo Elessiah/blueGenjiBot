@@ -3,7 +3,7 @@
  * (la purge des messages relayés elle-même vit dans
  * `messages/manageMsgExpiration.ts` ; ce module ne fait que la rattraper).
  *
- * Huit ménages, joués au démarrage, chaque nuit par la tâche `cron`
+ * Neuf ménages, joués au démarrage, chaque nuit par la tâche `cron`
  * existante et après une restauration de la base — aucun ordonnanceur de plus :
  *
  * - **messages relayés** : la purge à 7 jours (`manageMsgExpiration`) n'était
@@ -28,7 +28,10 @@
  *   `ROLLBACK_RETENTION_DAYS` (`backup/restoreDatabase.ts`) ;
  * - **absences terminées** : les lignes `Absence` dont le dernier jour est
  *   passé ne rappellent plus rien et sont supprimées (la ligne publiée au
- *   salon « Absences » reste, le registre étant définitif).
+ *   salon « Absences » reste, le registre étant définitif) ;
+ * - **lignes orphelines** : le service d'une annonce relayée nulle part
+ *   (`Bdd.purgeRelayOrphans`), et les filtres de rang d'un salon non relayé
+ *   qui a disparu — supprimé, ou serveur quitté (`forgetStaleRankFilters`).
  */
 
 import { DiscordAPIError, type Client, type Guild } from "discord.js";
@@ -64,7 +67,14 @@ export async function anonymizeOldActivity(client: Client): Promise<number | nul
 
 /**
  * Efface tout ce que la base garde d'un serveur quitté : sa configuration
- * (`forgetGuild`), puis ses salons relayés et leurs services.
+ * (`forgetGuild`), ses salons relayés et leurs services, et les filtres de
+ * rang de ses salons **pas encore relayés** quand ils sont connus
+ * (`channelIds` : relevés avant que discord.js ne vide le cache, voir
+ * `departedGuildChannels.ts` ; le rattrapage du démarrage ne les connaît pas,
+ * `forgetStaleRankFilters` les reprend dans la même passe de ménage).
+ * Le journal WAL est ensuite vidé (`Bdd.truncateWal`) : l'ancienne image des
+ * pages effacées n'y reste pas. Un vidage partiel ou en échec est noté dans
+ * le journal pm2 ; la passe de ménage suivante le reprend.
  *
  * Unique chemin d'oubli, partagé par `guildDelete` et le rattrapage du
  * démarrage : deux copies divergeraient à la prochaine table ajoutée. Le
@@ -75,13 +85,21 @@ export async function anonymizeOldActivity(client: Client): Promise<number | nul
  * voués à l'échec : les deux sont tentés, puis la première erreur remonte.
  * Ce qui reste est repris par le rattrapage suivant.
  * @param guildId Identifiant du serveur quitté.
- * @throws La première erreur rencontrée, une fois les deux étapes tentées.
+ * @param channelIds Salons connus du serveur quitté (aucun par défaut).
+ * @param options.truncateWal `false` quand l'appelant vide le journal lui-même
+ *   une fois tous ses effacements faits (passe de ménage) : un point de
+ *   contrôle par serveur serait autant d'écritures pour rien.
+ * @throws La première erreur rencontrée, une fois toutes les étapes tentées.
  */
-export async function eraseGuild(guildId: string): Promise<void> {
+export async function eraseGuild(
+  guildId: string,
+  channelIds: readonly string[] = [],
+  options: { truncateWal?: boolean } = {},
+): Promise<void> {
   const bdd = await getBddInstance();
   let failure: unknown = null;
-  // Deux étapes indépendantes (l'ordre n'importe pas) : chacune est tentée
-  // même si l'autre échoue.
+  // Étapes indépendantes (l'ordre n'importe pas) : chacune est tentée même si
+  // une autre échoue.
   try {
     await bdd.forgetGuild(guildId);
   } catch (error) {
@@ -92,6 +110,17 @@ export async function eraseGuild(guildId: string): Promise<void> {
     if (!removal.success) { throw new Error(removal.message); }
   } catch (error) {
     failure ??= error;
+  }
+  try {
+    await bdd.deleteUnrelayedRankFilters(channelIds);
+  } catch (error) {
+    failure ??= error;
+  }
+  if (options.truncateWal !== false) {
+    const emptied = await bdd.truncateWal().catch(() => false);
+    if (!emptied) {
+      console.warn("[data-retention] journal WAL non vidé après l'effacement d'un serveur quitté : repris au ménage suivant.");
+    }
   }
   if (failure !== null) { throw failure; }
 }
@@ -119,14 +148,22 @@ async function ownsDatabase(client: Client): Promise<boolean | null> {
  * (développement) et retiré d'un serveur où le bot de production reste
  * effacerait sinon la configuration de ce dernier : les tables sont indexées
  * par serveur, pas par application.
+ *
+ * Les filtres de rang posés sur un salon **pas encore relayé** ne portent pas
+ * de serveur : `eraseGuild` les efface par la liste des salons que le serveur
+ * quitté avait en cache ; un salon inconnu du cache est rattrapé la nuit
+ * (`forgetStaleRankFilters`).
  * @param client Client Discord.
  * @param guildId Serveur quitté.
+ * @param channelIds Salons du serveur quitté, relevés au paquet `GUILD_DELETE`
+ *   (`takeDepartedGuildChannels`) : à l'évènement `guildDelete`, discord.js a
+ *   déjà vidé `guild.channels.cache`.
  * @returns `true` si le serveur a été effacé, `false` si la garde l'a empêché.
  * @throws Comme `eraseGuild`.
  */
-export async function eraseLeftGuild(client: Client, guildId: string): Promise<boolean> {
+export async function eraseLeftGuild(client: Client, guildId: string, channelIds: readonly string[] = []): Promise<boolean> {
   if ((await ownsDatabase(client)) !== true) { return false; }
-  await eraseGuild(guildId);
+  await eraseGuild(guildId, channelIds);
   return true;
 }
 
@@ -178,7 +215,8 @@ export async function forgetDepartedGuilds(client: Client): Promise<string[] | n
     // pu laisser le bot être réinvité sur ce serveur (et y être reconfiguré).
     if (client.guilds.cache.has(guildId)) { continue; }
     try {
-      await eraseGuild(guildId);
+      // Journal WAL vidé une fois, à la fin de la passe de ménage.
+      await eraseGuild(guildId, [], { truncateWal: false });
       forgotten.push(guildId);
     } catch (error) {
       // Le serveur nommé : un échec qui se répète chaque nuit doit dire lequel.
@@ -273,7 +311,123 @@ async function forgetGuildDeletedChannels(client: Client, bdd: Bdd, guild: Guild
 }
 
 /**
- * Les sept ménages, dans l'ordre. Chacun signale son propre échec sans priver
+ * Retire les filtres de rang des salons **disparus** qui ne sont pas relayés :
+ * salon supprimé, ou serveur quitté (le filtre ne porte pas de serveur, que
+ * `forgetGuild` puisse atteindre). Un filtre peut précéder `/assign-channel` :
+ * celui d'un salon toujours visible reste.
+ *
+ * Mêmes gardes que `forgetDeletedChannels`. Un salon en cache est gardé sans
+ * appel ; sinon Discord est relu : « salon inconnu » (supprimé) l'efface
+ * toujours ; « accès manquant » (serveur quitté — le cache décrit tous les
+ * salons d'un serveur rejoint) l'efface aussi, sauf tant qu'un serveur rejoint
+ * est indisponible (panne Discord : ses salons manquent alors au cache et
+ * répondraient de même) — reporté à la passe suivante, avec une alerte quand
+ * le report dure depuis `STALE_RANK_DEFERRAL_ALERT_MS`, renouvelée à chaque
+ * nouvelle période tant qu'il dure (compté en durée, pas en passes : le
+ * démarrage et une restauration en jouent aussi). Toute autre
+ * erreur le garde pour la nuit suivante. « Accès manquant » vaut aussi pour un salon que le bot ne
+ * peut pas lire dans un serveur rejoint (fil privé dont il n'est pas membre) :
+ * il ne pourrait pas y relayer, et ses filtres se reposent par
+ * `/edit-channel-filter-rank` une fois l'accès donné.
+ * @param client Client Discord connecté.
+ * @returns Nombre de filtres effacés, ou `null` si le ménage n'a pas été joué.
+ */
+export async function forgetStaleRankFilters(client: Client, now: number = Date.now()): Promise<number | null> {
+  if (!client.isReady()) { return null; }
+  if ((await ownsDatabase(client)) !== true) { return null; }
+  const outage = [...client.guilds.cache.values()].some((guild) => guild.available === false);
+  const bdd = await getBddInstance();
+  const unreachable: string[] = [];
+  let deferred = 0;
+  const candidates = (await bdd.listUnrelayedRankFilterChannels()).filter((id) => !client.channels.cache.has(id));
+  const batch = staleRankBatch(candidates, now);
+  for (const channelId of batch) {
+    const state = await channelReachability(client, channelId);
+    if (state === "gone" || (state === "noAccess" && !outage)) {
+      unreachable.push(channelId);
+    } else if (state === "noAccess") {
+      deferred++;
+    }
+  }
+  const removed = await bdd.deleteUnrelayedRankFilters(unreachable);
+  if (deferred === 0) {
+    resetStaleRankDeferrals();
+    return removed;
+  }
+  staleRankDeferredSince ??= now;
+  const elapsed = now - staleRankDeferredSince;
+  if (elapsed >= STALE_RANK_DEFERRAL_ALERT_MS
+    && (staleRankLastAlertAt === null || now - staleRankLastAlertAt >= STALE_RANK_DEFERRAL_ALERT_MS)) {
+    staleRankLastAlertAt = now;
+    // Effacement RGPD reporté sans fin prévisible : action requise.
+    await sendAlert(
+      client,
+      `forgetStaleRankFilters: ${deferred} salon(s) en « accès manquant » gardé(s) depuis ${Math.floor(elapsed / DAY_MS)} jour(s) : ` +
+        "un serveur rejoint reste indisponible chez Discord. Leurs filtres de rang partiront à la première passe sans panne.",
+    );
+  }
+  return removed;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Durée d'un report d'« accès manquant » au-delà de laquelle une alerte part (et repart). */
+export const STALE_RANK_DEFERRAL_ALERT_MS = 3 * DAY_MS;
+
+/** Appels Discord au plus, par passe, pour relire les salons à filtres de rang non relayés. */
+export const STALE_RANK_FETCH_LIMIT = 1000;
+
+/**
+ * Fenêtre de salons relus par une passe : au plus `STALE_RANK_FETCH_LIMIT`
+ * appels Discord (chaque refus 403/404 compte dans la limite de requêtes
+ * invalides). Au-delà, la fenêtre avance d'un lot par jour (calée sur la
+ * date, pas sur un compteur en mémoire qu'un redémarrage remettrait à zéro) :
+ * les salons joignables, relus chaque fois, n'affament pas les autres, et
+ * toute la liste (triée par identifiant) est relue en
+ * `ceil(n / STALE_RANK_FETCH_LIMIT)` jours, redémarrages compris.
+ * @param candidates Salons à relire, triés.
+ * @param now Heure de la passe (ms).
+ * @returns Les salons de la passe.
+ */
+export function staleRankBatch(candidates: readonly string[], now: number): string[] {
+  if (candidates.length <= STALE_RANK_FETCH_LIMIT) { return [...candidates]; }
+  const start = (Math.floor(now / DAY_MS) * STALE_RANK_FETCH_LIMIT) % candidates.length;
+  return [...candidates.slice(start), ...candidates.slice(0, start)].slice(0, STALE_RANK_FETCH_LIMIT);
+}
+
+/** Début du report en cours (`null` : aucun salon reporté à la dernière passe). */
+let staleRankDeferredSince: number | null = null;
+
+/** Heure de la dernière alerte du report en cours. */
+let staleRankLastAlertAt: number | null = null;
+
+/** Oublie le report en cours (passe sans report, tests). */
+export function resetStaleRankDeferrals(): void {
+  staleRankDeferredSince = null;
+  staleRankLastAlertAt = null;
+}
+
+/**
+ * Ce que Discord dit d'un salon absent du cache.
+ * @param client Client Discord connecté.
+ * @param channelId Salon absent du cache.
+ * @returns `"gone"` sur « salon inconnu », `"noAccess"` sur « accès
+ *   manquant », `null` s'il répond ou sur toute autre erreur.
+ */
+async function channelReachability(client: Client, channelId: string): Promise<"gone" | "noAccess" | null> {
+  try {
+    await client.channels.fetch(channelId);
+    return null;
+  } catch (error) {
+    if (!(error instanceof DiscordAPIError)) { return null; }
+    const code = Number(error.code);
+    if (code === RESTJSONErrorCodes.UnknownChannel) { return "gone"; }
+    return code === RESTJSONErrorCodes.MissingAccess ? "noAccess" : null;
+  }
+}
+
+/**
+ * Les ménages (voir l'en-tête du module), dans l'ordre. Chacun signale son propre échec sans priver
  * les autres de passer ; la fonction ne lève jamais.
  * @param client Client Discord connecté.
  */
@@ -302,7 +456,30 @@ let running: Promise<void> | null = null;
 let rerunRequested = false;
 
 /**
- * Une passe des sept ménages (voir `runDataRetention`).
+ * Ménage des lignes orphelines (`Bdd.purgeRelayOrphans`, puis
+ * `forgetStaleRankFilters`) ; chaque échec est signalé sans priver l'autre.
+ * @param client Client Discord connecté.
+ * @returns Le décompte pour la ligne du journal pm2.
+ */
+async function purgeOrphanRows(client: Client): Promise<string> {
+  let orphans: string = "échec";
+  try {
+    orphans = `${await (await getBddInstance()).purgeRelayOrphans()} service(s) d'annonce`;
+  } catch (error) {
+    await reportError(client, "purgeRelayOrphans", error);
+  }
+  let rankFilters: string = "échec";
+  try {
+    const removed = await forgetStaleRankFilters(client);
+    rankFilters = removed === null ? "non jouée" : String(removed);
+  } catch (error) {
+    await reportError(client, "forgetStaleRankFilters", error);
+  }
+  return `${orphans}, filtres de rang de salons disparus : ${rankFilters}`;
+}
+
+/**
+ * Une passe de tous les ménages (voir `runDataRetention`).
  * @param client Client Discord connecté.
  */
 async function runDataRetentionOnce(client: Client): Promise<void> {
@@ -354,6 +531,7 @@ async function runDataRetentionOnce(client: Client): Promise<void> {
   } catch (error) {
     await reportError(client, "retryBanNoticeWithdrawals", error);
   }
+  const orphans = await purgeOrphanRows(client);
   let absences: string = "échec";
   try {
     absences = String(await (await getBddInstance()).purgeEndedAbsences(parisDateString(new Date())));
@@ -362,11 +540,19 @@ async function runDataRetentionOnce(client: Client): Promise<void> {
   }
   // Ne lève jamais.
   const rollbacks = await purgeOldRollbacks();
+  // Après les effacements de la passe : leur ancienne image ne reste pas
+  // dans le journal WAL (voir `Bdd.truncateWal`).
+  let wal = "échec";
+  try {
+    wal = (await (await getBddInstance()).truncateWal()) ? "vidé" : "partiel";
+  } catch (error) {
+    await reportError(client, "truncateWal", error);
+  }
   // Une ligne par passage dans les journaux du serveur (pm2) : une nuit à
   // zéro se distingue ainsi d'un ménage qui n'a pas tourné. Aucun identifiant.
   console.log(
     `[data-retention] purge des relais : ${relays}, textes libres ramenés aux choix : ${legacy}, auteurs anonymisés : ${anonymized ?? "échec"}, ` +
       `serveurs oubliés : ${forgotten}, salons retirés : ${channels}, évènements du fil purgés : ${feed}, ` +
-      `messages du journal du staff purgés : ${staffLogs}, avis d'exclusion retirés : ${banNotices}, absences terminées purgées : ${absences}, copies de restauration purgées : ${rollbacks}`,
+      `messages du journal du staff purgés : ${staffLogs}, avis d'exclusion retirés : ${banNotices}, absences terminées purgées : ${absences}, lignes orphelines purgées : ${orphans}, copies de restauration purgées : ${rollbacks}, journal WAL : ${wal}`,
   );
 }

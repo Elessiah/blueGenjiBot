@@ -185,12 +185,14 @@ test("salon d'origine sans région, annonce sans rang : deux avis, seuls les sal
   ]);
 });
 
-test("service sans rang (ta) : aucune remarque sur le rang, aucun salon servi", async () => {
+test("service sans rang (ta) : aucune remarque sur le rang, aucun salon servi, aucune ligne orpheline", async () => {
   await resetTables();
   const r = await run({ content: "ta eu" }, [{ name: "ta", id_service: 6 }]);
   assert.equal(r.ok, true);
   assert.deepEqual(r.trace, [NO_REGION_NOTE, NOT_DELIVERED]);
-  assert.deepEqual(await written(r.message.id), { service: ["ta"], relays: [], og: 0, feed: [] });
+  // Relayée nulle part : ni OGMsg ni MessageService (que la purge des relais,
+  // passant par OGMsg, n'aurait jamais atteint).
+  assert.deepEqual(await written(r.message.id), NOTHING_WRITTEN);
 });
 
 test("module Annonces désactivé : refusé après les avis, rien d'écrit", async () => {
@@ -249,6 +251,41 @@ test("auteur exclu : réaction d'exclusion puis liste des mots-clés", async () 
   assert.match(notice[0], /^dm:author-1 Vous êtes exclu du relais depuis le .+ :\n\n\*\*— English —\*\*\nYou have been banned from the relay since .+: \nSpam$/);
   assert.equal(others[1], "react 🚫");
   assert.match(others[2], /^reply Your message has no keyword for a targeted service/);
+});
+
+test("écriture MessageService refusée une fois : retentée, le délai de 2 h compte l'annonce", async (t) => {
+  await resetTables();
+  await setSourceRegion(1);
+  await addPartner("p-eu", "lfs", 1, ["gold"]);
+  const bdd = await getBddInstance();
+  const realSet = bdd.set.bind(bdd);
+  let refused = 0;
+  t.mock.method(bdd, "set", async (...args: Parameters<typeof realSet>) => {
+    if (args[0] === "MessageService" && refused === 0) {
+      refused++;
+      return { success: false, message: "SQLITE_BUSY" };
+    }
+    return realSet(...args);
+  });
+  const r = await run({ content: "LFS EU gold" });
+  assert.equal(r.ok, true);
+  assert.equal(refused, 1);
+  assert.deepEqual((await written(r.message.id)).service, ["lfs"]);
+});
+
+test("écriture MessageService refusée deux fois : journalisée, relais conservé", async (t) => {
+  await resetTables();
+  await setSourceRegion(1);
+  await addPartner("p-eu", "lfs", 1, ["gold"]);
+  const bdd = await getBddInstance();
+  const realSet = bdd.set.bind(bdd);
+  t.mock.method(bdd, "set", async (...args: Parameters<typeof realSet>) =>
+    args[0] === "MessageService" ? { success: false, message: "SQLITE_BUSY" } : realSet(...args));
+  const r = await run({ content: "LFS EU gold" });
+  assert.equal(r.ok, true);
+  const rows = await written(r.message.id);
+  assert.deepEqual(rows.service, []);
+  assert.equal(rows.og, 1);
 });
 
 test("salon partenaire perdu : journalisé, compté comme aucun relais", async () => {

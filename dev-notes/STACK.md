@@ -44,7 +44,7 @@ src/
 └── tests/                  # node:test
 ```
 
-**Singleton DB** : `getBddInstance()` / `closeBddInstance()` depuis `bdd/Bdd.js`. **Schéma** : une table nouvelle s'écrit en deux temps — son SQL dans `bdd/schema.ts`, une entrée `[libellé, SQL]` dans `Bdd.schemaSteps()` (l'ordre de la liste est l'ordre joué) ; une étape qui enchaîne plusieurs instructions (colonne ajoutée sur une base ancienne, semis) y figure comme une fonction. Le SQL envoyé et les libellés sont fixés par `tests/bdd/initDatabaseSql.test.ts` : un changement voulu y met l'empreinte à jour. Les méthodes `set()` et `partnerHasRanks()` ont été sécurisées récemment contre l'injection SQL — toute nouvelle méthode d'accès BDD **doit** utiliser des requêtes paramétrées.
+**Singleton DB** : `getBddInstance()` / `closeBddInstance()` depuis `bdd/Bdd.js`. **Schéma** : une table nouvelle s'écrit en deux temps — son SQL dans `bdd/schema.ts`, une entrée `[libellé, SQL]` dans `Bdd.schemaSteps()` (l'ordre de la liste est l'ordre joué) ; une étape qui enchaîne plusieurs instructions (colonne ajoutée sur une base ancienne, semis) y figure comme une fonction. Le SQL envoyé et les libellés sont fixés par `tests/bdd/initDatabaseSql.test.ts` : un changement voulu y met l'empreinte à jour. Les méthodes `set()` et `partnerRankMatcher()` lient toutes leurs valeurs — toute nouvelle méthode d'accès BDD **doit** utiliser des requêtes paramétrées. Schéma, écarts avec la production, index, WAL et règles pour une nouvelle requête : `dev-notes/DATABASE.md`.
 
 **Logging** : `sendLog(client, message)` poste dans le channel de logs Discord. Toujours wrapper les opérations BDD dans try/catch + sendLog.
 

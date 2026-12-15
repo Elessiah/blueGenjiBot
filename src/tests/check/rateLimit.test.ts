@@ -189,3 +189,29 @@ test("take_clockStepsBackBeforeLastSweep_sweepsAgain", () => {
 
   assert.equal(limiter.size(), 1002);
 });
+
+test("take_steadyStreamPastWindow_slidesWithoutDrift", () => {
+  const limiter = createRateLimiter(3, 1000);
+  for (let t = 0; t < 3000; t += 400) {
+    // Un usage toutes les 400 ms : trois par fenêtre de 1 s au plus.
+    assert.equal(limiter.take("k", t).allowed, true);
+  }
+  assert.equal(limiter.take("k", 2800).allowed, false);
+});
+
+test("take_manyExpiredUsages_compactsAndStillCounts", () => {
+  const limiter = createRateLimiter(100, 1000);
+  for (let i = 0; i < 100; i++) { limiter.take("k", i); }
+  for (let i = 0; i < 100; i++) { assert.equal(limiter.take("k", 5000 + i).allowed, true); }
+  assert.equal(limiter.take("k", 5100).allowed, false);
+});
+
+test("refund_afterExpiredHead_removesTheRightUsage", () => {
+  const limiter = createRateLimiter(2, 1000);
+  limiter.take("k", 0);
+  limiter.take("k", 1500);
+  limiter.take("k", 1600);
+  limiter.refund("k", 1600);
+  assert.equal(limiter.take("k", 1700).allowed, true);
+  assert.equal(limiter.take("k", 1800).allowed, false);
+});

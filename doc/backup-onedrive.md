@@ -259,8 +259,8 @@ EOF
 echo PREUVE-OK
 tar -xzf "$AGE_TGZ"
 sudo install -m 755 age/age age/age-keygen /usr/local/bin/
-)
-# Puis, age installé :
+) && {
+# Puis, age installé (rien de ce qui suit ne part si le bloc a échoué) :
 if dpkg -s age >/dev/null 2>&1; then sudo apt remove -y age; fi   # l'ancien paquet, s'il est là
 # Go ne sert qu'à la vérification : retirer les paquets golang-* réellement
 # installés (leur nom change avec la version de Debian).
@@ -270,6 +270,7 @@ sudo apt autoremove -y
 hash -r
 command -v age age-keygen       # /usr/local/bin/age et /usr/local/bin/age-keygen
 age --version                   # v1.4.0
+}
 ```
 
 Sur une machine x86 (`amd64`), prendre `age-v1.4.0-linux-amd64.tar.gz`, de
@@ -759,6 +760,20 @@ age --decrypt -i ~/.bluegenji-backup.key bluegenji-2026-09-08.tar.age | tar -x
 `age` **1.3.0 au moins** (§ 1 bis) : une version plus ancienne ne sait pas
 déchiffrer une archive post-quantique et répond `no identity matched any of the
 recipients` — l'archive n'est pas en cause.
+
+**Base du bot à la main** (bot arrêté) : la base est en mode WAL. Avant de
+poser `database.sqlite` à la place de la base du bot, effacer les journaux de
+l'ancienne base, sans quoi SQLite les rejouerait sur la base restaurée et la
+corromprait. Depuis le dossier où l'archive a été déchiffrée, `DB` désignant la
+base du bot (`BDD_PATH` de son `.env`, par défaut `data/database.sqlite` dans
+le dossier du bot) :
+
+```bash
+DB=~/apps/blueGenjiBot/data/database.sqlite   # adapter : BDD_PATH du bot
+rm -f "$DB-wal" "$DB-shm" "$DB-journal"
+ls "$DB-wal" "$DB-shm" "$DB-journal" 2>/dev/null && echo "journal restant : ne pas continuer"
+cp database.sqlite "$DB"
+```
 
 **Base du site** — restauration manuelle, le bot n'y touche pas :
 

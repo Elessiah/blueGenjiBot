@@ -77,7 +77,14 @@ export function createRateLimiter(limit: number, windowMs: number): RateLimiter 
     if (windowMs > MAX_WINDOW_MS) {
         throw new RangeError("windowMs must not exceed the setTimeout limit (2^31 - 1 ms)");
     }
-    const usages = new Map<string, number[]>();
+    /**
+     * Usages d'une clé : dates croissantes, les `head` premières déjà sorties de
+     * la fenêtre (avancer `head` ne copie rien ; le tableau se compacte quand
+     * la moitié est périmée), d'où un contrôle sans allocation.
+     */
+    interface Usage { times: number[]; head: number }
+    const usages = new Map<string, Usage>();
+    const liveCount = (usage: Usage): number => usage.times.length - usage.head;
     const expiries = new Map<string, ReturnType<typeof setTimeout>>();
 
     /** Oublie la clé et sa minuterie. */
@@ -103,13 +110,13 @@ export function createRateLimiter(limit: number, windowMs: number): RateLimiter 
         const timer = setTimeout(() => {
             try {
                 expiries.delete(key);
-                const times = usages.get(key);
-                if (!times || times.length === 0) {
+                const usage = usages.get(key);
+                if (!usage || liveCount(usage) === 0) {
                     usages.delete(key);
                     return;
                 }
                 const firedAt = armedAt + delay;
-                const remaining = times[times.length - 1] + windowMs - firedAt;
+                const remaining = usage.times[usage.times.length - 1] + windowMs - firedAt;
                 if (remaining > 0) {
                     scheduleExpiry(key, Math.min(remaining, MAX_WINDOW_MS), firedAt);
                 } else {
@@ -128,8 +135,8 @@ export function createRateLimiter(limit: number, windowMs: number): RateLimiter 
 
     /** Retire les clés dont tous les usages sont sortis de la fenêtre. */
     function sweep(now: number): void {
-        for (const [key, times] of usages) {
-            if (times.length === 0 || times[times.length - 1] <= now - windowMs) {
+        for (const [key, usage] of usages) {
+            if (liveCount(usage) === 0 || usage.times[usage.times.length - 1] <= now - windowMs) {
                 forget(key);
             }
         }
@@ -144,29 +151,46 @@ export function createRateLimiter(limit: number, windowMs: number): RateLimiter 
                 lastSweep = now;
                 sweep(now);
             }
+            let usage = usages.get(key);
+            if (!usage) {
+                usage = { times: [], head: 0 };
+                usages.set(key, usage);
+            }
+            const { times } = usage;
             // Un usage daté « à venir » (horloge reculée depuis) est oublié :
             // sans quoi la fenêtre resterait pleine aussi longtemps que le recul.
-            const recent = (usages.get(key) ?? []).filter((time) => time > now - windowMs && time <= now);
-            if (recent.length >= limit) {
-                usages.set(key, recent);
-                scheduleExpiry(key, recent[recent.length - 1] + windowMs - now, now);
-                return { allowed: false, retryAfterMs: recent[0] + windowMs - now };
+            if (times.length > usage.head && times[times.length - 1] > now) {
+                usage.times = times.filter((time, index) => index >= usage.head && time <= now);
+                usage.head = 0;
             }
-            recent.push(now);
-            usages.set(key, recent);
+            const cutoff = now - windowMs;
+            while (usage.head < usage.times.length && usage.times[usage.head] <= cutoff) {
+                usage.head += 1;
+            }
+            if (usage.head > 32 && usage.head * 2 > usage.times.length) {
+                usage.times = usage.times.slice(usage.head);
+                usage.head = 0;
+            }
+            const live = liveCount(usage);
+            if (live >= limit) {
+                scheduleExpiry(key, usage.times[usage.times.length - 1] + windowMs - now, now);
+                return { allowed: false, retryAfterMs: usage.times[usage.head] + windowMs - now };
+            }
+            usage.times.push(now);
             scheduleExpiry(key, windowMs, now);
             return { allowed: true };
         },
         refund(key: string, at: number): void {
-            const times = usages.get(key);
-            if (!times) {
+            const usage = usages.get(key);
+            if (!usage) {
                 return;
             }
-            const index = times.indexOf(at);
-            if (index !== -1) {
-                times.splice(index, 1);
+            // Le plus souvent l'usage le plus récent : on cherche depuis la fin.
+            const index = usage.times.lastIndexOf(at);
+            if (index >= usage.head) {
+                usage.times.splice(index, 1);
             }
-            if (times.length === 0) {
+            if (liveCount(usage) === 0) {
                 forget(key);
             }
         },

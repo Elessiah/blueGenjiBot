@@ -12,7 +12,7 @@ process.env.BDD_PATH = path.join(WORK_DIR, "database.sqlite");
 const sqlite3 = (await import("sqlite3")).default;
 const { open } = await import("sqlite");
 const { getBddInstance, reopenBddAfterRestore, resetBddInstance, setBddRestoring, BDD_RESTORING_ERROR } = await import("../../bdd/Bdd.js");
-const { purgeOldRollbacks, restoreDatabase, rollbackTimestamp, selectExpiredRollbacks, validateSqliteFile } =
+const { drainWalBeforeOverwrite, ForeignConnectionError, purgeOldRollbacks, restoreDatabase, rollbackTimestamp, selectExpiredRollbacks, validateSqliteFile } =
   await import("../../backup/restoreDatabase.js");
 
 /** Crée une base SQLite jetable portant une valeur repère. */
@@ -120,6 +120,99 @@ test("restoreDatabase remet la base precedente en place si la copie echoue", asy
   // La base reste celle d'avant, pas celle qu'on tentait de restaurer.
   assert.notEqual(await readMarker(dbPath), "jamais-appliquee");
   assert.ok((await getBddInstance()) !== undefined, "le bot doit rester utilisable");
+});
+
+test("restoreDatabase_failureAfterSidecarsWritten_rollbackPutBackWithoutThem", async () => {
+  await getBddInstance();
+  const dbPath = process.env.BDD_PATH!;
+  const candidate = await makeSqliteFile("restauree-puis-echouee");
+
+  // Échec de la copie après qu'un journal de la base remplacée a été écrit :
+  // il ne doit pas survivre à la remise en place de la copie de secours.
+  const vraieCopie = fs.promises.copyFile;
+  let premiere = true;
+  (fs.promises as { copyFile: typeof vraieCopie }).copyFile = async (...args) => {
+    if (premiere) {
+      premiere = false;
+      fs.writeFileSync(`${dbPath}-journal`, "journal de la base restauree");
+      throw new Error("disque plein");
+    }
+    return vraieCopie(...(args as Parameters<typeof vraieCopie>));
+  };
+
+  let result;
+  try {
+    result = await restoreDatabase(candidate, dbPath);
+  } finally {
+    (fs.promises as { copyFile: typeof vraieCopie }).copyFile = vraieCopie;
+  }
+
+  assert.equal(result.success, false);
+  assert.match(result.message, /remise en place/);
+  assert.equal(fs.existsSync(`${dbPath}-journal`), false);
+  assert.notEqual(await readMarker(dbPath), "restauree-puis-echouee");
+});
+
+test("restoreDatabase_sidecarStuckAfterRollback_keepsDatabaseClosed", async () => {
+  await getBddInstance();
+  const dbPath = process.env.BDD_PATH!;
+  const candidate = await makeSqliteFile("journal-indelebile");
+
+  // Un ancien journal impossible à effacer (droits), même après la remise en
+  // place de la copie de secours : rouvrir la base le rejouerait.
+  const vraiUnlink = fs.promises.unlink;
+  (fs.promises as { unlink: typeof vraiUnlink }).unlink = async (target) => {
+    if (String(target).endsWith("-wal")) {
+      throw Object.assign(new Error("permission refusée"), { code: "EACCES" });
+    }
+    return vraiUnlink(target);
+  };
+
+  let result;
+  try {
+    result = await restoreDatabase(candidate, dbPath);
+  } finally {
+    (fs.promises as { unlink: typeof vraiUnlink }).unlink = vraiUnlink;
+  }
+
+  try {
+    assert.equal(result.success, false);
+    assert.match(result.message, /permission refusée/);
+    assert.match(result.summary, /la base reste fermée/);
+    assert.doesNotMatch(result.summary, /remise en place/);
+    await assert.rejects(getBddInstance(), (error: Error) => error.message === BDD_RESTORING_ERROR);
+  } finally {
+    // Journal effacé « à la main » : la base se rouvre pour les tests suivants.
+    await reopenBddAfterRestore();
+  }
+});
+
+test("restoreDatabase_sidecarFailsOnceThenClears_rollbackReopened", async () => {
+  await getBddInstance();
+  const dbPath = process.env.BDD_PATH!;
+  const candidate = await makeSqliteFile("journal-efface-au-second-essai");
+
+  const vraiUnlink = fs.promises.unlink;
+  let premier = true;
+  (fs.promises as { unlink: typeof vraiUnlink }).unlink = async (target) => {
+    if (premier && String(target).endsWith("-wal")) {
+      premier = false;
+      throw Object.assign(new Error("fichier occupé"), { code: "EBUSY" });
+    }
+    return vraiUnlink(target);
+  };
+
+  let result;
+  try {
+    result = await restoreDatabase(candidate, dbPath);
+  } finally {
+    (fs.promises as { unlink: typeof vraiUnlink }).unlink = vraiUnlink;
+  }
+
+  assert.equal(result.success, false);
+  assert.match(result.summary, /remise en place/);
+  assert.notEqual(await readMarker(dbPath), "journal-efface-au-second-essai");
+  assert.notEqual(await (await getBddInstance()).get("Repere", ["*"], {}), undefined);
 });
 
 const PREFIX = "database.sqlite.avant-";
@@ -299,4 +392,64 @@ test("restoreDatabase_afterFirstFinished_nextRestoreAccepted", async () => {
   const result = await restoreDatabase(candidate, process.env.BDD_PATH!);
 
   assert.equal(result.success, true);
+});
+
+/** Base en WAL portant des trames non reportées, et une connexion de lecture ouverte dessus. */
+async function walWithFrames(name: string): Promise<{ file: string; writer: Awaited<ReturnType<typeof open>> }> {
+  const file = path.join(WORK_DIR, name);
+  const writer = await open({ filename: file, driver: sqlite3.Database });
+  await writer.exec("PRAGMA journal_mode = WAL");
+  await writer.exec("PRAGMA wal_autocheckpoint = 0");
+  await writer.exec("CREATE TABLE Repere (valeur TEXT)");
+  await writer.run("INSERT INTO Repere (valeur) VALUES ('ancienne')");
+  return { file, writer };
+}
+
+test("drainWalBeforeOverwrite_missingFile_resolves", async () => {
+  await assert.doesNotReject(drainWalBeforeOverwrite(path.join(WORK_DIR, "absente.sqlite"), 0));
+});
+
+test("drainWalBeforeOverwrite_walWithFramesNoOtherReader_truncatesWal", async () => {
+  const { file, writer } = await walWithFrames("drain-ok.sqlite");
+  assert.ok(fs.statSync(`${file}-wal`).size > 0);
+
+  await drainWalBeforeOverwrite(file, 0);
+
+  assert.equal(fs.statSync(`${file}-wal`).size, 0);
+  await writer.close();
+});
+
+test("drainWalBeforeOverwrite_foreignReadTransactionOpen_throwsForeignConnectionError", async () => {
+  const { file, writer } = await walWithFrames("drain-busy.sqlite");
+  const reader = await open({ filename: file, driver: sqlite3.Database });
+  await reader.exec("BEGIN");
+  await reader.get("SELECT COUNT(*) AS n FROM Repere");
+
+  await assert.rejects(drainWalBeforeOverwrite(file, 50), ForeignConnectionError);
+
+  await reader.exec("COMMIT");
+  await reader.close();
+  await writer.close();
+});
+
+test("restoreDatabase_foreignReaderHoldsWal_refusedNothingOverwritten", async () => {
+  const dbPath = process.env.BDD_PATH!;
+  const bdd = await getBddInstance();
+  await bdd.raw("CREATE TABLE IF NOT EXISTS RepereEtranger (valeur TEXT)");
+  await bdd.raw("DELETE FROM RepereEtranger");
+  await bdd.raw("INSERT INTO RepereEtranger (valeur) VALUES ('avant')");
+  // Le `sqlite3 .backup` de nuit : une lecture ouverte, hors du bot.
+  const reader = await open({ filename: dbPath, driver: sqlite3.Database });
+  await reader.exec("BEGIN");
+  await reader.get("SELECT COUNT(*) AS n FROM RepereEtranger");
+  const candidate = await makeSqliteFile("etrangere");
+
+  const result = await restoreDatabase(candidate, dbPath);
+
+  await reader.exec("COMMIT");
+  await reader.close();
+  assert.equal(result.success, false);
+  assert.match(result.summary, /autre programme/);
+  const rows = await (await getBddInstance()).raw<{ valeur: string }>("SELECT valeur FROM RepereEtranger");
+  assert.deepEqual(rows.map((row) => row.valeur), ["avant"]);
 });

@@ -9,6 +9,7 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 
 import { resetInternalErrorReports, startInternalApi } from "../../internalApi.js";
+import { resetRouteQuotas } from "../../internalApi/routeQuotas.js";
 import { getBddInstance, resetBddInstance } from "../../bdd/Bdd.js";
 import { DEFAULT_VOICE_CATEGORY_ID, resetVoiceState } from "../../voice/matchVoice.js";
 import { addVoice, discordError, fakeVoiceClient, resetWorld, world } from "./fakeVoiceClient.js";
@@ -25,10 +26,10 @@ process.env.OWNER_ID = "900000000000000001";
 process.env.INFO_SERV = "800000000000000001";
 process.env.INTERNAL_API_PORT = "0";
 process.env.INTERNAL_API_HOST = "127.0.0.1";
-process.env.INTERNAL_API_TOKEN = "jeton-de-test";
+process.env.INTERNAL_API_TOKEN = "jeton-de-test-0123456789abcdef0123456789abcdef0123456789abcdef01";
 delete process.env.VOICE_CATEGORY_ID;
 
-const TOKEN = "jeton-de-test";
+const TOKEN = "jeton-de-test-0123456789abcdef0123456789abcdef0123456789abcdef01";
 const UNTRACKED = "400000000000000001";
 const client = fakeVoiceClient(DEFAULT_VOICE_CATEGORY_ID, process.env.INFO_SERV);
 
@@ -43,6 +44,7 @@ test.before(async () => {
 
 test.beforeEach(async () => {
   resetInternalErrorReports();
+  resetRouteQuotas();
   resetWorld();
   resetVoiceState();
   await (await getBddInstance()).raw("DELETE FROM MatchVoiceChannel");

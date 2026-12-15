@@ -84,7 +84,6 @@ async function manageDistribution(message: Message,
             await answerTmp(client, message, NO_KEYWORD_NOTICE, 120000);
             return false;
         }
-        await bdd.set('MessageService', ['id_msg', 'id_service'], [message.id, targetedService.id_service]);
         const targets = await findTargetChannels(bdd, targetedService, targetedRegions);
         const nbPartner = await sendServiceMessage(client, targets, message, embed, bdd, ranks);
         await reportDistribution(client, bdd, message, targetedService, targetedRegions, nbPartner);
@@ -182,7 +181,7 @@ async function reportDistribution(client: Client,
                                   regions: TargetedRegions,
                                   nbPartner: number): Promise<void> {
     if (nbPartner > 0) {
-        await manageServiceSuccess(client, bdd, message, regions.requestedRegions, nbPartner, service.name);
+        await manageServiceSuccess(client, bdd, message, regions.requestedRegions, nbPartner, service.name, service.id_service);
         await recordEvent(client, 'relay', `${service.name} vers ${nbPartner} salon(s)`, message.guild?.name ?? null, null);
     } else {
         await answerTmp(client, message, NOT_DELIVERED_NOTICE, 30000);
