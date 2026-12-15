@@ -1,6 +1,7 @@
 import { MessageFlags, type ChatInputCommandInteraction, type Client } from "discord.js";
 
 import { formatBackupChecks, runBackupChecks, type BackupCheckReport } from "../../backup/backupCheck.js";
+import { requireOwner } from "../../check/requireOwner.js";
 import { safeReply } from "../../safe/safeReply.js";
 
 /**
@@ -33,9 +34,7 @@ export async function answerBackupCheck(
   interaction: ChatInputCommandInteraction,
   run: () => Promise<BackupCheckReport>,
 ): Promise<void> {
-  const ownerId = process.env.OWNER_ID;
-  if (!ownerId || interaction.user.id !== ownerId) {
-    await safeReply(interaction, "❌ Commande réservée au propriétaire du bot.");
+  if (!(await requireOwner(interaction))) {
     return;
   }
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });

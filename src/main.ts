@@ -34,6 +34,8 @@ import { eraseLeftGuild, runDataRetention } from "./privacy/dataRetention.js";
 import { rememberDepartedGuildChannels, takeDepartedGuildChannels } from "./privacy/departedGuildChannels.js";
 import { recordDailySnapshot } from "./snapshots/dailySnapshot.js";
 import { sendDatabaseBackup } from "./backup/weeklyBackup.js";
+import { sweepStaleRestoreDirs } from "./backup/restoreTempDirs.js";
+import { currentOperation } from "./backup/operationLock.js";
 import {
   handleVoiceChannelDeleted,
   handleVoiceStateUpdate,
@@ -267,6 +269,12 @@ client.on("clientReady", async () => {
     // l'enregistrement des commandes ni la pose des tâches cron, et leur
     // échec ne peut pas le priver de passer.
     void runDataRetention(client);
+
+    // Base en clair d'une restauration tuée par le redémarrage (`/restore-backup`) :
+    // effacée dès le démarrage, aucune restauration ne tournant encore. Ne lève pas.
+    if (currentOperation() === null) {
+      void sweepStaleRestoreDirs();
+    }
 
     // Commandes globales (MP du bot, dont `/sancturai-reply`) : une seule fois,
     // au démarrage. Ne lève pas, comme `updateCommands`.

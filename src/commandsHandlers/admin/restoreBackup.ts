@@ -17,8 +17,99 @@ import {
 import { restoreDatabase, type RestoreResult } from "../../backup/restoreDatabase.js";
 import { runDataRetention } from "../../privacy/dataRetention.js";
 import { purgeFeedIdentifiers } from "../../feed/feedBus.js";
+import { backupNowPlanFromEnv } from "../../backup/backupNow.js";
+import { readRunningSince } from "../../backup/backupStatus.js";
+import { endOperation, tryBeginOperation, type BackupOperation } from "../../backup/operationLock.js";
+import { sweepStaleRestoreDirs } from "../../backup/restoreTempDirs.js";
+import { requireOwner } from "../../check/requireOwner.js";
 import { safeReply } from "../../safe/safeReply.js";
+import { langOf, type Lang } from "../../tournament/staffMessageView.js";
 import { sendLog } from "../../safe/sendLog.js";
+
+/** Refus d'une restauration pendant une sauvegarde lancée par `/backup-now`. */
+export const RESTORE_DURING_BACKUP_REFUSAL: Record<Lang, string> = {
+  fr: "❌ Une sauvegarde (`/backup-now`) est en cours : relance la restauration une fois qu'elle est finie.",
+  en: "❌ A backup (`/backup-now`) is running: start the restore again once it is done.",
+};
+
+/** Refus d'une restauration pendant une autre restauration. */
+export const RESTORE_DURING_RESTORE_REFUSAL: Record<Lang, string> = {
+  fr: "❌ Une restauration est déjà en cours : attends son résultat.",
+  en: "❌ A restore is already in progress: wait for its result.",
+};
+
+/** Refus d'une restauration pendant une sauvegarde du cron (marqueur du script). */
+export const RESTORE_DURING_CRON_REFUSAL: Record<Lang, string> = {
+  fr: "❌ Une sauvegarde planifiée est en cours sur la machine du bot : relance la restauration une fois qu'elle est finie.",
+  en: "❌ A scheduled backup is running on the bot's machine: start the restore again once it is done.",
+};
+
+/** Ce qui empêche une restauration de partir. */
+export type RestoreBlocker = BackupOperation | "cron-running";
+
+/**
+ * Prend le verrou `restore` (`operationLock.ts`), puis vérifie qu'aucune
+ * sauvegarde du cron (ou laissée par un redémarrage du bot) ne tourne : son
+ * marqueur, relu comme le fait `/backup-now`. Sur refus, le verrou est rendu.
+ * @param statusPath Statut du script, dont le marqueur `.running` est relu.
+ * @param runningSince Lecture du marqueur, injectable pour les tests.
+ * @returns `null` si la restauration peut partir (verrou tenu) ; sinon ce qui la bloque.
+ */
+export async function reserveRestore(
+  statusPath: string = backupNowPlanFromEnv().statusPath,
+  runningSince: (statusPath: string) => Promise<number | null> = readRunningSince,
+): Promise<RestoreBlocker | null> {
+  const held = tryBeginOperation("restore");
+  if (held !== null) {
+    return held;
+  }
+  try {
+    if ((await runningSince(statusPath)) !== null) {
+      endOperation("restore");
+      return "cron-running";
+    }
+  } catch (error) {
+    endOperation("restore");
+    throw error;
+  }
+  return null;
+}
+
+/**
+ * Dernier contrôle du marqueur du cron avant d'écraser la base. Un marqueur
+ * illisible annule la restauration **sans** la dire échouée (la base n'a pas
+ * été touchée) : ni « Restauration échouée » ni ligne d'échec au journal Discord.
+ * @param interaction Interaction en cours (réponse différée).
+ * @param runningSince Lecture du marqueur, injectable pour les tests.
+ * @param statusPath Statut du script, dont le marqueur `.running` est relu.
+ * @returns `true` si la restauration doit s'arrêter (réponse déjà envoyée).
+ */
+export async function cronStartedSinceReserve(
+  interaction: ChatInputCommandInteraction,
+  runningSince: (statusPath: string) => Promise<number | null> = readRunningSince,
+  statusPath: string = backupNowPlanFromEnv().statusPath,
+): Promise<boolean> {
+  let since: number | null;
+  try {
+    since = await runningSince(statusPath);
+  } catch (error) {
+    console.error("[restore-backup] Marqueur de sauvegarde illisible :", (error as Error).message);
+    await safeReply(interaction, "❌ Restauration annulée : détail dans les journaux pm2.", true, true);
+    return true;
+  }
+  if (since !== null) {
+    await safeReply(interaction, RESTORE_DURING_CRON_REFUSAL[langOf(interaction.locale)], true, true);
+    return true;
+  }
+  return false;
+}
+
+/** Refus d'une restauration, selon ce qui la bloque. */
+const RESTORE_BLOCKED_REFUSALS: Record<RestoreBlocker, Record<Lang, string>> = {
+  backup: RESTORE_DURING_BACKUP_REFUSAL,
+  restore: RESTORE_DURING_RESTORE_REFUSAL,
+  "cron-running": RESTORE_DURING_CRON_REFUSAL,
+};
 
 /** Nombre d'archives montrées quand la commande est lancée sans `archive`. */
 const LISTED_ARCHIVES = 10;
@@ -158,9 +249,7 @@ export async function restoreBackup(
   client: Client,
   interaction: ChatInputCommandInteraction,
 ): Promise<void> {
-  const ownerId = process.env.OWNER_ID;
-  if (!ownerId || interaction.user.id !== ownerId) {
-    await safeReply(interaction, "❌ Commande réservée au propriétaire du bot.");
+  if (!(await requireOwner(interaction))) {
     return;
   }
 
@@ -222,16 +311,42 @@ export async function restoreBackup(
     return;
   }
 
+  // Une sauvegarde (à la demande ou du cron) archiverait une base à moitié
+  // remplacée : la restauration attend qu'elle finisse (`operationLock.ts`,
+  // marqueur du script), et tient `/backup-now` à l'écart jusqu'au bout.
+  let blocker: RestoreBlocker | null;
+  try {
+    blocker = await reserveRestore();
+  } catch (error) {
+    console.error("[restore-backup] Marqueur de sauvegarde illisible :", (error as Error).message);
+    await safeReply(interaction, "❌ Restauration annulée : détail dans les journaux pm2.", true, true);
+    return;
+  }
+  if (blocker !== null) {
+    await safeReply(interaction, RESTORE_BLOCKED_REFUSALS[blocker][langOf(interaction.locale)], true, true);
+    return;
+  }
+
   // Dossier neuf, nom tiré par le noyau, créé en 0700 : ni devinable ni
   // préemptable par un autre compte de la machine (lien symbolique posé
   // d'avance dans un `/tmp` partagé).
   let tmpDir = "";
 
   try {
+    // Verrou `restore` tenu : aucune autre restauration ne s'y sert encore. La base
+    // en clair d'une restauration tuée en route (bot redémarré) part ici.
+    await sweepStaleRestoreDirs();
     tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "bluegenji-restore-"));
     const archivePath = await fetchArchive(sources, archive, tmpDir);
     const dbPath = await decryptDatabase(archivePath, sources.identity, tmpDir);
 
+    // Le téléchargement et le déchiffrement durent : une sauvegarde du cron a pu
+    // partir depuis la première vérification. Dernier contrôle avant d'écraser la base
+    // (une sauvegarde qui partirait après ne lit jamais une base à moitié écrite :
+    // le remplacement est atomique, `replaceFileAtomically`).
+    if (await cronStartedSinceReserve(interaction)) {
+      return;
+    }
     const result = await restoreDatabase(dbPath);
     await reportRestore(client, interaction, archive.name, result);
   } catch (error) {
@@ -240,6 +355,7 @@ export async function restoreBackup(
     await safeReply(interaction, `❌ Restauration échouée : ${text}`, true, true);
     await sendLog(client, `Restauration de la base échouée : ${text}`);
   } finally {
+    endOperation("restore");
     // L'archive et la base en clair partent avec le dossier. Vide si `mkdtemp`
     // a échoué : `rm` sur une chaîne vide viserait le dossier courant.
     if (tmpDir) {

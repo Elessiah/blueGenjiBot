@@ -112,6 +112,7 @@ flock -w 600 9 || die "une autre synchronisation tient le verrou depuis plus de 
 mapfile -t ARCHIVE_DELETE_FLAGS < <(provider_delete_flags "$RCLONE_REMOTE")
 rclone delete "$RCLONE_REMOTE:$REMOTE_DIR" \
   --min-age "$((RETENTION_DAYS * 24 - PURGE_MARGIN_HOURS))h" --include "bluegenji-*.tar.age" \
+  --include "bluegenji-*.tar.age.uploading" \
   "${ARCHIVE_DELETE_FLAGS[@]}" \
   || echo "[uploads] purge des anciennes archives incomplète." >&2
 

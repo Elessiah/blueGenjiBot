@@ -28,6 +28,12 @@ export interface BackupStatus {
    * de taire les échecs passés qu'il n'a pas pu relire.
    */
   historyFileIgnored?: boolean;
+  /**
+   * `true` si l'archive du jour a été mise en place sur le stockage avant la fin
+   * (`STATUS_ARCHIVE_SENT` du script) : un échec ensuite (images) l'a tout de même
+   * remplacée. Absent d'un script antérieur.
+   */
+  archiveSent?: boolean;
 }
 
 /**
@@ -216,6 +222,7 @@ export async function readBackupStatus(statusPath: string): Promise<BackupStatus
       ...(typeof parsed.historyFile === "string" && parsed.historyFile !== "" && !isHistoryFilePath(parsed.historyFile, statusPath)
         ? { historyFileIgnored: true }
         : {}),
+      ...(typeof parsed.archiveSent === "boolean" ? { archiveSent: parsed.archiveSent } : {}),
     };
   } catch {
     return null;

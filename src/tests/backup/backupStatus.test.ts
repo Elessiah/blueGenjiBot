@@ -493,3 +493,36 @@ test("isProcessAlive_currentProcess_returnsTrue", () => {
 test("isProcessAlive_unknownPid_returnsFalse", () => {
   assert.equal(isProcessAlive(2_147_483_646), false);
 });
+
+test("readBackupStatus_archiveSentTrue_parsed", async () => {
+  const file = await writeStatusFile(JSON.stringify({ ...OK_STATUS, ok: false, archiveSent: true }));
+
+  const actual = await readBackupStatus(file);
+
+  assert.equal(actual?.archiveSent, true);
+});
+
+test("readBackupStatus_archiveSentMissing_absent", async () => {
+  const file = await writeStatusFile(JSON.stringify(OK_STATUS));
+
+  const actual = await readBackupStatus(file);
+
+  assert.equal(actual !== null && "archiveSent" in actual, false);
+});
+
+test("readBackupStatus_archiveSentNull_absentSoOutcomeIsUnknown", async () => {
+  // `null` : mise en place échouée, l'archive du jour a pu être effacée.
+  const file = await writeStatusFile(JSON.stringify({ ...OK_STATUS, ok: false, archiveSent: null }));
+
+  const actual = await readBackupStatus(file);
+
+  assert.equal(actual !== null && "archiveSent" in actual, false);
+});
+
+test("readBackupStatus_archiveSentNotBoolean_absent", async () => {
+  const file = await writeStatusFile(JSON.stringify({ ...OK_STATUS, archiveSent: "true" }));
+
+  const actual = await readBackupStatus(file);
+
+  assert.equal(actual !== null && "archiveSent" in actual, false);
+});

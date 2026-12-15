@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { forgetBanVerdict } from "../check/checkBan.js";
@@ -259,7 +260,7 @@ let restoreInFlight = false;
 async function recoverAfterFailedRestore(dbPath: string, rollbackPath: string, mayBeDamaged: boolean): Promise<string> {
   const rolledBack =
     mayBeDamaged && (await validateSqliteFile(rollbackPath)) === null
-      ? await fs.promises.copyFile(rollbackPath, dbPath).then(() => true, () => false)
+      ? await replaceFileAtomically(rollbackPath, dbPath).then(() => true, () => false)
       : false;
   const sidecarsCleared = !mayBeDamaged || (await removeSidecars(dbPath).then(() => true, () => false));
   forgetBanVerdict();
@@ -269,9 +270,36 @@ async function recoverAfterFailedRestore(dbPath: string, rollbackPath: string, m
   }
   // Le bot doit continuer de répondre.
   await reopenBddAfterRestore().catch(() => {});
-  return rolledBack
-    ? " La base précédente a été remise en place."
-    : " Vérifie l'état de la base avant de relancer le bot.";
+  if (rolledBack) { return " La base précédente a été remise en place."; }
+  // Le remplacement est atomique : avant le renommage, la base en place n'a pas changé.
+  return mayBeDamaged
+    ? " Vérifie l'état de la base avant de relancer le bot."
+    : " La base en place n'a pas été modifiée.";
+}
+
+/**
+ * Remplace `dest` par une copie de `src` **d'un seul geste** : la copie est
+ * écrite dans un temporaire voisin (même dossier, donc même système de
+ * fichiers), aux droits de `dest`, puis renommée par-dessus. Un lecteur qui
+ * ouvre `dest` pendant ce temps (le `sqlite3 .backup` du cron) voit l'ancienne
+ * base entière ou la nouvelle entière, jamais un fichier à moitié écrit ; une
+ * copie interrompue laisse `dest` intact (le temporaire est effacé).
+ * @param src Fichier recopié.
+ * @param dest Fichier remplacé.
+ * @param beforeRename Appelé juste avant le renommage (seul instant où `dest` change).
+ */
+export async function replaceFileAtomically(src: string, dest: string, beforeRename: () => void = () => {}): Promise<void> {
+  const tmp = path.join(path.dirname(dest), `.${path.basename(dest)}.restauration-${randomUUID()}`);
+  try {
+    await fs.promises.copyFile(src, tmp, fs.constants.COPYFILE_EXCL);
+    const mode = await fs.promises.stat(dest).then((stat) => stat.mode & 0o7777, () => null);
+    if (mode !== null) { await fs.promises.chmod(tmp, mode); }
+    beforeRename();
+    await fs.promises.rename(tmp, dest);
+  } catch (error) {
+    await fs.promises.rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 /** Attente des lecteurs d'un autre programme avant de refuser (ms). */
@@ -331,9 +359,9 @@ async function restoreDatabaseExclusive(
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const rollbackPath = path.join(path.dirname(dbPath), `${path.basename(dbPath)}.avant-${stamp}`);
 
-  // `copyFile` n'est pas atomique : une interruption en cours d'écriture laisse
-  // une base tronquée. Le drapeau est donc posé avant la copie, pas après —
-  // sinon le seul cas qu'il sert à rattraper serait justement exclu.
+  // La base n'est remplacée qu'au renommage final (`replaceFileAtomically`) :
+  // le drapeau est posé juste avant lui, pas après — sinon le seul cas qu'il
+  // sert à rattraper (renommage fait, suite échouée) serait justement exclu.
   let mayBeDamaged = false;
 
   try {
@@ -351,8 +379,7 @@ async function restoreDatabaseExclusive(
     setBddRestoring(true);
     await resetBddInstance();
     await drainWalBeforeOverwrite(dbPath);
-    mayBeDamaged = true;
-    await fs.promises.copyFile(candidatePath, dbPath);
+    await replaceFileAtomically(candidatePath, dbPath, () => { mayBeDamaged = true; });
 
     // Les journaux de l'ancienne base décriraient des pages qui n'existent plus.
     await removeSidecars(dbPath);

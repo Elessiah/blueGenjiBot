@@ -4,6 +4,7 @@
  */
 
 import { MessageFlags, type ChatInputCommandInteraction, type Client } from "discord.js";
+import { isBotOwner } from "../check/requireOwner.js";
 import { safeReply } from "../safe/safeReply.js";
 import { sendLog } from "../safe/sendLog.js";
 import { parseReplyArgs, postReply } from "../internalApi/sancturai.js";
@@ -14,8 +15,7 @@ import { parseReplyArgs, postReply } from "../internalApi/sancturai.js";
  */
 export async function sancturaiReply(client: Client, interaction: ChatInputCommandInteraction): Promise<void> {
   try {
-    const ownerId = process.env.OWNER_ID;
-    if (!ownerId || interaction.user.id !== ownerId) {
+    if (!isBotOwner(interaction.user.id)) {
       await safeReply(interaction, "Commande réservée au propriétaire.", true, false);
       return;
     }
