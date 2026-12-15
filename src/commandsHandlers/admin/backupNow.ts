@@ -11,6 +11,7 @@ import {
   type BackupNowPlan,
   type BackupNowRefusal,
 } from "../../backup/backupNow.js";
+import { endOperation } from "../../backup/operationLock.js";
 import { requireOwner } from "../../check/requireOwner.js";
 import { safeReply } from "../../safe/safeReply.js";
 import { sendLog } from "../../safe/sendLog.js";
@@ -67,7 +68,7 @@ export const BACKUP_NOW_TEXTS: Record<Lang, {
       running: () => "❌ Une sauvegarde lancée par `/backup-now` est déjà en cours : attends son résultat.",
       "cron-running": () => "❌ Une sauvegarde planifiée est en cours sur la machine du bot : relance une fois qu'elle est finie.",
       restoring: () => "❌ Une restauration (`/restore-backup`) est en cours : relance la sauvegarde une fois qu'elle est finie.",
-      cooldown: (retryInMs) => `❌ Une sauvegarde a été lancée il y a moins de ${minutes(BACKUP_NOW_COOLDOWN_MS)} min. Réessaie dans ${minutes(retryInMs)} min.`,
+      cooldown: (retryInMs) => `❌ Une sauvegarde a été lancée il y a moins de ${minutes(BACKUP_NOW_COOLDOWN_MS)} min (même échouée). Réessaie dans ${minutes(retryInMs)} min.`,
       "script-missing": () => "❌ Script de sauvegarde introuvable ou non exécutable sur la machine du bot (détail dans les journaux pm2).",
     },
     started: `⏳ Sauvegarde lancée. Le résultat s'affiche ici (en message privé si elle dépasse 14 min ; arrêt forcé à ${minutes(BACKUP_NOW_TIMEOUT_MS)} min). L'archive porte la date du jour : celle d'aujourd'hui, s'il y en a une, est remplacée.`,
@@ -85,7 +86,7 @@ export const BACKUP_NOW_TEXTS: Record<Lang, {
       running: () => "❌ A backup started with `/backup-now` is already running: wait for its result.",
       "cron-running": () => "❌ A scheduled backup is running on the bot's machine: try again once it is done.",
       restoring: () => "❌ A restore (`/restore-backup`) is in progress: start the backup again once it is done.",
-      cooldown: (retryInMs) => `❌ A backup was started less than ${minutes(BACKUP_NOW_COOLDOWN_MS)} min ago. Try again in ${minutes(retryInMs)} min.`,
+      cooldown: (retryInMs) => `❌ A backup was started less than ${minutes(BACKUP_NOW_COOLDOWN_MS)} min ago (even a failed one). Try again in ${minutes(retryInMs)} min.`,
       "script-missing": () => "❌ Backup script missing or not executable on the bot's machine (details in the pm2 logs).",
     },
     started: `⏳ Backup started. The result will show here (by private message if it takes more than 14 min; forced stop at ${minutes(BACKUP_NOW_TIMEOUT_MS)} min). The archive is named after today's date: today's archive, if there is one, is replaced.`,
@@ -158,7 +159,7 @@ async function deliver(
     }
   }
   try {
-    await (deps.sendPrivate ?? sendOwnerPrivate)(client, content);
+    await (deps.sendPrivate ?? sendOwnerPrivate)(client, `\`/backup-now\` : ${content}`);
   } catch (error) {
     console.error("[backup-now] message privé impossible :", (error as Error).message);
   }
@@ -187,43 +188,67 @@ export async function answerBackupNow(
   const discordLog = deps.discordLog ?? sendLog;
   const plan = deps.plan ?? backupNowPlanFromEnv();
 
+  // Accusé de réception d'abord : les vérifications touchent le disque (script,
+  // marqueur), et Discord n'attend que 3 s avant d'expirer l'interaction.
+  let deferred = false;
+  try {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    deferred = true;
+  } catch (error) {
+    console.error("[backup-now] réponse différée impossible :", (error as Error).message);
+  }
+  const answer = async (content: string): Promise<void> => {
+    if (deferred) {
+      await safeReply(interaction, content, true, true);
+    } else {
+      await deliver(client, interaction, content, now(), deps);
+    }
+  };
+
   let start;
   try {
     start = await beginBackupNow(plan, deps);
   } catch (error) {
     console.error("[backup-now] vérifications impossibles :", (error as Error).message);
-    await safeReply(interaction, texts.unexpected);
+    await answer(texts.unexpected);
     return;
   }
   if (!start.started) {
-    await safeReply(interaction, texts.refusals[start.refusal](start.retryInMs ?? 0));
+    await answer(texts.refusals[start.refusal](start.retryInMs ?? 0));
     return;
   }
 
-  // Le propriétaire est nommé dans pm2 ; Discord ne reçoit qu'une ligne anonyme.
-  console.log(`[backup-now] sauvegarde lancée par ${interaction.user.tag} (${interaction.user.id}).`);
-  let outcome: BackupNowOutcome;
+  // Verrou tenu : `executeBackupNow` le rend ; si quelque chose lève avant son
+  // appel, le `finally` le rend (jamais un verrou laissé tenu jusqu'au redémarrage).
+  let executing = false;
   try {
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    await safeReply(interaction, texts.started, true, true);
-    await discordLog(client, "Sauvegarde à la demande (/backup-now) lancée par le propriétaire.");
-  } catch (error) {
-    console.error("[backup-now] réponse différée impossible :", (error as Error).message);
+    // Le propriétaire est nommé dans pm2 ; Discord ne reçoit qu'une ligne anonyme.
+    console.log(`[backup-now] sauvegarde lancée par ${interaction.user.tag} (${interaction.user.id}).`);
+    try {
+      if (deferred) { await safeReply(interaction, texts.started, true, true); }
+      await discordLog(client, "Sauvegarde à la demande (/backup-now) lancée par le propriétaire.");
+    } catch (error) {
+      console.error("[backup-now] annonce du départ impossible :", (error as Error).message);
+    }
+    let outcome: BackupNowOutcome;
+    executing = true;
+    try {
+      outcome = await executeBackupNow(plan, start.startedAt, deps);
+    } catch (error) {
+      console.error("[backup-now] échec imprévu :", (error as Error).message);
+      await deliver(client, interaction, texts.unexpected, now(), deps);
+      return;
+    }
+    console.log(`[backup-now] issue : ${outcome.reason} (${formatDuration(outcome.durationMs)}).`);
+    try {
+      await discordLog(client, `Sauvegarde à la demande (/backup-now) : ${outcome.ok ? "succès" : "échec"}.`);
+    } catch (error) {
+      console.error("[backup-now] journal Discord impossible :", (error as Error).message);
+    }
+    await deliver(client, interaction, outcomeText(outcome, lang), now(), deps);
+  } finally {
+    if (!executing) { endOperation("backup"); }
   }
-  try {
-    outcome = await executeBackupNow(plan, start.startedAt, deps);
-  } catch (error) {
-    console.error("[backup-now] échec imprévu :", (error as Error).message);
-    await deliver(client, interaction, texts.unexpected, now(), deps);
-    return;
-  }
-  console.log(`[backup-now] issue : ${outcome.reason} (${formatDuration(outcome.durationMs)}).`);
-  try {
-    await discordLog(client, `Sauvegarde à la demande (/backup-now) : ${outcome.ok ? "succès" : "échec"}.`);
-  } catch (error) {
-    console.error("[backup-now] journal Discord impossible :", (error as Error).message);
-  }
-  await deliver(client, interaction, outcomeText(outcome, lang), now(), deps);
 }
 
 /**

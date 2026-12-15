@@ -307,6 +307,12 @@ export async function restoreBackup(
     const archivePath = await fetchArchive(sources, archive, tmpDir);
     const dbPath = await decryptDatabase(archivePath, sources.identity, tmpDir);
 
+    // Le téléchargement et le déchiffrement durent : une sauvegarde du cron a pu
+    // partir depuis la première vérification. Dernier contrôle avant d'écraser la base.
+    if ((await readRunningSince(backupNowPlanFromEnv().statusPath)) !== null) {
+      await safeReply(interaction, RESTORE_DURING_CRON_REFUSAL[langOf(interaction.locale)], true, true);
+      return;
+    }
     const result = await restoreDatabase(dbPath);
     await reportRestore(client, interaction, archive.name, result);
   } catch (error) {

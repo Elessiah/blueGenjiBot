@@ -30,6 +30,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 
 import { commandEnv } from "./archiveSource.js";
 import type { SpawnFn } from "./backupCheck.js";
@@ -201,15 +202,62 @@ export function signalScript(child: ChildProcess, signal: NodeJS.Signals): void 
 }
 
 /**
- * Recopie une sortie du script dans pm2, ligne à ligne, préfixée.
+ * Libère les poignées du script quand son exécution est rendue : tubes
+ * fermés, processus détaché du compte des poignées du bot. Un script resté
+ * vivant après `SIGKILL` (E/S bloquée) ne garde alors ni descripteur ni
+ * écouteur ouverts. Ne lève jamais.
+ * @param child Processus du script (absent si le lancement a échoué).
+ */
+function releaseHandles(child: ChildProcess | undefined): void {
+  if (!child) { return; }
+  for (const stream of [child.stdout, child.stderr]) {
+    try { stream?.destroy?.(); } catch { /* déjà fermé */ }
+  }
+  try { child.unref?.(); } catch { /* déjà terminé */ }
+}
+
+/** Longueur maximale d'une ligne recopiée dans pm2 (le reste est coupé). */
+export const MAX_FORWARDED_LINE_CHARS = 2000;
+/** Lignes recopiées au plus, par sortie et par exécution (le reste est écarté). */
+export const MAX_FORWARDED_LINES = 2000;
+
+/**
+ * Recopie une sortie du script dans pm2, ligne à ligne, préfixée. Mémoire et
+ * journal bornés : une ligne coupée entre deux morceaux est recomposée (jamais
+ * plus de {@link MAX_FORWARDED_LINE_CHARS} caractères gardés), un caractère
+ * multi-octets coupé aussi (`StringDecoder`), et au-delà de
+ * {@link MAX_FORWARDED_LINES} lignes la sortie est lue mais écartée — un script
+ * bavard (progression d'`rclone`) n'inonde ni pm2 ni la boucle d'événements.
  * @param stream Sortie du script.
  * @param write Journal visé.
  */
 function forwardOutput(stream: NodeJS.ReadableStream | null | undefined, write: (line: string) => void): void {
-  stream?.on("data", (chunk: Buffer | string) => {
-    for (const line of String(chunk).split("\n")) {
-      if (line.trim() !== "") { write(`[backup-now] ${line.trimEnd()}`); }
+  if (!stream) { return; }
+  const decoder = new StringDecoder("utf8");
+  let pending = "";
+  let forwarded = 0;
+  let overflowNoted = false;
+  const emit = (line: string): void => {
+    if (line.trim() === "") { return; }
+    if (forwarded >= MAX_FORWARDED_LINES) {
+      if (!overflowNoted) {
+        overflowNoted = true;
+        write(`[backup-now] sortie tronquée après ${MAX_FORWARDED_LINES} lignes.`);
+      }
+      return;
     }
+    forwarded += 1;
+    write(`[backup-now] ${line.trimEnd()}`);
+  };
+  stream.on("data", (chunk: Buffer | string) => {
+    pending += typeof chunk === "string" ? chunk : decoder.write(chunk);
+    const lines = pending.split("\n");
+    pending = (lines.pop() ?? "").slice(0, MAX_FORWARDED_LINE_CHARS);
+    for (const line of lines) { emit(line.slice(0, MAX_FORWARDED_LINE_CHARS)); }
+  });
+  stream.on("end", () => {
+    emit(pending + decoder.end());
+    pending = "";
   });
 }
 
@@ -238,9 +286,10 @@ export function runBackupScript(plan: BackupNowPlan, deps: BackupNowDeps = {}): 
       settled = true;
       if (timer) { clearTimeout(timer); }
       if (killTimer) { clearTimeout(killTimer); }
+      releaseHandles(child);
       resolve(run);
     };
-    let child: ChildProcess;
+    let child: ChildProcess | undefined;
     try {
       child = (deps.spawnFn ?? spawn)(plan.scriptPath, [], {
         cwd: process.cwd(),
@@ -254,21 +303,28 @@ export function runBackupScript(plan: BackupNowPlan, deps: BackupNowDeps = {}): 
       finish({ code: null, timedOut: false, spawnFailed: true });
       return;
     }
-    forwardOutput(child.stdout, log);
-    forwardOutput(child.stderr, logError);
-    child.on("error", (error) => {
+    const running: ChildProcess = child;
+    forwardOutput(running.stdout, log);
+    forwardOutput(running.stderr, logError);
+    running.on("error", (error) => {
+      if (running.pid !== undefined && !timedOut) {
+        // Erreur après le départ (envoi de signal, canal) : le script tourne
+        // encore, le verrou reste tenu jusqu'à sa fermeture ou au délai.
+        logError(`[backup-now] erreur du processus : ${error.message}`);
+        return;
+      }
       logError(`[backup-now] lancement impossible : ${error.message}`);
       finish({ code: null, timedOut, spawnFailed: !timedOut });
     });
-    child.on("close", (code) => {
+    running.on("close", (code) => {
       finish({ code: typeof code === "number" ? code : null, timedOut, spawnFailed: false });
     });
     timer = setTimeout(() => {
       timedOut = true;
       logError(`[backup-now] délai de ${Math.round(timeoutMs / 60000)} min dépassé : arrêt du script.`);
-      signalScript(child, "SIGTERM");
+      signalScript(running, "SIGTERM");
       killTimer = setTimeout(() => {
-        signalScript(child, "SIGKILL");
+        signalScript(running, "SIGKILL");
         // Un processus qui ne se ferme pas (E/S bloquée, sortie gardée par un
         // petit-enfant hors du groupe) ne garde pas le verrou indéfiniment.
         killTimer = setTimeout(() => {
@@ -356,6 +412,8 @@ export async function executeBackupNow(plan: BackupNowPlan, startedAt: number, d
     const run = await runBackupScript(plan, deps);
     const status = await readStatus(plan.statusPath);
     const outcome = backupNowOutcome(run, status, startedAt, now(), previous?.date ?? null);
+    // Script jamais parti : rien n'a été sauvegardé ni écrasé, le quota n'est pas consommé.
+    if (outcome.reason === "spawn") { lastLaunchAt = null; }
     if (!outcome.ok) {
       const cause = isStatusFromRun(status, startedAt, previous?.date ?? null) && status.error ? ` — ${status.error}` : "";
       (deps.logError ?? console.error)(`[backup-now] échec (${outcome.reason}, code ${run.code ?? "aucun"})${cause}`);

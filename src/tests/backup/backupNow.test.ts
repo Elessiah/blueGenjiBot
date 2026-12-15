@@ -8,6 +8,8 @@ import type { ChildProcess, SpawnOptions } from "node:child_process";
 
 import {
   BACKUP_NOW_COOLDOWN_MS,
+  MAX_FORWARDED_LINES,
+  MAX_FORWARDED_LINE_CHARS,
   DEFAULT_STATUS_PATH,
   backupNowOutcome,
   backupNowPlanFromEnv,
@@ -445,4 +447,91 @@ test("reserveRestore_markerReadThrows_releasesAndRethrows", async () => {
 test("RESTORE_DURING_CRON_REFUSAL_frAndEn", () => {
   assert.match(RESTORE_DURING_CRON_REFUSAL.fr, /sauvegarde planifiée/);
   assert.match(RESTORE_DURING_CRON_REFUSAL.en, /scheduled backup/);
+});
+
+function runWithOutput(chunks: (string | Buffer)[], endStream = false) {
+  const child = new FakeChild();
+  const { spawnFn } = fakeSpawn(child);
+  const logged: string[] = [];
+  const run = runBackupScript(PLAN, { ...clearDeps, spawnFn, log: (line) => logged.push(line) });
+  for (const chunk of chunks) child.stdout.emit("data", chunk);
+  if (endStream) child.stdout.emit("end");
+  child.emit("close", 0);
+  return { run, logged };
+}
+
+test("forwardOutput_lineSplitAcrossChunks_loggedAsOneLine", async () => {
+  const { run, logged } = runWithOutput(["[backup] envoi en ", "cours\nsuite\n"]);
+  await run;
+  assert.deepEqual(logged, ["[backup-now] [backup] envoi en cours", "[backup-now] suite"]);
+});
+
+test("forwardOutput_multibyteSplitAcrossChunks_noReplacementChar", async () => {
+  const bytes = Buffer.from("é\n", "utf8");
+  const { run, logged } = runWithOutput([bytes.subarray(0, 1), bytes.subarray(1)]);
+  await run;
+  assert.deepEqual(logged, ["[backup-now] é"]);
+});
+
+test("forwardOutput_overLongLine_truncated", async () => {
+  const { run, logged } = runWithOutput(["x".repeat(MAX_FORWARDED_LINE_CHARS + 500) + "\n"]);
+  await run;
+  assert.equal(logged[0].length, "[backup-now] ".length + MAX_FORWARDED_LINE_CHARS);
+});
+
+test("forwardOutput_moreThanMaxLines_truncatedWithOneNotice", async () => {
+  const lines = Array.from({ length: MAX_FORWARDED_LINES + 50 }, (_, i) => `l${i}`).join("\n") + "\n";
+  const { run, logged } = runWithOutput([lines]);
+  await run;
+  assert.equal(logged.length, MAX_FORWARDED_LINES + 1);
+  assert.match(logged[MAX_FORWARDED_LINES], /sortie tronquée/);
+});
+
+test("forwardOutput_trailingPartialLine_flushedOnEnd", async () => {
+  const { run, logged } = runWithOutput(["dernière ligne"], true);
+  await run;
+  assert.deepEqual(logged, ["[backup-now] dernière ligne"]);
+});
+
+test("runBackupScript_forcedFinishAfterSigkill_releasesStreams", async () => {
+  const child = new FakeChild();
+  let destroyed = 0;
+  let unrefd = false;
+  Object.assign(child.stdout, { destroy: () => { destroyed++; } });
+  Object.assign(child.stderr, { destroy: () => { destroyed++; } });
+  Object.assign(child, { unref: () => { unrefd = true; } });
+  const { spawnFn } = fakeSpawn(child);
+  const run = await runBackupScript(PLAN, { ...clearDeps, spawnFn, timeoutMs: 5, killGraceMs: 5 });
+  assert.deepEqual(run, { code: null, timedOut: true, spawnFailed: false });
+  assert.equal(destroyed, 2);
+  assert.equal(unrefd, true);
+});
+
+test("runBackupScript_errorAfterStart_waitsForClose", async () => {
+  const child = new FakeChild();
+  child.pid = 4242;
+  const { spawnFn } = fakeSpawn(child);
+  const run = runBackupScript(PLAN, { ...clearDeps, spawnFn });
+  child.emit("error", new Error("kill EPERM"));
+  let settled = false;
+  void run.then(() => { settled = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false);
+  child.emit("close", 0);
+  assert.deepEqual(await run, { code: 0, timedOut: false, spawnFailed: false });
+});
+
+test("executeBackupNow_spawnFailure_refundsCooldown", async () => {
+  resetBackupNowCooldown();
+  const child = new FakeChild();
+  const { spawnFn } = fakeSpawn(child);
+  const start = await beginBackupNow(PLAN, { ...clearDeps, now: () => ENDED });
+  assert.equal(start.started, true);
+  const pending = executeBackupNow(PLAN, START, { ...clearDeps, spawnFn, readStatus: async () => null, now: () => ENDED });
+  await new Promise((resolve) => setImmediate(resolve));
+  child.emit("error", Object.assign(new Error("spawn EACCES"), { code: "EACCES" }));
+  assert.equal((await pending).reason, "spawn");
+  const again = await beginBackupNow(PLAN, { ...clearDeps, now: () => ENDED + 1000 });
+  assert.equal(again.started, true);
+  endOperation("backup");
 });

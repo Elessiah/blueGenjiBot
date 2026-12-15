@@ -8,7 +8,7 @@ import type { ChildProcess, SpawnOptions } from "node:child_process";
 import type { ChatInputCommandInteraction, Client } from "discord.js";
 
 import { resetBackupNowCooldown, type BackupNowPlan } from "../../backup/backupNow.js";
-import { endOperation } from "../../backup/operationLock.js";
+import { currentOperation, endOperation } from "../../backup/operationLock.js";
 import type { BackupStatus } from "../../backup/backupStatus.js";
 import {
   BACKUP_NOW_TEXTS,
@@ -190,7 +190,7 @@ test("answerBackupNow_afterEditWindow_sendsPrivateMessage", async () => {
   await answerBackupNow(CLIENT, interaction, d.value);
   assert.deepEqual(replies.map((r) => r.content), [BACKUP_NOW_TEXTS.en.started]);
   assert.equal(d.privates.length, 1);
-  assert.match(d.privates[0], /^✅ Backup finished in /);
+  assert.match(d.privates[0], /^`\/backup-now` : ✅ Backup finished in /);
 });
 
 test("answerBackupNow_discordLog_anonymous", async () => {
@@ -206,8 +206,8 @@ test("answerBackupNow_secondLaunchWithinCooldown_refusedWithCooldownText", async
   await answerBackupNow(CLIENT, fakeInteraction("1").interaction, deps().value);
   const second = fakeInteraction("1");
   await answerBackupNow(CLIENT, second.interaction, deps({ now: () => START + 60_000 }).value);
-  assert.equal(second.isDeferred(), false);
-  assert.equal(second.replies[0].content, "❌ Une sauvegarde a été lancée il y a moins de 10 min. Réessaie dans 9 min.");
+  assert.equal(second.isDeferred(), true);
+  assert.equal(second.replies[0].content, "❌ Une sauvegarde a été lancée il y a moins de 10 min (même échouée). Réessaie dans 9 min.");
 });
 
 test("BACKUP_NOW_TEXTS_frAndEn_sameKeys", () => {
@@ -242,6 +242,10 @@ test("restoreBackup_duringBackupNow_lockTakenBeforeRestoreAndReleasedInFinally",
   assert.ok(lock > 0);
   assert.ok(lock < source.indexOf("fetchArchive(sources"));
   assert.match(source, /finally \{\r?\n\s+endOperation\("restore"\);/);
+  // Dernier contrôle du marqueur du cron, juste avant d'écraser la base.
+  const recheck = source.indexOf("await readRunningSince(backupNowPlanFromEnv().statusPath)");
+  assert.ok(recheck > source.indexOf("decryptDatabase(archivePath"));
+  assert.ok(recheck < source.indexOf("await restoreDatabase(dbPath)"));
 });
 
 test("answerBackupNow_editFailsInsideWindow_fallsBackToPrivateMessage", async () => {
@@ -253,7 +257,7 @@ test("answerBackupNow_editFailsInsideWindow_fallsBackToPrivateMessage", async ()
   const d = deps({ now: clock(START, START + 60_000) });
   await answerBackupNow(CLIENT, interaction, d.value);
   assert.equal(d.privates.length, 1);
-  assert.match(d.privates[0], /^✅ Sauvegarde terminée en /);
+  assert.match(d.privates[0], /^`\/backup-now` : ✅ Sauvegarde terminée en /);
 });
 
 test("answerBackupNow_outcomeDiscordLogThrows_resultStillDelivered", async () => {
@@ -274,4 +278,23 @@ test("BACKUP_NOW_TEXTS_startedAndSuccess_noPartsListNoFixedRetention", () => {
   assert.doesNotMatch(BACKUP_NOW_TEXTS.en.started, /site|images/);
   assert.doesNotMatch(BACKUP_NOW_TEXTS.fr.success(outcome), /30/);
   assert.doesNotMatch(BACKUP_NOW_TEXTS.en.success(outcome), /30/);
+});
+
+test("answerBackupNow_refusal_deferredBeforeChecksAndAnsweredByEdit", async () => {
+  const order: string[] = [];
+  const { interaction } = fakeInteraction("1");
+  const raw = interaction as unknown as { deferReply: () => Promise<void>; editReply: () => Promise<void>; reply: () => Promise<void> };
+  raw.deferReply = async () => { order.push("defer"); };
+  raw.editReply = async () => { order.push("edit"); };
+  raw.reply = async () => { order.push("reply"); };
+  const d = deps({ canRun: async () => { order.push("check"); return false; } });
+  await answerBackupNow(CLIENT, interaction, d.value);
+  assert.deepEqual(order, ["defer", "check", "edit"]);
+});
+
+test("answerBackupNow_throwBeforeExecute_releasesLock", async () => {
+  const { interaction } = fakeInteraction("1");
+  (interaction as unknown as { user: unknown }).user = { id: "1", get tag(): string { throw new Error("tag"); } };
+  await assert.rejects(answerBackupNow(CLIENT, interaction, deps().value), /tag/);
+  assert.equal(currentOperation(), null);
 });
