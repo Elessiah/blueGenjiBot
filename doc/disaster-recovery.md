@@ -445,6 +445,7 @@ Puis, point par point :
 - **Bot** : en ligne dans Discord, `pm2 logs bluegenjibot` sans erreur, et la page `/bot` du site affiche son état (le site joint le bot).
 - **Images** : un avatar et un logo d'équipe s'affichent.
 - **Sauvegardes relisibles** : `/backup-check` (propriétaire seul) rend trois « ✅ », et la clé publique affichée est celle que donne `age-keygen -y` sur ta copie hors ligne.
+- **Première sauvegarde** : `/backup-now confirmer: true` (propriétaire seul) envoie tout de suite une archive de la machine neuve, sans attendre le cron du dimanche ou du mardi ; puis `/backup-check` la relit. Même geste avant toute opération risquée (mise à jour majeure, migration) — détail dans [`backup-onedrive.md`](backup-onedrive.md#sauvegarde-à-la-demande-backup-now).
 - **Crons** : `crontab -l` montre les deux lignes, et le journal de la synchronisation horaire se remplit à l'heure suivante.
 - **pm2** : `pm2 save` fait après le dernier changement, pour qu'un redémarrage de la machine relance le bot et le site.
 - **Copies hors ligne** : si une clé, un remote ou un `.env` a changé pendant la reprise, mettre à jour les copies de l'étape 0.
