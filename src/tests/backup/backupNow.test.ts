@@ -311,7 +311,7 @@ const OK_RUN: ScriptRun = { code: 0, timedOut: false, spawnFailed: false };
 
 test("backupNowOutcome_freshOkCode0_ok", () => {
   assert.deepEqual(backupNowOutcome(OK_RUN, status(), START, ENDED), {
-    ok: true, reason: "ok", sizeBytes: 5 * 1024 * 1024, parts: "sqlite+mysql+images", durationMs: 192_000,
+    ok: true, reason: "ok", sizeBytes: 5 * 1024 * 1024, parts: "sqlite+mysql+images", durationMs: 192_000, archiveReplaced: true,
   });
 });
 
@@ -617,10 +617,10 @@ async function strandScript(): Promise<void> {
   await runBackupScript(PLAN, { ...clearDeps, spawnFn, timeoutMs: 10, killGraceMs: 10 });
 }
 
-test("beginBackupNow_strandedScriptAlive_refusedRunningLockReleased", async () => {
+test("beginBackupNow_strandedPidAlive_refusesStuckLockReleased", async () => {
   await strandScript();
   const actual = await beginBackupNow(PLAN, { ...clearDeps, now: () => START, isAlive: (pid) => pid === 4242 });
-  assert.deepEqual(actual, { started: false, refusal: "running" });
+  assert.deepEqual(actual, { started: false, refusal: "stuck" });
   assert.equal(currentOperation(), null);
 });
 
@@ -669,4 +669,31 @@ test("cronStartedSinceReserve_noMarker_returnsFalseNoReply", async () => {
   const actual = await cronStartedSinceReserve(interaction, async () => null, PLAN.statusPath);
   assert.equal(actual, false);
   assert.deepEqual(replies, []);
+});
+
+// --- backupNowOutcome.archiveReplaced ---------------------------------------------
+
+test("backupNowOutcome_failedWithArchiveSentTrue_archiveReplacedTrue", () => {
+  const actual = backupNowOutcome({ ...OK_RUN, code: 1 }, status({ ok: false, archiveSent: true }), START, ENDED);
+  assert.equal(actual.archiveReplaced, true);
+});
+
+test("backupNowOutcome_failedWithArchiveSentFalse_archiveReplacedFalse", () => {
+  const actual = backupNowOutcome({ ...OK_RUN, code: 1 }, status({ ok: false, archiveSent: false }), START, ENDED);
+  assert.equal(actual.archiveReplaced, false);
+});
+
+test("backupNowOutcome_failedWithoutArchiveSentField_archiveReplacedNull", () => {
+  const actual = backupNowOutcome({ ...OK_RUN, code: 1 }, status({ ok: false }), START, ENDED);
+  assert.equal(actual.archiveReplaced, null);
+});
+
+test("backupNowOutcome_timeout_archiveReplacedNull", () => {
+  const actual = backupNowOutcome({ code: null, timedOut: true, spawnFailed: false }, null, START, ENDED);
+  assert.equal(actual.archiveReplaced, null);
+});
+
+test("backupNowOutcome_busy_archiveReplacedFalse", () => {
+  const actual = backupNowOutcome({ ...OK_RUN, code: BUSY_EXIT_CODE }, null, START, ENDED);
+  assert.equal(actual.archiveReplaced, false);
 });

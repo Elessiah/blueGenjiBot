@@ -19,10 +19,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_FILE="${BACKUP_CONFIG:-$SCRIPT_DIR/backup-onedrive.env}"
 
+# Attente du verrou d'exécution passée par l'environnement (le bot passe 0) :
+# gardée avant la configuration, qui ne doit pas la faire attendre.
+LOCK_WAIT_FROM_ENV="${BACKUP_LOCK_WAIT_S-}"
 if [[ -f "$CONFIG_FILE" ]]; then
   # shellcheck disable=SC1090
   source "$CONFIG_FILE"
 fi
+[[ -n "$LOCK_WAIT_FROM_ENV" ]] && BACKUP_LOCK_WAIT_S="$LOCK_WAIT_FROM_ENV"
 # shellcheck source=rclone-backend.sh
 source "$SCRIPT_DIR/rclone-backend.sh"
 
@@ -48,7 +52,8 @@ source "$SCRIPT_DIR/rclone-backend.sh"
 : "${DB_DATABASE:=}"
 : "${UPLOADS_DIR:=}"
 # Attente du verrou d'exécution, en secondes (voir plus bas) : le cron attend
-# qu'une sauvegarde lancée par `/backup-now` finisse ; le bot passe 0.
+# qu'une sauvegarde lancée par `/backup-now` finisse ; le bot passe 0, et la
+# valeur de l'environnement l'emporte sur celle de la configuration.
 : "${BACKUP_LOCK_WAIT_S:=1800}"
 [[ "$BACKUP_LOCK_WAIT_S" =~ ^[0-9]+$ ]] || BACKUP_LOCK_WAIT_S=1800
 # Code de sortie d'une exécution qui n'a pas obtenu le verrou (EX_TEMPFAIL) :
@@ -57,26 +62,45 @@ BUSY_EXIT_CODE=75
 
 # Une seule exécution à la fois, cron et `/backup-now` confondus : deux
 # exécutions simultanées enverraient la même archive du jour en même temps,
-# et l'une pourrait relire le statut de l'autre. Verrou pris sur le dossier du
-# script (le même pour le cron et le bot), sans fichier de verrou à côté, et
+# et l'une pourrait relire le statut de l'autre. Verrou pris sur le script
+# lui-même (le même fichier pour le cron et le bot), sans fichier de verrou à
+# côté — jamais sur un dossier, que le marqueur et l'historique verrouillent
+# déjà (un `STATUS_FILE` rangé dans `scripts/` les bloquerait) —, et
 # tenu jusqu'à la sortie — par les enfants aussi (`rclone`, `age`) : il ne se
 # libère qu'une fois le dernier processus de l'exécution parti. Avant le
 # dossier de travail et le marqueur : une exécution refusée ne laisse rien.
 # Sans `flock` (machine incomplète), l'exécution part quand même.
+RUN_LOCKED=0
 if command -v flock >/dev/null 2>&1; then
-  exec 7<"$SCRIPT_DIR"
+  exec 7<"${BASH_SOURCE[0]}"
   if (( BACKUP_LOCK_WAIT_S == 0 )); then
     flock -n 7 || { echo "[backup] une autre sauvegarde est en cours : rien n'est lancé." >&2; exit "$BUSY_EXIT_CODE"; }
   else
     flock -w "$BACKUP_LOCK_WAIT_S" 7 \
       || { echo "[backup] une autre sauvegarde tient le verrou depuis plus de $BACKUP_LOCK_WAIT_S s : rien n'est lancé." >&2; exit "$BUSY_EXIT_CODE"; }
   fi
+  RUN_LOCKED=1
 else
   echo "[backup] flock absent : exécutions simultanées non exclues." >&2
 fi
 
+# Dossier de travail à nom reconnaissable : il porte les bases **en clair**
+# (snapshot SQLite, dump MySQL) jusqu'au chiffrement, et seul le `trap EXIT`
+# l'efface. Une exécution tuée sans repasser par sa sortie (`SIGKILL` du délai
+# de `/backup-now`, redémarrage du bot, manque de mémoire) le laisserait : la
+# suivante efface ceux de ce compte, verrou d'exécution tenu — donc aucune
+# autre exécution vivante. Sans `flock`, rien n'est effacé (une exécution
+# simultanée pourrait s'en servir encore).
+WORK_PARENT="${TMPDIR:-/tmp}"
+WORK_PREFIX="bluegenji-backup."
+if (( RUN_LOCKED == 1 )); then
+  find "$WORK_PARENT" -mindepth 1 -maxdepth 1 -type d -name "${WORK_PREFIX}*" -user "$(id -u)" \
+    -exec rm -rf -- {} + 2>/dev/null \
+    || echo "[backup] dossiers de travail d'exécutions interrompues non effacés." >&2
+fi
+
 STAMP="$(date +%Y-%m-%d)"
-WORK_DIR="$(mktemp -d)"
+WORK_DIR="$(mktemp -d "$WORK_PARENT/${WORK_PREFIX}XXXXXXXXXX")"
 ARCHIVE="$WORK_DIR/bluegenji-$STAMP.tar"
 # Marqueur de sauvegarde en cours, à côté du statut (`runningMarkerPath` du bot) :
 # le rapport du lundi 4 h ne prend pas une sauvegarde du dimanche soir encore en
@@ -180,6 +204,10 @@ STATUS_OK=false
 STATUS_ERROR=""
 STATUS_PARTS=""
 STATUS_SIZE=0
+# `true` une fois l'archive du jour mise en place sur le stockage (étape 4) :
+# un échec ensuite (images, délai) a tout de même remplacé l'archive du jour,
+# et le bot le dit.
+STATUS_ARCHIVE_SENT=false
 
 # Lignes gardées dans l'historique : un peu plus de deux mois.
 STATUS_HISTORY_LINES=20
@@ -226,6 +254,7 @@ write_status() {
   "sizeBytes": $STATUS_SIZE,
   "parts": "$STATUS_PARTS",
   "error": "$STATUS_ERROR",
+  "archiveSent": ${STATUS_ARCHIVE_SENT:-false},
   "historyFile": "$STATUS_HISTORY_JSON"
 }
 JSON
@@ -383,13 +412,23 @@ STATUS_SIZE="$(stat -c %s "$ARCHIVE.age")"
 # laisse jamais une archive du jour tronquée à la place de la bonne — seul le
 # provisoire reste, purgé avec les archives (étape 5). Le renommage est fait
 # par le stockage (`moveto`, côté serveur), sans renvoyer l'archive.
+# Suppression définitive (voir l'étape 5) **aussi** ici : sur OneDrive,
+# `copyto` sur un provisoire resté là et `moveto` sur l'archive du jour déjà
+# présente (cron puis `/backup-now`, ou deux `/backup-now` le même jour)
+# effacent la copie remplacée — sans `--onedrive-hard-delete
+# --onedrive-no-versions`, elle irait à la corbeille ou aux versions et
+# survivrait aux 30 jours annoncés.
+mapfile -t DELETE_FLAGS < <(provider_delete_flags "$RCLONE_REMOTE")
 REMOTE_ARCHIVE="bluegenji-$STAMP.tar.age"
 rclone copyto "$ARCHIVE.age" "$RCLONE_REMOTE:$REMOTE_DIR/$REMOTE_ARCHIVE.uploading" \
   --retries 3 --low-level-retries 10 \
+  "${DELETE_FLAGS[@]}" \
   || { echo "[backup] destination : $RCLONE_REMOTE:$REMOTE_DIR" >&2; fail "envoi rclone de l'archive impossible"; }
 rclone moveto "$RCLONE_REMOTE:$REMOTE_DIR/$REMOTE_ARCHIVE.uploading" "$RCLONE_REMOTE:$REMOTE_DIR/$REMOTE_ARCHIVE" \
   --retries 3 --low-level-retries 10 \
+  "${DELETE_FLAGS[@]}" \
   || { echo "[backup] destination : $RCLONE_REMOTE:$REMOTE_DIR" >&2; fail "mise en place de l'archive envoyée impossible"; }
+STATUS_ARCHIVE_SENT=true
 
 # --- 5. Rétention -------------------------------------------------------------
 # Un échec de purge ne doit pas invalider une sauvegarde déjà envoyée.
@@ -400,7 +439,6 @@ rclone moveto "$RCLONE_REMOTE:$REMOTE_DIR/$REMOTE_ARCHIVE.uploading" "$RCLONE_RE
 # Même seuil que la purge horaire (sync-uploads-onedrive.sh) : PURGE_MARGIN_HOURS
 # heures sous RETENTION_DAYS jours, pour qu'aucune archive ne dépasse la durée
 # annoncée, même quand un passage attend le verrou.
-mapfile -t DELETE_FLAGS < <(provider_delete_flags "$RCLONE_REMOTE")
 rclone delete "$RCLONE_REMOTE:$REMOTE_DIR" \
   --min-age "$((RETENTION_DAYS * 24 - PURGE_MARGIN_HOURS))h" --include "bluegenji-*.tar.age" \
   --include "bluegenji-*.tar.age.uploading" \

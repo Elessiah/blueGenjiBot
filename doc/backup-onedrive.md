@@ -836,9 +836,29 @@ journaux pm2. Une sauvegarde longue rend son issue en message privé.
   `/restore-backup` pendant une sauvegarde. Un lancement par période de
   10 minutes ; une sauvegarde trop longue est arrêtée (échec).
 - **Archive jamais tronquée** : le script envoie l'archive sous un nom
-  provisoire (`….tar.age.uploading`), puis la renomme sur le stockage. Un envoi
-  interrompu laisse l'archive précédente du jour intacte ; le provisoire est
-  purgé avec les archives.
+  provisoire (`….tar.age.uploading`), puis la renomme sur le stockage. Une
+  exécution interrompue **pendant l'envoi** laisse l'archive précédente du jour
+  intacte ; le provisoire est purgé avec les archives. Une fois l'archive en
+  place, elle a remplacé celle du jour même si la suite échoue (images, délai) :
+  la réponse le dit (« l'archive du jour a toutefois été remplacée », ou « a pu
+  être remplacée » après un arrêt forcé).
+- **Copie remplacée effacée pour de bon** : l'archive du jour remplacée est
+  supprimée définitivement (sur OneDrive, `--onedrive-hard-delete
+  --onedrive-no-versions`, comme la purge), jamais gardée en corbeille ni en
+  version.
+- **Arrêt forcé, redémarrage du bot** : un arrêt forcé (délai dépassé) ou un
+  redémarrage du bot (pm2 arrête aussi ses processus enfants, donc la
+  sauvegarde) interrompt l'exécution ; la relancer ensuite. Le dossier de
+  travail en clair qu'elle laisserait (`$TMPDIR/bluegenji-backup.*`) est effacé
+  au départ de l'exécution suivante du même compte.
+- **Compte du bot** : le script tourne sous le compte du bot, pas sous celui du
+  cron. S'ils diffèrent, le compte du bot doit pouvoir lire la configuration,
+  le fichier des destinataires, la configuration rclone et
+  `MYSQL_DEFAULTS_FILE` (identifiants de la base du site), et écrire dans le
+  dossier du statut — sans quoi chaque `/backup-now` échoue. Ouvrir ces
+  fichiers à ce compte lui donne l'accès à la base du site : c'est un choix de
+  sécurité à faire en connaissance de cause (un groupe dédié, droits `0640`),
+  sinon garder le cron seul.
 
 ## Vérification de restauration (rapport hebdomadaire et `/backup-check`)
 
@@ -901,6 +921,7 @@ mettent dans `rclone.conf`, ou dans des variables `RCLONE_CONFIG_<REMOTE>_*`.
 
 | Variable | Défaut | Rôle |
 | --- | --- | --- |
+| `BACKUP_LOCK_WAIT_S` (script) | `1800` | Attente, en secondes, du verrou d'exécution du script (une seule sauvegarde à la fois, pris sur le script lui-même) : le cron attend qu'une sauvegarde à la demande finisse. Le bot passe `0` par l'environnement, qui l'emporte sur la configuration : s'il ne l'obtient pas, le script sort en `75` sans rien faire. |
 | `BACKUP_STATUS_PATH` | `/var/lib/bluegenji/backup-status.json` | Fichier de statut relu pour le rapport hebdomadaire et par `/backup-now` (doit être le `STATUS_FILE` du script). |
 | `BACKUP_STATUS_HISTORY_PATH` | `BACKUP_STATUS_PATH` sans `.json`, suivi de `-history.jsonl` (même défaut que `STATUS_HISTORY_FILE` du script) | Repli seulement : le script écrit le chemin de son historique dans le statut (`historyFile`), et le bot relit celui-là s'il est rangé dans le dossier du statut — surcharger `STATUS_HISTORY_FILE` seul ne lui fait plus lire un fichier absent. Hors de ce dossier, le même chemin doit être déclaré ici : un chemin que le statut seul désigne ailleurs est ignoré (repli sur cette variable), et le rapport le signale en alerte. Historique des statuts (une ligne JSON par exécution, 20 dernières gardées) : le rapport y relit les échecs des sept derniers jours. Le script l'écrit sous verrou `flock` (pris sur le dossier de l'historique, sans fichier de verrou voisin) : deux exécutions qui se chevauchent n'y perdent aucune ligne. |
 | `BACKUP_UPLOADS_REMOTE` | `UPLOADS_RCLONE_REMOTE:UPLOADS_REMOTE_DIR` de `scripts/backup-onedrive.env` (défauts du script compris) ; sans objet si `UPLOADS_DIR` est vide | Remote `crypt` et dossier des images, lu par la vérification. |

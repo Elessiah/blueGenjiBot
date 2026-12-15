@@ -335,7 +335,7 @@ function writeStubs(dir: string): void {
   ].join("\n"));
   // Chaque appel rclone est consigné ; aucun remote n'est listé.
   // Verrou partagé avec la synchronisation des images : toujours obtenu.
-  stub("flock", "exit 0");
+  stub("flock", 'echo "$*" >> "${FLOCK_STUB_LOG:-/dev/null}"; exit 0');
   // RCLONE_STUB_FAIL=copy fait échouer l'envoi de l'archive ; `listremotes`
   // rend RCLONE_STUB_REMOTES (« nom: type »).
   stub("rclone", [
@@ -346,10 +346,18 @@ function writeStubs(dir: string): void {
 }
 
 /** Exécute le script entier avec de faux binaires ; rend le statut JSON et les appels rclone. */
-function runFullBackup(version: string, recipients: string, envOverrides: (dir: string) => Record<string, string> = () => ({})): { status: number | null; stderr: string; statusJson: { ok: boolean; error: string }; rcloneCalls: string } {
+function runFullBackup(
+  version: string,
+  recipients: string,
+  envOverrides: (dir: string) => Record<string, string> = () => ({}),
+  prepare: (dir: string) => void = () => {},
+): { status: number | null; stderr: string; statusJson: { ok: boolean; error: string; archiveSent?: boolean }; rcloneCalls: string; flockCalls: string; tmpEntries: string[] } {
   const dir = tempDir("bluegenji-pq-full-");
   try {
     fs.mkdirSync(`${dir}/bin`);
+    fs.mkdirSync(`${dir}/tmp`);
+    fs.writeFileSync(`${dir}/flock.log`, "");
+    prepare(dir);
     writeStubs(`${dir}/bin`);
     fs.writeFileSync(`${dir}/database.sqlite`, "base");
     fs.writeFileSync(`${dir}/recipients.txt`, recipients);
@@ -373,6 +381,8 @@ function runFullBackup(version: string, recipients: string, envOverrides: (dir: 
         UPLOADS_DIR: "",
         AGE_STUB_VERSION: version,
         RCLONE_STUB_LOG: `${shDir}/rclone.log`,
+        FLOCK_STUB_LOG: `${shDir}/flock.log`,
+        TMPDIR: `${shDir}/tmp`,
         ...envOverrides(shDir),
       },
     });
@@ -381,6 +391,8 @@ function runFullBackup(version: string, recipients: string, envOverrides: (dir: 
       stderr: result.stderr,
       statusJson: JSON.parse(fs.readFileSync(`${dir}/status/backup-status.json`, "utf8")),
       rcloneCalls: fs.readFileSync(`${dir}/rclone.log`, "utf8"),
+      flockCalls: fs.readFileSync(`${dir}/flock.log`, "utf8"),
+      tmpEntries: fs.readdirSync(`${dir}/tmp`).sort(),
     };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -492,11 +504,13 @@ test("backupScript_moveFails_failedStatusGeneric", skipNoFullRun, () => {
   assert.equal(result.statusJson.error, "mise en place de l'archive envoyée impossible");
 });
 
-test("backupScript_runLock_takenBeforeWorkDirAndMarker", () => {
-  // Une seule exécution à la fois (cron, /backup-now) : le verrou précède tout travail.
-  const lock = SCRIPT.indexOf('exec 7<"$SCRIPT_DIR"');
+test("backupScript_runLock_takenOnScriptFileBeforeWorkDirAndMarker", () => {
+  // Une seule exécution à la fois (cron, /backup-now) : le verrou précède tout travail,
+  // et il est pris sur le script lui-même, jamais sur un dossier (marqueur, historique).
+  const lock = SCRIPT.indexOf('exec 7<"${BASH_SOURCE[0]}"');
   assert.ok(lock > 0);
-  assert.ok(lock < SCRIPT.indexOf('WORK_DIR="$(mktemp -d)"'));
+  assert.doesNotMatch(SCRIPT, /exec 7<"\$SCRIPT_DIR"/);
+  assert.ok(lock < SCRIPT.indexOf('WORK_DIR="$(mktemp -d'));
   assert.ok(lock < SCRIPT.indexOf("with_running_lock add_running_line"));
   assert.match(SCRIPT, /^BUSY_EXIT_CODE=75$/m);
   assert.match(SCRIPT, /flock -n 7 \|\| \{ [^}]*exit "\$BUSY_EXIT_CODE"; \}/);
@@ -529,4 +543,60 @@ test("backupScript_busyRun_exitsWithoutStatus", skipNoFullRun, () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("backupScript_onedriveRemote_copytoAndMovetoCarryHardDeleteFlags", skipNoFullRun, () => {
+  // La copie du jour remplacée est effacée pour de bon, jamais gardée en corbeille.
+  const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`, () => ({ RCLONE_STUB_REMOTES: "distant: onedrive" }));
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.rcloneCalls, /^copyto .* --onedrive-hard-delete --onedrive-no-versions$/m);
+  assert.match(result.rcloneCalls, /^moveto .* --onedrive-hard-delete --onedrive-no-versions$/m);
+});
+
+test("backupScript_pqSetup_statusArchiveSentTrue", skipNoFullRun, () => {
+  const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`);
+
+  assert.equal(result.statusJson.archiveSent, true);
+});
+
+test("backupScript_moveFails_statusArchiveSentFalse", skipNoFullRun, () => {
+  const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`, () => ({ RCLONE_STUB_FAIL: "moveto" }));
+
+  assert.equal(result.statusJson.archiveSent, false);
+});
+
+test("backupScript_uploadsSyncFailsAfterMove_statusArchiveSentTrueOkFalse", skipNoFullRun, () => {
+  const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`, (dir) => ({ ...uploadsEnv(dir), RCLONE_STUB_REMOTES: "distant: crypt", RCLONE_STUB_FAIL: "sync" }));
+
+  assert.equal(result.statusJson.ok, false);
+  assert.equal(result.statusJson.archiveSent, true);
+});
+
+test("backupScript_staleWorkDirOfSameUser_sweptWhenLocked", skipNoFullRun, () => {
+  // Dossier en clair laissé par une exécution tuée (SIGKILL) : effacé par la suivante.
+  const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`, () => ({}), (dir) => {
+    fs.mkdirSync(`${dir}/tmp/bluegenji-backup.ancien`);
+    fs.writeFileSync(`${dir}/tmp/bluegenji-backup.ancien/appbluegenji.sql`, "dump");
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.tmpEntries, []);
+});
+
+test("backupScript_otherTmpDir_keptBySweep", skipNoFullRun, () => {
+  const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`, () => ({}), (dir) => {
+    fs.mkdirSync(`${dir}/tmp/autre.dossier`);
+  });
+
+  assert.deepEqual(result.tmpEntries, ["autre.dossier"]);
+});
+
+test("backupScript_envLockWaitZero_winsOverConfigFile", skipNoFullRun, () => {
+  const result = runFullBackup("v1.4.0", `${PQ_KEY}\n`, (dir) => ({ BACKUP_CONFIG: `${dir}/config.env`, BACKUP_LOCK_WAIT_S: "0" }), (dir) => {
+    fs.writeFileSync(`${dir}/config.env`, "BACKUP_LOCK_WAIT_S=1800\n");
+  });
+
+  assert.match(result.flockCalls, /^-n 7$/m);
+  assert.doesNotMatch(result.flockCalls, /^-w 1800 7$/m);
 });

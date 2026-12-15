@@ -62,11 +62,14 @@ export const BACKUP_NOW_TEXTS: Record<Lang, {
   confirmRequired: string;
   success: (outcome: BackupNowOutcome) => string;
   failures: Record<Exclude<BackupNowOutcome["reason"], "ok">, string>;
+  /** Ajouté à un échec selon `archiveReplaced` : remplacée (`true`) ou peut-être (`null`). */
+  archiveNote: { replaced: string; maybe: string };
   unexpected: string;
 }> = {
   fr: {
     refusals: {
       running: () => "❌ Une sauvegarde lancée par `/backup-now` est déjà en cours : attends son résultat.",
+      stuck: () => "❌ Le script de la sauvegarde précédente ne s'est pas arrêté après son arrêt forcé : aucun résultat n'en viendra. Il faut l'arrêter sur la machine du bot (détail dans les journaux pm2).",
       "cron-running": () => "❌ Une sauvegarde planifiée est en cours sur la machine du bot : relance une fois qu'elle est finie.",
       restoring: () => "❌ Une restauration (`/restore-backup`) est en cours : relance la sauvegarde une fois qu'elle est finie.",
       cooldown: (retryInMs) => `❌ Une sauvegarde a été lancée il y a moins de ${minutes(BACKUP_NOW_COOLDOWN_MS)} min (même échouée). Réessaie dans ${minutes(retryInMs)} min.`,
@@ -82,11 +85,16 @@ export const BACKUP_NOW_TEXTS: Record<Lang, {
       "no-status": "❌ Sauvegarde sans statut : le script n'a rien écrit pour cette exécution, elle est comptée en échec (détail dans les journaux pm2).",
       failed: "❌ Sauvegarde échouée (détail dans les journaux pm2).",
     },
+    archiveNote: {
+      replaced: " L'archive des bases a toutefois été envoyée : elle a remplacé celle d'aujourd'hui.",
+      maybe: " L'archive d'aujourd'hui a pu être remplacée, si l'envoi était fini.",
+    },
     unexpected: "❌ Erreur inattendue pendant la sauvegarde (détail dans les journaux pm2).",
   },
   en: {
     refusals: {
       running: () => "❌ A backup started with `/backup-now` is already running: wait for its result.",
+      stuck: () => "❌ The previous backup script did not stop after its forced stop: no result will come from it. It must be stopped on the bot's machine (details in the pm2 logs).",
       "cron-running": () => "❌ A scheduled backup is running on the bot's machine: try again once it is done.",
       restoring: () => "❌ A restore (`/restore-backup`) is in progress: start the backup again once it is done.",
       cooldown: (retryInMs) => `❌ A backup was started less than ${minutes(BACKUP_NOW_COOLDOWN_MS)} min ago (even a failed one). Try again in ${minutes(retryInMs)} min.`,
@@ -102,6 +110,10 @@ export const BACKUP_NOW_TEXTS: Record<Lang, {
       "no-status": "❌ Backup without status: the script wrote nothing for this run, it counts as a failure (details in the pm2 logs).",
       failed: "❌ Backup failed (details in the pm2 logs).",
     },
+    archiveNote: {
+      replaced: " The databases archive was sent all the same: it replaced today's archive.",
+      maybe: " Today's archive may have been replaced, if the upload had finished.",
+    },
     unexpected: "❌ Unexpected error during the backup (details in the pm2 logs).",
   },
 };
@@ -114,7 +126,11 @@ export const BACKUP_NOW_TEXTS: Record<Lang, {
  */
 export function outcomeText(outcome: BackupNowOutcome, lang: Lang): string {
   const texts = BACKUP_NOW_TEXTS[lang];
-  return outcome.reason === "ok" ? texts.success(outcome) : texts.failures[outcome.reason];
+  if (outcome.reason === "ok") { return texts.success(outcome); }
+  let note = "";
+  if (outcome.archiveReplaced === true) { note = texts.archiveNote.replaced; }
+  if (outcome.archiveReplaced === null) { note = texts.archiveNote.maybe; }
+  return texts.failures[outcome.reason] + note;
 }
 
 /** Dépendances de la commande, injectables pour les tests. */

@@ -136,7 +136,7 @@ export async function isRunnableScript(scriptPath: string): Promise<boolean> {
 }
 
 /** Raison d'un refus de lancement. */
-export type BackupNowRefusal = "running" | "restoring" | "cooldown" | "script-missing" | "cron-running";
+export type BackupNowRefusal = "running" | "stuck" | "restoring" | "cooldown" | "script-missing" | "cron-running";
 
 /** Dépendances du lancement, injectables pour les tests. */
 export interface BackupNowDeps {
@@ -168,7 +168,7 @@ let lastLaunchAt: number | null = null;
 /**
  * PID d'un script rendu en échec sans s'être fermé (toujours vivant après
  * `SIGKILL`, E/S bloquée) : tant qu'il tourne, un nouveau lancement est refusé
- * comme « déjà en cours » — c'est le sien, pas une sauvegarde du cron.
+ * (`stuck`) — aucun résultat n'en viendra plus, le problème est sur la machine.
  */
 let strandedPid: number | null = null;
 
@@ -202,7 +202,7 @@ export async function beginBackupNow(plan: BackupNowPlan, deps: BackupNowDeps = 
     if ((deps.isAlive ?? isProcessAlive)(strandedPid)) {
       (deps.logError ?? console.error)(`[backup-now] le script précédent (PID ${strandedPid}) tourne encore après son arrêt forcé.`);
       endOperation("backup");
-      return { started: false, refusal: "running" };
+      return { started: false, refusal: "stuck" };
     }
     strandedPid = null;
   }
@@ -436,6 +436,12 @@ export interface BackupNowOutcome {
   parts: string;
   /** Durée de l'exécution. */
   durationMs: number;
+  /**
+   * L'archive du jour a-t-elle été remplacée malgré l'échec ? `true` : le statut
+   * de cette exécution le dit (échec après l'envoi, images) ; `null` : on ne sait
+   * pas (arrêt forcé, statut absent) ; `false` sinon.
+   */
+  archiveReplaced: boolean | null;
 }
 
 /**
@@ -474,14 +480,17 @@ export function backupNowOutcome(
   const durationMs = Math.max(0, endedAt - startedAt);
   const fresh = isStatusFromRun(status, startedAt, previousDate) ? status : null;
   const base = { sizeBytes: fresh?.sizeBytes ?? 0, parts: fresh?.parts ?? "", durationMs };
-  if (run.spawnFailed) { return { ...base, ok: false, reason: "spawn" }; }
-  if (run.timedOut) { return { ...base, ok: false, reason: "timeout" }; }
+  if (run.spawnFailed) { return { ...base, ok: false, reason: "spawn", archiveReplaced: false }; }
+  // Arrêt forcé : l'archive a pu être mise en place avant (purge, images).
+  if (run.timedOut) { return { ...base, ok: false, reason: "timeout", archiveReplaced: null }; }
   // Verrou du script tenu par une autre exécution (le cron) : rien n'a été fait,
   // et le statut éventuellement relu est le sien.
-  if (run.code === BUSY_EXIT_CODE) { return { sizeBytes: 0, parts: "", durationMs, ok: false, reason: "busy" }; }
-  if (!fresh) { return { ...base, ok: false, reason: "no-status" }; }
-  if (run.code !== 0 || !fresh.ok) { return { ...base, ok: false, reason: "failed" }; }
-  return { ...base, ok: true, reason: "ok" };
+  if (run.code === BUSY_EXIT_CODE) { return { sizeBytes: 0, parts: "", durationMs, ok: false, reason: "busy", archiveReplaced: false }; }
+  if (!fresh) { return { ...base, ok: false, reason: "no-status", archiveReplaced: null }; }
+  if (run.code !== 0 || !fresh.ok) {
+    return { ...base, ok: false, reason: "failed", archiveReplaced: fresh.archiveSent ?? null };
+  }
+  return { ...base, ok: true, reason: "ok", archiveReplaced: true };
 }
 
 /**

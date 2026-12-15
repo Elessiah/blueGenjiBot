@@ -16,6 +16,7 @@ import {
   answerBackupNow,
   formatArchiveSize,
   formatDuration,
+  outcomeText,
   type BackupNowCommandDeps,
 } from "../../commandsHandlers/admin/backupNow.js";
 import { RESTORE_DURING_BACKUP_REFUSAL, RESTORE_DURING_RESTORE_REFUSAL } from "../../commandsHandlers/admin/restoreBackup.js";
@@ -175,14 +176,14 @@ test("answerBackupNow_failureWithPathsInStderr_replyHasNoPathOrStderr", async ()
   const d = deps({ spawnFn: scriptExiting(1), readStatus: statusSequence(null, status({ ok: false, error: "fichier d'identifiants MySQL introuvable (.mysql-backup.cnf)" })) });
   await answerBackupNow(CLIENT, interaction, d.value);
   const all = [...replies.map((r) => r.content), ...d.discordLines].join("\n");
-  assert.equal(replies[1].content, BACKUP_NOW_TEXTS.fr.failures.failed);
+  assert.equal(replies[1].content, BACKUP_NOW_TEXTS.fr.failures.failed + BACKUP_NOW_TEXTS.fr.archiveNote.maybe);
   assert.doesNotMatch(all, /\/home|mysql-backup|distant:|BlueGenji\/backups|ÉCHEC|backup-onedrive/);
 });
 
 test("answerBackupNow_staleStatus_reportsNoStatusFailure", async () => {
   const { interaction, replies } = fakeInteraction("1");
   await answerBackupNow(CLIENT, interaction, deps({ readStatus: async () => status({ date: "2026-12-13T22:49:00+00:00" }) }).value);
-  assert.equal(replies[1].content, BACKUP_NOW_TEXTS.fr.failures["no-status"]);
+  assert.equal(replies[1].content, BACKUP_NOW_TEXTS.fr.failures["no-status"] + BACKUP_NOW_TEXTS.fr.archiveNote.maybe);
 });
 
 test("answerBackupNow_afterEditWindow_sendsPrivateMessage", async () => {
@@ -216,6 +217,7 @@ test("BACKUP_NOW_TEXTS_frAndEn_sameKeys", () => {
     top: Object.keys(BACKUP_NOW_TEXTS[lang]).sort(),
     refusals: Object.keys(BACKUP_NOW_TEXTS[lang].refusals).sort(),
     failures: Object.keys(BACKUP_NOW_TEXTS[lang].failures).sort(),
+    archiveNote: Object.keys(BACKUP_NOW_TEXTS[lang].archiveNote).sort(),
   });
   assert.deepEqual(keys("fr"), keys("en"));
   assert.deepEqual(Object.keys(OWNER_ONLY_REFUSAL).sort(), ["en", "fr"]);
@@ -274,7 +276,7 @@ test("answerBackupNow_outcomeDiscordLogThrows_resultStillDelivered", async () =>
 });
 
 test("BACKUP_NOW_TEXTS_startedAndSuccess_noPartsListNoFixedRetention", () => {
-  const outcome = { ok: true, reason: "ok" as const, sizeBytes: 1024, parts: "sqlite", durationMs: 1000 };
+  const outcome = { ok: true, reason: "ok" as const, sizeBytes: 1024, parts: "sqlite", durationMs: 1000, archiveReplaced: true };
   assert.doesNotMatch(BACKUP_NOW_TEXTS.fr.started, /site|images/);
   assert.doesNotMatch(BACKUP_NOW_TEXTS.en.started, /site|images/);
   assert.doesNotMatch(BACKUP_NOW_TEXTS.fr.success(outcome), /30/);
@@ -326,4 +328,31 @@ test("BACKUP_NOW_TEXTS_confirmAndBusy_frAndEnDistinct", () => {
   assert.notEqual(BACKUP_NOW_TEXTS.fr.confirmRequired, BACKUP_NOW_TEXTS.en.confirmRequired);
   assert.match(BACKUP_NOW_TEXTS.en.confirmRequired, /confirmer: true/);
   assert.match(BACKUP_NOW_TEXTS.en.failures.busy, /scheduled backup/);
+});
+
+const FAILED_OUTCOME = { ok: false, reason: "failed" as const, sizeBytes: 0, parts: "", durationMs: 1000 };
+
+test("outcomeText_failedArchiveReplaced_appendsReplacedNoteFr", () => {
+  const actual = outcomeText({ ...FAILED_OUTCOME, archiveReplaced: true }, "fr");
+  assert.equal(actual, "❌ Sauvegarde échouée (détail dans les journaux pm2). L'archive des bases a toutefois été envoyée : elle a remplacé celle d'aujourd'hui.");
+});
+
+test("outcomeText_failedArchiveReplaced_appendsReplacedNoteEn", () => {
+  const actual = outcomeText({ ...FAILED_OUTCOME, archiveReplaced: true }, "en");
+  assert.equal(actual, "❌ Backup failed (details in the pm2 logs). The databases archive was sent all the same: it replaced today's archive.");
+});
+
+test("outcomeText_timeoutArchiveUnknown_appendsMaybeNote", () => {
+  const actual = outcomeText({ ...FAILED_OUTCOME, reason: "timeout", archiveReplaced: null }, "fr");
+  assert.equal(actual, BACKUP_NOW_TEXTS.fr.failures.timeout + " L'archive d'aujourd'hui a pu être remplacée, si l'envoi était fini.");
+});
+
+test("outcomeText_spawnArchiveNotReplaced_noNote", () => {
+  const actual = outcomeText({ ...FAILED_OUTCOME, reason: "spawn", archiveReplaced: false }, "en");
+  assert.equal(actual, BACKUP_NOW_TEXTS.en.failures.spawn);
+});
+
+test("BACKUP_NOW_TEXTS_stuckRefusal_frAndEnPointToHostNotWaiting", () => {
+  assert.match(BACKUP_NOW_TEXTS.fr.refusals.stuck(0), /aucun résultat n'en viendra/);
+  assert.match(BACKUP_NOW_TEXTS.en.refusals.stuck(0), /no result will come from it/);
 });
