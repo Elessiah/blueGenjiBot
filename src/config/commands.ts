@@ -36,6 +36,7 @@ import {relay} from "../commandsHandlers/admin/relay.js";
 import {configModule} from "../commandsHandlers/admin/configModule.js";
 import {restoreBackup} from "../commandsHandlers/admin/restoreBackup.js";
 import {backupCheck} from "../commandsHandlers/admin/backupCheck.js";
+import {backupNow} from "../commandsHandlers/admin/backupNow.js";
 import {tournoi} from "../commandsHandlers/tournoi.js";
 import {sancturaiReply} from "../commandsHandlers/sancturaiReply.js";
 
@@ -501,6 +502,15 @@ const commands = {
         handler: backupCheck,
         parameters: {
             description: "Verifie que la derniere sauvegarde se dechiffre (PROPRIETAIRE UNIQUEMENT)"
+        }
+    },
+    "backup-now": {
+        handler: backupNow,
+        parameters: {
+            description: "Start an encrypted backup of the databases right now (BOT OWNER ONLY)",
+            description_localizations: {
+                fr: "Lance tout de suite une sauvegarde chiffrée des bases (PROPRIÉTAIRE UNIQUEMENT)",
+            },
         }
     },
     "restore-backup": {

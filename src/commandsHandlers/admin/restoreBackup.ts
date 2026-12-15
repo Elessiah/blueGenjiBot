@@ -17,8 +17,23 @@ import {
 import { restoreDatabase, type RestoreResult } from "../../backup/restoreDatabase.js";
 import { runDataRetention } from "../../privacy/dataRetention.js";
 import { purgeFeedIdentifiers } from "../../feed/feedBus.js";
+import { endOperation, tryBeginOperation } from "../../backup/operationLock.js";
+import { requireOwner } from "../../check/requireOwner.js";
 import { safeReply } from "../../safe/safeReply.js";
+import { langOf, type Lang } from "../../tournament/staffMessageView.js";
 import { sendLog } from "../../safe/sendLog.js";
+
+/** Refus d'une restauration pendant une sauvegarde lancée par `/backup-now`. */
+export const RESTORE_DURING_BACKUP_REFUSAL: Record<Lang, string> = {
+  fr: "❌ Une sauvegarde (`/backup-now`) est en cours : relance la restauration une fois qu'elle est finie.",
+  en: "❌ A backup (`/backup-now`) is running: start the restore again once it is done.",
+};
+
+/** Refus d'une restauration pendant une autre restauration. */
+export const RESTORE_DURING_RESTORE_REFUSAL: Record<Lang, string> = {
+  fr: "❌ Une restauration est déjà en cours : attends son résultat.",
+  en: "❌ A restore is already in progress: wait for its result.",
+};
 
 /** Nombre d'archives montrées quand la commande est lancée sans `archive`. */
 const LISTED_ARCHIVES = 10;
@@ -158,9 +173,7 @@ export async function restoreBackup(
   client: Client,
   interaction: ChatInputCommandInteraction,
 ): Promise<void> {
-  const ownerId = process.env.OWNER_ID;
-  if (!ownerId || interaction.user.id !== ownerId) {
-    await safeReply(interaction, "❌ Commande réservée au propriétaire du bot.");
+  if (!(await requireOwner(interaction))) {
     return;
   }
 
@@ -222,6 +235,16 @@ export async function restoreBackup(
     return;
   }
 
+  // Une sauvegarde à la demande archiverait une base à moitié remplacée : la
+  // restauration attend qu'elle finisse (`operationLock.ts`), et la tient
+  // à l'écart jusqu'au bout.
+  const held = tryBeginOperation("restore");
+  if (held !== null) {
+    const refusal = held === "backup" ? RESTORE_DURING_BACKUP_REFUSAL : RESTORE_DURING_RESTORE_REFUSAL;
+    await safeReply(interaction, refusal[langOf(interaction.locale)], true, true);
+    return;
+  }
+
   // Dossier neuf, nom tiré par le noyau, créé en 0700 : ni devinable ni
   // préemptable par un autre compte de la machine (lien symbolique posé
   // d'avance dans un `/tmp` partagé).
@@ -240,6 +263,7 @@ export async function restoreBackup(
     await safeReply(interaction, `❌ Restauration échouée : ${text}`, true, true);
     await sendLog(client, `Restauration de la base échouée : ${text}`);
   } finally {
+    endOperation("restore");
     // L'archive et la base en clair partent avec le dossier. Vide si `mkdtemp`
     // a échoué : `rm` sur une chaîne vide viserait le dossier courant.
     if (tmpDir) {

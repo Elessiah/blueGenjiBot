@@ -814,6 +814,48 @@ NODE_ENV=production npm run replay:deletions
 Sans cette étape, restaurer ferait revenir les pseudos, identités de connexion et
 tags Discord de joueurs qui avaient demandé leur suppression.
 
+## Sauvegarde à la demande (`/backup-now`)
+
+`/backup-now` (propriétaire seul, `OWNER_ID`, comme `/restore-backup` ; réponse
+éphémère) lance **tout de suite** la sauvegarde du cron : le même
+`scripts/backup-onedrive.sh`, pris dans le dossier du bot, avec la même
+configuration (`BACKUP_ONEDRIVE_ENV`, `BACKUP_CONFIG`, sinon
+`scripts/backup-onedrive.env`, transmise au script par `BACKUP_CONFIG`). Il est
+lancé sans shell, sans argument, avec l'environnement réduit des autres
+commandes de sauvegarde (voir plus bas : aucun secret du `.env` du bot) et le
+`PATH` figé de la ligne `PATH` du cron. Le dossier courant est celui du bot.
+
+La réponse donne l'issue : réussie ou non, durée, parties sauvegardées
+(`sqlite+mysql+images`) et taille de l'archive. Elle est lue dans le statut
+(`BACKUP_STATUS_PATH`), **seulement s'il a été écrit par cette exécution**
+(daté d'après son lancement) : un statut plus ancien ne passe jamais pour le
+sien, l'exécution compte alors comme un échec. Aucun chemin, nom de remote ni
+sortie du script ne part sur Discord : la sortie va aux journaux pm2 (préfixe
+`[backup-now]`), qui nomment aussi le compte qui l'a lancée ; le salon de
+journal Discord n'en reçoit qu'une ligne anonyme. Au-delà de 14 minutes, la
+réponse n'est plus modifiable (jeton d'interaction de 15 min) : l'issue arrive
+en message privé.
+
+- **Même jour** : l'archive porte la date du jour (`bluegenji-AAAA-MM-JJ.tar.age`).
+  Lancée un jour où une archive existe déjà, la sauvegarde la **remplace** par
+  l'état plus récent. La rétention (`RETENTION_DAYS`, 30 jours) ne change pas.
+- **Refus** : une sauvegarde déjà en cours (lancée par `/backup-now`, ou par le
+  cron : marqueur `<statut>.running` dont le PID tourne), une restauration
+  (`/restore-backup`) en cours — et réciproquement, `/restore-backup` refuse de
+  restaurer pendant un `/backup-now` —, un lancement il y a moins de
+  10 minutes, un script absent ou non exécutable.
+- **Quota en mémoire** : un lancement toutes les 10 minutes. Le garder en base
+  ne protégerait de rien de plus : la commande n'est ouverte qu'au
+  propriétaire, et après un redémarrage du bot une sauvegarde encore en cours
+  reste visible par le marqueur du script.
+- **Délai** : 20 minutes. Au-delà, le groupe de processus du script reçoit
+  `SIGTERM` (son `trap EXIT` retire sa ligne du marqueur), puis `SIGKILL`
+  10 secondes plus tard ; l'issue est un échec.
+- **Redémarrage du bot pendant une sauvegarde** : rien ne reste verrouillé.
+  Le verrou de la commande vit en mémoire et disparaît avec le processus ; le
+  script gère son marqueur seul (ligne retirée à la sortie, ou ignorée par le
+  bot et effacée par l'exécution suivante si son PID est mort).
+
 ## Vérification de restauration (rapport hebdomadaire et `/backup-check`)
 
 Le rapport du lundi (4 h, en message privé à `OWNER_ID`) ne se contente plus de
@@ -875,7 +917,7 @@ mettent dans `rclone.conf`, ou dans des variables `RCLONE_CONFIG_<REMOTE>_*`.
 
 | Variable | Défaut | Rôle |
 | --- | --- | --- |
-| `BACKUP_STATUS_PATH` | `/var/lib/bluegenji/backup-status.json` | Fichier de statut relu pour le rapport hebdomadaire. |
+| `BACKUP_STATUS_PATH` | `/var/lib/bluegenji/backup-status.json` | Fichier de statut relu pour le rapport hebdomadaire et par `/backup-now` (doit être le `STATUS_FILE` du script). |
 | `BACKUP_STATUS_HISTORY_PATH` | `BACKUP_STATUS_PATH` sans `.json`, suivi de `-history.jsonl` (même défaut que `STATUS_HISTORY_FILE` du script) | Repli seulement : le script écrit le chemin de son historique dans le statut (`historyFile`), et le bot relit celui-là s'il est rangé dans le dossier du statut — surcharger `STATUS_HISTORY_FILE` seul ne lui fait plus lire un fichier absent. Hors de ce dossier, le même chemin doit être déclaré ici : un chemin que le statut seul désigne ailleurs est ignoré (repli sur cette variable), et le rapport le signale en alerte. Historique des statuts (une ligne JSON par exécution, 20 dernières gardées) : le rapport y relit les échecs des sept derniers jours. Le script l'écrit sous verrou `flock` (pris sur le dossier de l'historique, sans fichier de verrou voisin) : deux exécutions qui se chevauchent n'y perdent aucune ligne. |
 | `BACKUP_UPLOADS_REMOTE` | `UPLOADS_RCLONE_REMOTE:UPLOADS_REMOTE_DIR` de `scripts/backup-onedrive.env` (défauts du script compris) ; sans objet si `UPLOADS_DIR` est vide | Remote `crypt` et dossier des images, lu par la vérification. |
 | `BACKUP_RECIPIENTS_FILE` | `AGE_RECIPIENTS_FILE` du même fichier (chemin absolu, `$SCRIPT_DIR`, `~` ou `$HOME` en tête — un chemin relatif n'est pas deviné, régler alors cette variable), sinon `scripts/backup-recipients.txt` (`$SCRIPT_DIR` est le dossier du script, même si sa configuration vit ailleurs) | Clés publiques autorisées, comparées à la clé du bot. |
